@@ -1,0 +1,65 @@
+"""Package the tested Windows x64 executable; no signing or network access."""
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import struct
+import tomllib
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parent
+
+
+def validate_pe_x64(exe: bytes) -> None:
+    if len(exe) < 64 or exe[:2] != b'MZ':
+        raise ValueError('not a Windows PE executable')
+    offset, = struct.unpack_from('<I', exe, 0x3c)
+    if offset < 64 or offset + 24 > len(exe) or exe[offset:offset+4] != b'PE\0\0':
+        raise ValueError('invalid Windows PE header')
+    machine, = struct.unpack_from('<H', exe, offset+4)
+    if machine != 0x8664:
+        raise ValueError('expected a Windows x64 executable')
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def package(exe: pathlib.Path, output: pathlib.Path, commit: str) -> pathlib.Path:
+    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise ValueError('provide the full tested Git commit SHA')
+    binary = exe.read_bytes()
+    validate_pe_x64(binary)
+    version = tomllib.loads((ROOT/'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    output.mkdir(parents=True, exist_ok=False)
+    metadata = {'version': version, 'commit': commit, 'platform': 'windows-x64',
+                'executable_sha256': sha(binary), 'signature_status': 'not verified by packaging'}
+    quickstart = f'''LaunchBoost RS {version} - Windows x64\n\nExtract the ZIP and open PowerShell in the extracted directory.\nReplace the sample path with a trusted installed .exe. Close the app completely between trials.\n\n.\\launchboost.exe --version\n.\\launchboost.exe --mode window -- "C:\\Path\\App.exe"\n.\\launchboost.exe --warm --mode window -- "C:\\Path\\App.exe"\n\nCompare repeated runs, including total time. Results depend on your PC.\nSee TECHNICAL.md and CODE_SIGNING.md. Do not bypass security warnings.\n'''
+    entries = {'launchboost.exe': binary, 'QUICKSTART.txt': quickstart.encode(),
+               'BUILD.json': (json.dumps(metadata, indent=2)+'\n').encode(),
+               **{name: (ROOT/name).read_bytes() for name in ['LICENSE','TECHNICAL.md','CODE_SIGNING.md','PRIVACY.md']}}
+    name = 'LaunchBoost-Windows-x64.zip'
+    archive = output/name
+    with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for filename, data in sorted(entries.items()):
+            info = zipfile.ZipInfo(filename, (2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, data)
+    with zipfile.ZipFile(archive) as z:
+        if z.testzip() is not None or any(z.read(n)!=data for n,data in entries.items()):
+            raise ValueError('package verification failed')
+    (output/'SHA256SUMS.txt').write_text(f'{sha(archive.read_bytes())}  {name}\n', encoding='ascii')
+    return archive
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--exe',required=True,type=pathlib.Path)
+    p.add_argument('--output',required=True,type=pathlib.Path)
+    p.add_argument('--commit',required=True)
+    a=p.parse_args()
+    print(package(a.exe,a.output,a.commit))
+
+if __name__=='__main__':
+    main()
