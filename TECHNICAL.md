@@ -37,7 +37,7 @@ cargo clippy --locked --all-targets
 
 ## Windows examples (PowerShell)
 
-Replace the executable path with your own trusted locally installed program. The program is launched with its normal privileges and inherited environment.
+Replace the executable path with your own trusted locally installed program. The program is launched with its normal privileges and inherited environment. For applications that expect files relative to their own directory, pass `--cwd "C:\Path\AppFolder"` (an existing absolute directory). Windows requires a real `.exe` or `.com`, not a shortcut or script.
 
 ```powershell
 .\target\release\launchboost.exe --mode window -- "C:\Path\App.exe"
@@ -45,7 +45,7 @@ Replace the executable path with your own trusted locally installed program. The
 .\target\release\launchboost.exe --prepare-only --neighbors -- "C:\Path\App.exe"
 ```
 
-Repeat with the application fully closed between trials. First visible window is only a proxy for readiness; splash windows, app launchers, single-instance apps, and child processes can invalidate the measurement. For a game, measure the actual independently verifiable menu-ready event manually and do not use this window proxy as gameplay readiness. The tool never modifies an app or game. Don't try warming protected files or circumventing anti-cheat.
+A prepare-only operation reports `no_files_prepared` (exit code 1) if it read zero bytes; `warm_applied` distinguishes actual reads from a warm request or policy decision. The operating system may still evict cached pages. Repeat with the application fully closed between trials. First visible window is only a proxy for readiness; splash windows, app launchers, single-instance apps, and child processes can invalidate the measurement. For a game, measure the actual independently verifiable menu-ready event manually and do not use this window proxy as gameplay readiness. The tool never modifies an app or game. Don't try warming protected files or circumventing anti-cheat.
 
 Optional `--asset ABSOLUTE_FILE` flags explicitly add known startup assets. Use `--budget-mib`, `--warm-ms`, and `--timeout-ms` to bound work. Use local trusted files and avoid network shares; synchronous reads may overrun the cooperative time deadline. The budget counts requested successful read bytes, not guaranteed cached bytes. Windows may evict them immediately. The launcher does not forcibly close apps on timeouts.
 
@@ -58,7 +58,7 @@ python smoke_test.py target/release/launchboost.exe
 python benchmark.py --tool target/release/launchboost.exe --pairs 8
 ```
 
-On Linux/macOS omit the .exe suffix. Output includes raw paired observations, medians, launch-only and end-to-end changes; positive improvement means lower latency. Mixed/warm cache trials do not simulate a reboot-cleared cache. The Windows benchmark uses real installed command-line programs when available and a Python workload reading 32 MiB; none is a game or GUI app. GitHub-hosted VM results are **not** representative of a gaming PC. No universal speedup is claimed. Test games and commercial GUI apps on a real machine with repeated comparable runs, independent readiness criteria, and separately measured prewarming costs.
+On Linux/macOS omit the .exe suffix. Each default benchmark run writes its own new subdirectory under `benchmarks/`; use `--output` with a new directory to name a run. Previous results are preserved. Output includes raw paired observations, medians, launch-only and end-to-end changes; positive improvement means lower latency. Mixed/warm cache trials do not simulate a reboot-cleared cache. The Windows benchmark uses real installed command-line programs when available and a Python workload reading 32 MiB; none is a game or GUI app. GitHub-hosted VM results are **not** representative of a gaming PC. No universal speedup is claimed. Test games and commercial GUI apps on a real machine with repeated comparable runs, independent readiness criteria, and separately measured prewarming costs.
 
 The project is an AI-assisted prototype, MIT licensed. See CONTRIBUTING.md.
 

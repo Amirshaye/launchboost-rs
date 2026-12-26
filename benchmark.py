@@ -17,16 +17,26 @@ def run_case(tool, exe, args, assets, warm):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--tool", required=True, type=pathlib.Path)
-    p.add_argument("--output", default="benchmarks", type=pathlib.Path)
+    p.add_argument("--output", type=pathlib.Path, help="New directory for this run (default: unique subdirectory of benchmarks)")
     p.add_argument("--pairs", type=int, default=8)
     a = p.parse_args()
     if not 2 <= a.pairs <= 50:
         p.error("pairs must be 2..50")
     tool = a.tool.resolve()
+    if not tool.is_file():
+        p.error("tool must be an existing executable")
+    if a.output is None:
+        root = pathlib.Path("benchmarks")
+        root.mkdir(parents=True, exist_ok=True)
+        a.output = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=root))
+    else:
+        try:
+            a.output.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            p.error("output already exists; choose a new directory to preserve prior measurements")
     rng = random.Random(26411)
     rows = []
     adaptive_results = []
-    a.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         # Created once; filesystem cache is deliberately not flushed. This is an
@@ -64,7 +74,7 @@ def main():
             # Train only from the real paired measurements above; fail closed if no benefit.
             evidence = a.output / (name + ".pairs.csv")
             policy = a.output / (name + ".policy")
-            with evidence.open("w",newline="",encoding="utf-8") as f:
+            with evidence.open("x",newline="",encoding="utf-8") as f:
                 writer=csv.writer(f)
                 writer.writerow(["baseline_launch_ms","warm_launch_ms","baseline_total_ms","warm_total_ms"])
                 for pair in range(a.pairs):
@@ -94,13 +104,13 @@ def main():
                         "baseline_total_ms":bt,"warm_total_ms":wt,
                         "total_improvement_pct":round(100*(bt-wt)/bt,2) if bt else None,
                         "median_preparation_ms":median(w,"warm_ms")})
-    a.output.mkdir(parents=True, exist_ok=True)
     report={"os":platform.platform(),"python":platform.python_version(),"logical_cpus":os.cpu_count(),
             "cache_state":"uncontrolled; mixed/warm cache, no flushing", "seed":26411,
             "summary":summary,"samples":rows,"adaptive":adaptive_results}
-    (a.output/"report.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
-    with (a.output/"samples.csv").open("w",newline="",encoding="utf-8") as f:
+    with (a.output/"report.json").open("x",encoding="utf-8") as f:
+        f.write(json.dumps(report,indent=2)+"\n")
+    with (a.output/"samples.csv").open("x",newline="",encoding="utf-8") as f:
         writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
-    print(json.dumps({"os":report["os"],"cache_state":report["cache_state"],"summary":summary,"adaptive":adaptive_results},indent=2))
+    print(json.dumps({"output":str(a.output.resolve()),"os":report["os"],"cache_state":report["cache_state"],"summary":summary,"adaptive":adaptive_results},indent=2))
 if __name__=="__main__":
     main()

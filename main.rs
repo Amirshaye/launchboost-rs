@@ -6,23 +6,23 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 use std::thread;
 
-const HELP: &str = "LaunchBoost 0.2.0
+const HELP: &str = concat!("LaunchBoost ", env!("CARGO_PKG_VERSION"), "
 Usage: launchboost [--warm] [--prepare-only] [--neighbors] [--asset PATH]...
   [--budget-mib 1..512] [--warm-ms 1..10000] [--timeout-ms 1..600000]
-  [--mode window|exit] [--auto POLICY | --train PAIRS --policy POLICY] -- ABSOLUTE_EXE [ARGS...]
+  [--mode window|exit] [--cwd ABSOLUTE_DIR] [--auto POLICY | --train PAIRS --policy POLICY] -- ABSOLUTE_EXE [ARGS...]
 Windows window mode measures first visible top-level window of the launched PID.
 Exit mode measures successful process completion (not GUI readiness).
 --prepare-only warms the cache without starting the application.
 --auto uses a recent matching profile; otherwise starts normally.
 --train evaluates paired CSV evidence and writes a NEW policy without launching.
-Output: one JSON object. No cache clearing, no injection, no process killing.";
+Output: one JSON object. No cache clearing, no injection, no process killing.");
 
 #[derive(Debug)]
 struct Config { warming: bool, prepare: bool, neighbors: bool, assets: Vec<PathBuf>,
-    budget: u64, warm_ms: u64, timeout_ms: u64, window: bool, exe: PathBuf, args: Vec<OsString>, auto: Option<PathBuf>, train: Option<PathBuf>, policy: Option<PathBuf> }
+    budget: u64, warm_ms: u64, timeout_ms: u64, window: bool, cwd: Option<PathBuf>, exe: PathBuf, args: Vec<OsString>, auto: Option<PathBuf>, train: Option<PathBuf>, policy: Option<PathBuf> }
 fn parse(args: Vec<OsString>) -> Result<Config,String> {
     let mut c = Config { warming:false, prepare:false, neighbors:false, assets:vec![],
-        budget:64*MIB, warm_ms:1500, timeout_ms:60000, window:cfg!(windows), exe:PathBuf::new(), args:vec![], auto:None, train:None, policy:None };
+        budget:64*MIB, warm_ms:1500, timeout_ms:60000, window:cfg!(windows), cwd:None, exe:PathBuf::new(), args:vec![], auto:None, train:None, policy:None };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.to_str() {
@@ -33,6 +33,7 @@ fn parse(args: Vec<OsString>) -> Result<Config,String> {
             Some("--warm") => c.warming = true,
             Some("--prepare-only") => { c.prepare = true; c.warming = true; }
             Some("--neighbors") => c.neighbors = true,
+            Some("--cwd") => c.cwd = Some(it.next().ok_or("missing working directory")?.into()),
             Some("--auto") => c.auto = Some(it.next().ok_or("missing policy")?.into()),
             Some("--train") => c.train = Some(it.next().ok_or("missing evidence CSV")?.into()),
             Some("--policy") => c.policy = Some(it.next().ok_or("missing output policy")?.into()),
@@ -59,6 +60,11 @@ fn parse(args: Vec<OsString>) -> Result<Config,String> {
         }
     }
     if !c.exe.is_absolute() || !c.exe.is_file() { return Err("provide an absolute path to an existing executable".into()); }
+    if c.cwd.as_ref().is_some_and(|p| !p.is_absolute() || !p.is_dir()) { return Err("working directory must be an absolute existing directory".into()); }
+    #[cfg(windows)]
+    if !c.exe.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe") || s.eq_ignore_ascii_case("com")) {
+        return Err("select the actual .exe or .com application, not a shortcut or script".into());
+    }
     if c.window && !cfg!(windows) && !c.prepare { return Err("window mode requires Windows".into()); }
     if !c.warming && c.auto.is_none() && c.train.is_none() && (c.neighbors || !c.assets.is_empty()) { return Err("assets/neighbors require --warm or --prepare-only".into()); }
     if c.assets.iter().any(|p| !p.is_absolute() || !p.is_file()) { return Err("assets must be absolute existing file paths".into()); }
@@ -68,8 +74,14 @@ fn parse(args: Vec<OsString>) -> Result<Config,String> {
     Ok(c)
 }
 fn settings(c:&Config, files:Vec<PathBuf>) -> Result<Settings,String>{
-    Ok(Settings{exe:c.exe.clone(),args:c.args.clone(),cwd:std::env::current_dir().map_err(|e|e.to_string())?,
+    Ok(Settings{exe:c.exe.clone(),args:c.args.clone(),cwd:effective_cwd(c)?,
         files,budget:c.budget,warm_ms:c.warm_ms,window:c.window,neighbors:c.neighbors})
+}
+fn effective_cwd(c: &Config) -> Result<PathBuf,String> {
+    match &c.cwd {
+        Some(p) => p.canonicalize().map_err(|e|e.to_string()),
+        None => std::env::current_dir().map_err(|e|e.to_string()),
+    }
 }
 #[cfg(windows)]
 fn wait_exit(child:&mut std::process::Child, timeout:u32)->Result<Option<std::process::ExitStatus>,String>{
@@ -113,14 +125,13 @@ fn run(c: Config) -> Result<bool,String> {
     } else { WarmReport::default() };
     let ms = |d: Duration| d.as_secs_f64()*1000.0;
     let mut elapsed = None;
-    let mut status = if c.prepare { "prepared" } else { "timeout" };
+    let mut status = if c.prepare { if r.bytes>0 { "prepared" } else { "no_files_prepared" } } else { "timeout" };
     if !c.prepare {
+        let mut command = Command::new(&c.exe);
+        command.args(&c.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if c.cwd.is_some() {command.current_dir(effective_cwd(&c)?);}
         let started = Instant::now();
-        let mut child = Command::new(&c.exe).args(c.args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn().map_err(|e| format!("launch failed: {e}"))?;
+        let mut child = command.spawn().map_err(|e| format!("launch failed: {e}"))?;
         let pid = child.id();
         if !c.window {
             match wait_exit(&mut child,c.timeout_ms as u32)? {
@@ -135,19 +146,20 @@ fn run(c: Config) -> Result<bool,String> {
             }
             if c.window && has_visible_window(pid) { status = "first_visible_window"; elapsed = Some(started.elapsed()); break; }
             if started.elapsed() >= Duration::from_millis(c.timeout_ms) { break; }
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5).min(Duration::from_millis(c.timeout_ms).saturating_sub(started.elapsed())));
         }
         }
         // Never kill a user's application, even after a timeout.
     }
     let elapsed_json = elapsed.map(|d| format!("{:.3}",ms(d))).unwrap_or_else(|| "null".into());
-    println!("{{\"schema_version\":2,\"warm_requested\":{},\"warm_enabled\":{},\"adaptive\":{},\"warm_files\":{},\"warm_bytes\":{},\"warm_errors\":{},\"budget_bytes\":{},\"warm_ms\":{:.3},\"launch_ms\":{},\"total_ms\":{:.3},\"status\":\"{}\"}}",
-        c.warming||c.auto.is_some(),enabled,c.auto.is_some(),r.files,r.bytes,r.failed,r.budget,ms(r.elapsed),elapsed_json,ms(all.elapsed()),status);
+    println!("{{\"schema_version\":2,\"warm_requested\":{},\"warm_enabled\":{},\"warm_applied\":{},\"adaptive\":{},\"warm_files\":{},\"warm_bytes\":{},\"warm_errors\":{},\"budget_bytes\":{},\"warm_ms\":{:.3},\"launch_ms\":{},\"total_ms\":{:.3},\"status\":\"{}\"}}",
+        c.warming||c.auto.is_some(),enabled,r.bytes>0,c.auto.is_some(),r.files,r.bytes,r.failed,r.budget,ms(r.elapsed),elapsed_json,ms(all.elapsed()),status);
     Ok(matches!(status, "prepared" | "exited_ok" | "first_visible_window"))
 }
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.is_empty() || (args.len()==1 && args[0]=="--help") { println!("{HELP}"); return ExitCode::SUCCESS; }
+    if args.is_empty() || (args.len()==1 && (args[0]=="--help" || args[0]=="-h")) { println!("{HELP}"); return ExitCode::SUCCESS; }
+    if args.len()==1 && (args[0]=="--version" || args[0]=="-V") { println!("LaunchBoost {}",env!("CARGO_PKG_VERSION"));return ExitCode::SUCCESS; }
     match parse(args).and_then(run) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
