@@ -1,34 +1,54 @@
-# LaunchBoost RS — Windows App Launch Optimizer
+# LaunchBoost RS — Windows App Launch Optimizer & Startup Benchmark
 
 [![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)
 
-[![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
+[![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange)](Cargo.toml) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
 [English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
 
 ## Less waiting. More doing.
 
-Want to open your favorite Windows apps faster? LaunchBoost RS measures startup time and helps you discover whether preparing application files in advance can speed up your own PC.
+**How fast do your Windows apps really open?** LaunchBoost RS is a free, open-source Rust command-line tool for Windows that measures application startup time and tests whether bounded file prefetching and cache preparation can improve launch performance on your own PC.
 
 **[⬇ Download for Windows — v0.2.0 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
 
 ## Why try LaunchBoost?
 
-- Measure how long your apps take to open.
-- Prepare selected application files in advance.
-- Compare before and after on your own hardware.
-- Free, open source, built in Rust — no permanent system tweaks or background service.
+| Feature | What it does for you |
+| :--- | :--- |
+| App startup profiler | Measure launch time to the first visible window. |
+| On-demand file prefetching | Prepare selected application files using the Windows file cache. |
+| Before-and-after benchmarks | Compare launch-only and total time on your own hardware. |
+| Adaptive launch mode | Use a locally calibrated profile to decide when preparation is worth trying. |
+| Lightweight Rust CLI | No permanent system tweaks, kernel driver or background service. |
 
 ## Get started
 
-Download the Windows x64 ZIP above and extract it. Open PowerShell in the extracted folder. Replace the example path with your app’s executable; close the app between measurements.
+Download the portable Windows x64 ZIP above (v0.2.0 pre-release), extract it, and follow `QUICKSTART.txt`. No installer required. Open PowerShell in the extracted folder and replace the example path with a trusted app’s executable; close the app completely between measurements.
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"
 .\launchboost.exe --warm --mode window -- "C:\Path\App.exe"
 ```
 
-Measure your launch first; then try preparation and compare. For games and advanced adaptive calibration, see the technical guide.
+Measure your launch first; then try preparation and compare repeated runs, including preparation time. For games and advanced adaptive calibration, see the [technical guide](TECHNICAL.md#v02-evidence-gated-adaptive-mode).
+
+## Who is it for?
+
+- **Windows users:** discover which applications benefit from cache preparation.
+- **PC gamers:** investigate game startup times using a consistent, manually measured menu-ready event.
+- **Developers and performance enthusiasts:** compare application launch timing and export reproducible benchmark results.
+
+## Frequently asked questions
+
+**Does it speed up Windows boot time?**  
+LaunchBoost focuses on individual app launches, not Windows boot.
+
+**Does it modify my apps or games?**  
+No. Cache preparation reads selected files without modifying them or installing a kernel driver.
+
+**How do I know whether it improves launch speed?**  
+Repeat comparable baseline and prepared launches on your own PC. Results depend on the application and hardware. See the [measured benchmark results](TECHNICAL.md#first-measured-results-v01).
 
 ## Support the project
 
