@@ -1,6 +1,20 @@
 # LaunchBoost RS
 
+[![Build and benchmark](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) ![Rust](https://img.shields.io/badge/Rust-1.70%2B-orange) ![License](https://img.shields.io/badge/license-MIT-blue) ![Status](https://img.shields.io/badge/status-experimental-yellow)
+
+[English](README.md) | [فارسی](README.fa.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [العربية](README.ar.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [日本語](README.ja.md) | [Português](README.pt.md)
+
 An experimental, dependency-free Rust **application launch profiler and opt-in cache preparation engine** for Windows. The portable exit-mode benchmark also runs on Linux/macOS.
+
+```mermaid
+flowchart LR
+  A[Selected application] --> B{Cache preparation?}
+  B -->|Yes| C[Bounded read-only prefetch]
+  B -->|No| D[Launch]
+  C --> D
+  D --> E[Measure window or exit]
+  E --> F[JSON / CSV]
+```
 
 ## What it does
 
@@ -47,3 +61,16 @@ python benchmark.py --tool target/release/launchboost.exe --pairs 8
 On Linux/macOS omit the .exe suffix. Output includes raw paired observations, medians, launch-only and end-to-end changes; positive improvement means lower latency. Mixed/warm cache trials do not simulate a reboot-cleared cache. The Windows benchmark uses real installed command-line programs when available and a Python workload reading 32 MiB; none is a game or GUI app. GitHub-hosted VM results are **not** representative of a gaming PC. No universal speedup is claimed. Test games and commercial GUI apps on a real machine with repeated comparable runs, independent readiness criteria, and separately measured prewarming costs.
 
 The project is an AI-assisted prototype, MIT licensed. See CONTRIBUTING.md.
+
+## First measured results
+
+Windows Server 2025, eight paired trials per workload; uncontrolled mixed/warm cache. Positive means shorter latency, negative means slower. Total includes cache preparation. No reproducible end-to-end acceleration was observed in these four scenarios.
+
+| Case | Baseline (ms) | Warm (ms) | Launch Δ | Total Δ |
+| --- | ---: | ---: | ---: | ---: |
+| Python + 32 MiB | 58.33 | 59.45 | −1.92% | −14.56% |
+| cmd.exe | 11.83 | 11.90 | −0.61% | −3.42% |
+| powershell.exe | 153.67 | 154.67 | −0.65% | −0.88% |
+| whoami.exe | 12.31 | 12.01 | +2.43% | −1.67% |
+
+[Raw benchmark logs & artifacts](https://github.com/Amirshaye/launchboost-rs/actions/runs/51998473139) · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md)
