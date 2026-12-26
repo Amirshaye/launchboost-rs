@@ -41,3 +41,5 @@ Wenn Sie das Projekt nützlich finden, **geben Sie ihm einen Stern ⭐ auf GitHu
 Experimentelles Kommandozeilenprojekt; Ergebnisse hängen vom PC und Programm ab.
 
 [Technischer Leitfaden und echte Benchmarks](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

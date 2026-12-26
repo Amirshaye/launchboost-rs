@@ -41,3 +41,5 @@ If LaunchBoost sounds useful, **give it a Star ⭐** on GitHub. Try it, share yo
 Experimental command-line project. Results depend on the application and computer.
 
 [Technical guide & real benchmark results](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

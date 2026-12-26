@@ -41,3 +41,5 @@
 مشروع تجريبي بسطر الأوامر؛ تختلف النتائج بحسب الجهاز والتطبيق.
 
 [الدليل الفني والاختبارات الفعلية](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

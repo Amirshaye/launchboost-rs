@@ -41,3 +41,5 @@ Se achar útil, **dê uma estrela ⭐ no GitHub**. Experimente, compartilhe suas
 Projeto experimental de linha de comando; os resultados dependem do PC e aplicativo.
 
 [Guia técnico e benchmarks reais](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

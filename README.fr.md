@@ -41,3 +41,5 @@ Si le projet vous plaît, **ajoutez une étoile ⭐ sur GitHub** ! Testez-le, pa
 Projet expérimental en ligne de commande ; les résultats varient selon le PC et l’application.
 
 [Guide technique et benchmarks réels](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

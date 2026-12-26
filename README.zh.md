@@ -41,3 +41,5 @@
 实验性命令行项目；结果因电脑及应用而异。
 
 [技术指南与真实测试结果](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

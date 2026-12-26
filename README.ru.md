@@ -41,3 +41,5 @@
 Экспериментальный проект командной строки; результаты зависят от ПК и приложения.
 
 [Техническое руководство и реальные тесты](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

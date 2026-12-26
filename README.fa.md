@@ -41,3 +41,5 @@
 پروژه آزمایشی خط فرمان است؛ نتیجه به برنامه و سیستم بستگی دارد.
 
 [راهنمای فنی و بنچمارک واقعی](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

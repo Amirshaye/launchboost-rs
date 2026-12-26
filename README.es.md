@@ -41,3 +41,5 @@ Si te parece útil, **dale una estrella ⭐ en GitHub**. Pruébalo, comparte res
 Proyecto experimental de línea de comandos; los resultados dependen del equipo y la aplicación.
 
 [Guía técnica y pruebas reales](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)

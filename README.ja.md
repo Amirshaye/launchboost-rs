@@ -41,3 +41,5 @@ Windows アプリをもっと早く開きたいですか？起動時間を測り
 実験的なコマンドラインプロジェクトです。結果は PC とアプリによって異なります。
 
 [技術ガイドと実測ベンチマーク](TECHNICAL.md) · [MIT](LICENSE)
+
+[Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)
