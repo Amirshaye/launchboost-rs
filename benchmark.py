@@ -1,0 +1,83 @@
+"""Repeatable paired baseline vs opt-in cache preparation. No cache flush."""
+import argparse, csv, json, os, pathlib, platform, random, shutil, statistics, subprocess, sys, tempfile
+
+def run_case(tool, exe, args, assets, warm):
+    flags = ["--mode", "exit", "--timeout-ms", "30000"]
+    if warm:
+        flags += ["--warm", "--budget-mib", "64", "--warm-ms", "1500"]
+        for asset in assets:
+            flags += ["--asset", str(asset)]
+    result = subprocess.run([str(tool), *flags, "--", str(exe), *args],
+                            capture_output=True, text=True, timeout=45, check=True)
+    record = json.loads(result.stdout)
+    assert record["status"] == "exited_ok" and record["launch_ms"] is not None
+    assert record["warm_bytes"] <= record["budget_bytes"]
+    return record
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--tool", required=True, type=pathlib.Path)
+    p.add_argument("--output", default="benchmarks", type=pathlib.Path)
+    p.add_argument("--pairs", type=int, default=8)
+    a = p.parse_args()
+    if not 2 <= a.pairs <= 50:
+        p.error("pairs must be 2..50")
+    tool = a.tool.resolve()
+    rng = random.Random(26411)
+    rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        # Created once; filesystem cache is deliberately not flushed. This is an
+        # already-used, mixed/warm-cache workload, not a cold-start benchmark.
+        files = [tmp / f"asset-{i}.bin" for i in range(4)]
+        for f in files:
+            f.write_bytes(os.urandom(8 * 1024 * 1024))
+        py = pathlib.Path(sys.executable).resolve()
+        code = "import sys,pathlib; print(sum(len(pathlib.Path(p).read_bytes()) for p in sys.argv[1:]))"
+        cases = [("python_startup_and_32MiB_read", py, ["-c", code, *map(str,files)], files)]
+        if os.name == "nt":
+            for name, args in [
+                ("cmd.exe", ["/d", "/c", "exit", "0"]),
+                ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"]),
+                ("whoami.exe", []),
+            ]:
+                exe = shutil.which(name)
+                if exe:
+                    cases.append((name, pathlib.Path(exe).resolve(), args, []))
+        else:
+            for name, args in [("true", []), ("uname", ["-s"])]:
+                exe = shutil.which(name)
+                if exe:
+                    cases.append((name, pathlib.Path(exe).resolve(), args, []))
+        for name, exe, args, assets in cases:
+            # Same number of pairs, randomized within each pair; carryover is possible.
+            orders = [False, True] * (a.pairs // 2)
+            if a.pairs % 2:
+                orders.append(bool(rng.randrange(2)))
+            rng.shuffle(orders)
+            for pair, first_warm in enumerate(orders):
+                for warm in (first_warm, not first_warm):
+                    r = run_case(tool, exe, args, assets, warm)
+                    rows.append({"case": name, "pair": pair, "variant": "warm" if warm else "baseline", **r})
+    summary=[]
+    for name in dict.fromkeys(r["case"] for r in rows):
+        b = [r for r in rows if r["case"]==name and r["variant"]=="baseline"]
+        w = [r for r in rows if r["case"]==name and r["variant"]=="warm"]
+        median = lambda x,k: statistics.median(r[k] for r in x)
+        bl, wl = median(b,"launch_ms"), median(w,"launch_ms")
+        bt, wt = median(b,"total_ms"), median(w,"total_ms")
+        summary.append({"case":name,"pairs":a.pairs,"baseline_launch_ms":bl,"warm_launch_ms":wl,
+                        "launch_improvement_pct":round(100*(bl-wl)/bl,2) if bl else None,
+                        "baseline_total_ms":bt,"warm_total_ms":wt,
+                        "total_improvement_pct":round(100*(bt-wt)/bt,2) if bt else None,
+                        "median_preparation_ms":median(w,"warm_ms")})
+    a.output.mkdir(parents=True, exist_ok=True)
+    report={"os":platform.platform(),"python":platform.python_version(),"logical_cpus":os.cpu_count(),
+            "cache_state":"uncontrolled; mixed/warm cache, no flushing", "seed":26411,
+            "summary":summary,"samples":rows}
+    (a.output/"report.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
+    with (a.output/"samples.csv").open("w",newline="",encoding="utf-8") as f:
+        writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
+    print(json.dumps({"os":report["os"],"cache_state":report["cache_state"],"summary":summary},indent=2))
+if __name__=="__main__":
+    main()

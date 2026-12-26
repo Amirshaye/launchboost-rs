@@ -1,0 +1,19 @@
+[package]
+name = "launchboost"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT"
+description = "Bounded, opt-in application cache preparation and launch measurement"
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "launchboost"
+path = "main.rs"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
