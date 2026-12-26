@@ -10,6 +10,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 0, r.stderr
     data=json.loads(r.stdout)
     assert data["status"]=="prepared" and data["warm_bytes"]<=1048576
+    assert data["warm_applied"] and data["warm_bytes"]>0
+    assert invoke(["--version"]).returncode == 0
+    assert invoke(["-h"]).returncode == 0
+    work=pathlib.Path(tmp)/"working directory"
+    work.mkdir()
+    r=invoke(["--mode","exit","--cwd",str(work),"--",str(exe),"-c","import pathlib; assert pathlib.Path.cwd().samefile(pathlib.Path(__import__('sys').argv[1]))",str(work)])
+    assert r.returncode==0 and json.loads(r.stdout)["status"]=="exited_ok",r.stderr
+    assert invoke(["--cwd",str(work/'missing'),"--",str(exe)]).returncode==2
+    assert invoke(["--cwd","relative-dir","--",str(exe)]).returncode==2
+    # An empty file is valid as an explicit prepare-only input but can't warm bytes.
+    empty=pathlib.Path(tmp)/"empty.exe";empty.touch()
+    r=invoke(["--prepare-only","--",str(empty)])
+    assert r.returncode==1 and json.loads(r.stdout)["status"]=="no_files_prepared",r.stderr
+    if sys.platform == "win32":
+        script=pathlib.Path(tmp)/"test.cmd";script.write_text("@exit /b 0\n")
+        assert invoke(["--mode","exit","--",str(script)]).returncode==2
     for warm in ([],["--warm"]):
         r=invoke([*warm,"--mode","exit","--",str(exe),"-c","pass"])
         assert r.returncode==0, r.stderr
@@ -32,6 +48,8 @@ with tempfile.TemporaryDirectory() as tmp:
     r=invoke(["--auto",str(good),*target])
     assert r.returncode==0 and json.loads(r.stdout)["warm_enabled"]
     r=invoke(["--auto",str(good),"--mode","exit","--",str(exe),"-c","print(1)"])
+    assert r.returncode==0 and not json.loads(r.stdout)["warm_enabled"]
+    r=invoke(["--auto",str(good),"--cwd",str(work),*target])
     assert r.returncode==0 and not json.loads(r.stdout)["warm_enabled"]
     assert invoke(["--budget-mib","0","--",str(exe)]).returncode==2
     r=invoke(["--mode","exit","--",str(exe),"-c","raise SystemExit(3)"])
