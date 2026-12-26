@@ -1,0 +1,40 @@
+name: Build and benchmark
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets
+      - run: cargo build --release --locked
+      - name: Windows benchmark
+        if: runner.os == 'Windows'
+        run: |
+          python smoke_test.py target/release/launchboost.exe
+          python benchmark.py --tool target/release/launchboost.exe --pairs 8
+      - name: Unix benchmark
+        if: runner.os != 'Windows'
+        run: |
+          python smoke_test.py target/release/launchboost
+          python benchmark.py --tool target/release/launchboost --pairs 8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launchboost-${{ matrix.os }}
+          path: |
+            target/release/launchboost
+            target/release/launchboost.exe
+            benchmarks/
