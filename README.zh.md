@@ -1,59 +1,41 @@
-# LaunchBoost RS — 简体中文
+# LaunchBoost RS — Windows 应用启动优化工具
 
-[![Build and benchmark](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) ![Rust](https://img.shields.io/badge/Rust-1.70%2B-orange) ![License](https://img.shields.io/badge/license-MIT-blue) ![Status](https://img.shields.io/badge/status-experimental-yellow)
+[![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
-[English](README.md) | [فارسی](README.fa.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [العربية](README.ar.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [日本語](README.ja.md) | [Português](README.pt.md)
+[English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
 
-> 使用 Rust 编写、无外部依赖的 Windows 应用启动分析器与实验性缓存预热引擎。目标是测量并减少真实启动延迟，而不是进行表面优化。
+## 少一点等待，多一点效率。
 
-```mermaid
-flowchart LR
-  A[Selected application] --> B{Cache preparation?}
-  B -->|Yes| C[Bounded read-only prefetch]
-  B -->|No| D[Launch]
-  C --> D
-  D --> E[Measure window or exit]
-  E --> F[JSON / CSV]
-```
+想让 Windows 应用打开得更快？测量启动时间，看看提前准备应用文件能否帮助你的电脑。
 
-## 功能
+**[⬇ 下载 Windows 版](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)** · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [技术指南与真实测试结果](TECHNICAL.md)
 
-预读可执行文件、选定资源及相邻 DLL，不执行文件；限制读取字节数、时间和文件数量；Windows 根据可用物理内存限制预算；测量首个可见窗口或进程正常退出；输出 JSON 与 CSV。无需内核驱动、代码注入、注册表或反作弊修改、清空缓存或强制终止应用。
+## 为什么值得尝试？
+
+- 测量应用启动时间。
+- 提前准备选定应用的文件。
+- 在自己的电脑上对比前后结果。
+- 免费、开源、Rust 编写；无永久系统修改或后台服务。
 
 ## 快速开始
 
-将示例路径替换为可信的本地可执行文件。仅准备模式只预热缓存，不启动应用。
+打开最近的[成功构建](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)，下载 Windows 构建产物（可能需要登录）并解压。在该目录打开 PowerShell，替换示例路径，每轮测试之间关闭应用。
 
 ```powershell
-cargo build --release --locked
-.\target\release\launchboost.exe --mode window -- "C:\Path\App.exe"
-.\target\release\launchboost.exe --warm --neighbors --mode window -- "C:\Path\App.exe"
-.\target\release\launchboost.exe --prepare-only --neighbors -- "C:\Path\App.exe"
-```
-```powershell
-cargo test --locked
-cargo clippy --locked --all-targets
-python smoke_test.py target/release/launchboost.exe
-python benchmark.py --tool target/release/launchboost.exe --pairs 8
+.\launchboost.exe --mode window -- "C:\Path\App.exe"
+.\launchboost.exe --warm --mode window -- "C:\Path\App.exe"
 ```
 
-## 测试结果
+先测量普通启动，再尝试预加载并比较。游戏和自适应校准请参考技术指南。
 
-Windows Server 2025（每种场景 8 对试验，未控制的混合/热缓存）。正值表示改善，负值表示变慢。总时间包含准备时间。
+## 支持项目
 
-| Case | Baseline (ms) | Warm (ms) | Launch Δ | Total Δ |
-| --- | ---: | ---: | ---: | ---: |
-| Python + 32 MiB | 58.33 | 59.45 | −1.92% | −14.56% |
-| cmd.exe | 11.83 | 11.90 | −0.61% | −3.42% |
-| powershell.exe | 153.67 | 154.67 | −0.65% | −0.88% |
-| whoami.exe | 12.31 | 12.01 | +2.43% | −1.67% |
+如果觉得有用，**请在 GitHub 点一颗 Star ⭐**。试用、分享实测结果、提出建议或贡献代码，都能帮助项目进步。
 
-[Raw benchmark logs & artifacts](https://github.com/Amirshaye/launchboost-rs/actions/runs/51998473139) · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md)
+**[⭐ Star on GitHub](https://github.com/Amirshaye/launchboost-rs)** · [反馈](https://github.com/Amirshaye/launchboost-rs/issues/new) · [参与贡献](CONTRIBUTING.md)
 
-## 限制
+---
 
-实验性原型，并非所有应用都能加速。首个可见窗口不代表完全就绪；尚未在真实硬件上测试游戏、商业图形应用或冷启动。操作系统可能丢弃缓存，同步预热也可能增加延迟。尚未实现自动使用习惯学习或后台服务。请选择可信本地文件；读取超时为协作式。每次测试之间需彻底关闭应用。
+实验性命令行项目；结果因电脑及应用而异。
 
-## 贡献与许可证
-
-MIT。提交改进时请提供版本、硬件、缓存状态和可复现结果；不承诺普遍加速。
+[技术指南与真实测试结果](TECHNICAL.md) · [MIT](LICENSE)

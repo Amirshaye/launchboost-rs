@@ -1,76 +1,41 @@
-# LaunchBoost RS
+# LaunchBoost RS — Windows App Launch Optimizer
 
-[![Build and benchmark](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) ![Rust](https://img.shields.io/badge/Rust-1.70%2B-orange) ![License](https://img.shields.io/badge/license-MIT-blue) ![Status](https://img.shields.io/badge/status-experimental-yellow)
+[![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
-[English](README.md) | [فارسی](README.fa.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [العربية](README.ar.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [日本語](README.ja.md) | [Português](README.pt.md)
+[English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
 
-An experimental, dependency-free Rust **application launch profiler and opt-in cache preparation engine** for Windows. The portable exit-mode benchmark also runs on Linux/macOS.
+## Less waiting. More doing.
 
-```mermaid
-flowchart LR
-  A[Selected application] --> B{Cache preparation?}
-  B -->|Yes| C[Bounded read-only prefetch]
-  B -->|No| D[Launch]
-  C --> D
-  D --> E[Measure window or exit]
-  E --> F[JSON / CSV]
-```
+Want to open your favorite Windows apps faster? LaunchBoost RS measures startup time and helps you discover whether preparing application files in advance can speed up your own PC.
 
-## What it does
+**[⬇ Download for Windows](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)** · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
 
-* Reads explicitly authorized executable and optional asset files into the operating system's ordinary file cache, without executing them during preparation.
-* Optionally discovers adjacent DLLs (no recursive scan).
-* Bounded memory budget, per-file limit (16 MiB), file count (128), directory enumeration (2048), and cooperative time budget. On Windows the budget is also limited by available physical memory.
-* Measures launch-to-first-visible-window for the launched Windows PID, or successful exit time for command-line workloads. Measures preparation and whole-operation time separately.
-* Machine-readable JSON and reproducible paired baseline/boost benchmarks with raw CSV samples.
-* No kernel driver, process injection, anti-cheat modification, cache flushing, registry changes, forced process termination, or always-on background service.
+## Why try LaunchBoost?
 
-## Build
+- Measure how long your apps take to open.
+- Prepare selected application files in advance.
+- Compare before and after on your own hardware.
+- Free, open source, built in Rust — no permanent system tweaks or background service.
 
-Rust 1.70 or later.
+## Get started
 
-```sh
-cargo build --release --locked
-cargo test --locked
-cargo clippy --locked --all-targets
-```
-
-## Windows examples (PowerShell)
-
-Replace the executable path with your own trusted locally installed program. The program is launched with its normal privileges and inherited environment.
+Open the latest [successful build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml), download the Windows artifact (GitHub sign-in may be required), and extract it. Open PowerShell in the extracted folder. Replace the example path with your app's executable; close the app between measurements.
 
 ```powershell
-.\target\release\launchboost.exe --mode window -- "C:\Path\App.exe"
-.\target\release\launchboost.exe --warm --neighbors --mode window -- "C:\Path\App.exe"
-.\target\release\launchboost.exe --prepare-only --neighbors -- "C:\Path\App.exe"
+.\launchboost.exe --mode window -- "C:\Path\App.exe"
+.\launchboost.exe --warm --mode window -- "C:\Path\App.exe"
 ```
 
-Repeat with the application fully closed between trials. First visible window is only a proxy for readiness; splash windows, app launchers, single-instance apps, and child processes can invalidate the measurement. For a game, measure the actual independently verifiable menu-ready event manually and do not use this window proxy as gameplay readiness. The tool never modifies an app or game. Don't try warming protected files or circumventing anti-cheat.
+Measure your launch first; then try preparation and compare. For games and advanced adaptive calibration, see the technical guide.
 
-Optional `--asset ABSOLUTE_FILE` flags explicitly add known startup assets. Use `--budget-mib`, `--warm-ms`, and `--timeout-ms` to bound work. Use local trusted files and avoid network shares; synchronous reads may overrun the cooperative time deadline. The budget counts requested successful read bytes, not guaranteed cached bytes. Windows may evict them immediately. The launcher does not forcibly close apps on timeouts.
+## Support the project
 
-If preparation happens synchronously at click time, it may **increase** total latency even if the later launch segment gets shorter. Prepare separately when appropriate. This prototype does not yet learn usage history, automatically optimize every installed application, or change scheduling policies.
+If LaunchBoost sounds useful, **give it a Star ⭐** on GitHub. Try it, share your measured results, suggest an improvement or contribute code. Every genuine test helps build a better tool for everyone.
 
-## Verify and benchmark
+**[⭐ Star on GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Report feedback](https://github.com/Amirshaye/launchboost-rs/issues/new) · [Contribute](CONTRIBUTING.md)
 
-```powershell
-python smoke_test.py target/release/launchboost.exe
-python benchmark.py --tool target/release/launchboost.exe --pairs 8
-```
+---
 
-On Linux/macOS omit the .exe suffix. Output includes raw paired observations, medians, launch-only and end-to-end changes; positive improvement means lower latency. Mixed/warm cache trials do not simulate a reboot-cleared cache. The Windows benchmark uses real installed command-line programs when available and a Python workload reading 32 MiB; none is a game or GUI app. GitHub-hosted VM results are **not** representative of a gaming PC. No universal speedup is claimed. Test games and commercial GUI apps on a real machine with repeated comparable runs, independent readiness criteria, and separately measured prewarming costs.
+Experimental command-line project. Results depend on the application and computer.
 
-The project is an AI-assisted prototype, MIT licensed. See CONTRIBUTING.md.
-
-## First measured results
-
-Windows Server 2025, eight paired trials per workload; uncontrolled mixed/warm cache. Positive means shorter latency, negative means slower. Total includes cache preparation. No reproducible end-to-end acceleration was observed in these four scenarios.
-
-| Case | Baseline (ms) | Warm (ms) | Launch Δ | Total Δ |
-| --- | ---: | ---: | ---: | ---: |
-| Python + 32 MiB | 58.33 | 59.45 | −1.92% | −14.56% |
-| cmd.exe | 11.83 | 11.90 | −0.61% | −3.42% |
-| powershell.exe | 153.67 | 154.67 | −0.65% | −0.88% |
-| whoami.exe | 12.31 | 12.01 | +2.43% | −1.67% |
-
-[Raw benchmark logs & artifacts](https://github.com/Amirshaye/launchboost-rs/actions/runs/51998473139) · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md)
+[Technical guide & real benchmark results](TECHNICAL.md) · [MIT](LICENSE)

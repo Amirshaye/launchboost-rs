@@ -1,59 +1,41 @@
-# LaunchBoost RS — Русский
+# LaunchBoost RS — Оптимизатор запуска приложений Windows
 
-[![Build and benchmark](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) ![Rust](https://img.shields.io/badge/Rust-1.70%2B-orange) ![License](https://img.shields.io/badge/license-MIT-blue) ![Status](https://img.shields.io/badge/status-experimental-yellow)
+[![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
-[English](README.md) | [فارسی](README.fa.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [العربية](README.ar.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [日本語](README.ja.md) | [Português](README.pt.md)
+[English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
 
-> Экспериментальный профилировщик запуска приложений и подготовка кэша Windows на Rust без внешних зависимостей. Цель — измерять и уменьшать реальную задержку запуска.
+## Меньше ожидания. Больше дела.
 
-```mermaid
-flowchart LR
-  A[Selected application] --> B{Cache preparation?}
-  B -->|Yes| C[Bounded read-only prefetch]
-  B -->|No| D[Launch]
-  C --> D
-  D --> E[Measure window or exit]
-  E --> F[JSON / CSV]
-```
+Хотите быстрее открывать приложения Windows? Измерьте время запуска и проверьте, помогает ли предварительная подготовка файлов на вашем ПК.
 
-## Возможности
+**[⬇ Скачать для Windows](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)** · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Техническое руководство и реальные тесты](TECHNICAL.md)
 
-Предварительное чтение EXE, выбранных файлов и соседних DLL без выполнения; ограничения объёма, времени и количества файлов; бюджет с учётом свободной ОЗУ Windows; измерение первого видимого окна или успешного завершения процесса; JSON и CSV. Без драйверов, внедрения кода, изменений реестра или античита, очистки кэша и принудительного завершения.
+## Зачем попробовать?
+
+- Измеряйте время запуска.
+- Подготавливайте файлы выбранных приложений.
+- Сравнивайте результаты до и после.
+- Бесплатно, с открытым кодом на Rust, без постоянных изменений системы и фоновой службы.
 
 ## Быстрый старт
 
-Замените путь примера на доверенный локальный исполняемый файл. Режим подготовки только прогревает кэш, не запускает программу.
+Откройте последнюю [успешную сборку](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml), скачайте Windows-артефакт (может потребоваться вход) и распакуйте. Откройте PowerShell в папке, замените путь и закрывайте приложение между измерениями.
 
 ```powershell
-cargo build --release --locked
-.\target\release\launchboost.exe --mode window -- "C:\Path\App.exe"
-.\target\release\launchboost.exe --warm --neighbors --mode window -- "C:\Path\App.exe"
-.\target\release\launchboost.exe --prepare-only --neighbors -- "C:\Path\App.exe"
-```
-```powershell
-cargo test --locked
-cargo clippy --locked --all-targets
-python smoke_test.py target/release/launchboost.exe
-python benchmark.py --tool target/release/launchboost.exe --pairs 8
+.\launchboost.exe --mode window -- "C:\Path\App.exe"
+.\launchboost.exe --warm --mode window -- "C:\Path\App.exe"
 ```
 
-## Тесты и результаты
+Сначала измерьте запуск, затем попробуйте подготовку и сравните. Для игр и адаптивной калибровки смотрите техническое руководство.
 
-Windows Server 2025 (8 пар на сценарий, неконтролируемый смешанный/тёплый кэш). Положительное значение — улучшение, отрицательное — замедление. Полное время включает подготовку.
+## Поддержите проект
 
-| Case | Baseline (ms) | Warm (ms) | Launch Δ | Total Δ |
-| --- | ---: | ---: | ---: | ---: |
-| Python + 32 MiB | 58.33 | 59.45 | −1.92% | −14.56% |
-| cmd.exe | 11.83 | 11.90 | −0.61% | −3.42% |
-| powershell.exe | 153.67 | 154.67 | −0.65% | −0.88% |
-| whoami.exe | 12.31 | 12.01 | +2.43% | −1.67% |
+Если проект полезен, **поставьте звезду ⭐ на GitHub**. Попробуйте его, поделитесь замерами, предложите улучшения или помогите с кодом.
 
-[Raw benchmark logs & artifacts](https://github.com/Amirshaye/launchboost-rs/actions/runs/51998473139) · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md)
+**[⭐ Star on GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Обратная связь](https://github.com/Amirshaye/launchboost-rs/issues/new) · [Участие](CONTRIBUTING.md)
 
-## Ограничения
+---
 
-Прототип не гарантирует ускорения всех приложений. Первое видимое окно не равно полной готовности; игры, коммерческие графические программы и холодный старт на реальном оборудовании ещё не проверены. ОС может вытеснить кэш, синхронная подготовка может замедлить запуск. Обучения привычкам и фоновой службы пока нет. Используйте доверенные локальные файлы; ограничение времени чтения кооперативное. Полностью закрывайте приложение между тестами.
+Экспериментальный проект командной строки; результаты зависят от ПК и приложения.
 
-## Вклад и лицензия
-
-MIT. Указывайте версии, оборудование, состояние кэша и воспроизводимые результаты; универсальное ускорение не заявляется.
+[Техническое руководство и реальные тесты](TECHNICAL.md) · [MIT](LICENSE)

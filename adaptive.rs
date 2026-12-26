@@ -1,0 +1,109 @@
+//! Conservative performance policy: preparation is opt-in and evidence-gated.
+use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}, collections::hash_map::DefaultHasher, hash::{Hash, Hasher}, ffi::OsString};
+
+const MAX_AGE_SECS: u64 = 14 * 86400;
+const MAX_EVIDENCE: u64 = 64 * 1024;
+#[derive(Debug, Clone, Copy)]
+pub struct Pair {
+    pub baseline_launch: f64,
+    pub warm_launch: f64,
+    pub baseline_total: f64,
+    pub warm_total: f64,
+}
+#[derive(Debug, PartialEq)]
+pub struct Decision {
+    pub enable: bool,
+    pub pairs: usize,
+    pub wins: usize,
+    pub median_saving_ms: f64,
+    pub median_saving_pct: f64,
+}
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(|a,b| a.total_cmp(b));
+    if v.is_empty() { return 0.0; }
+    let i = v.len()/2;
+    if v.len()%2==0 { (v[i-1]+v[i])/2.0 } else { v[i] }
+}
+/// Minimum eight paired measurements; at least 75% wins and a meaningful
+/// median END-TO-END improvement (>= 5% and >= 10 ms).
+pub fn decide(pairs: &[Pair]) -> Decision {
+    let valid = pairs.iter().all(|p| [p.baseline_launch,p.warm_launch,p.baseline_total,p.warm_total]
+        .into_iter().all(|v| v.is_finite() && v>0.0 && v<=3_600_000.0)
+        && p.baseline_total >= p.baseline_launch && p.warm_total >= p.warm_launch);
+    if !valid || pairs.len()>100 { return Decision{enable:false,pairs:pairs.len(),wins:0,median_saving_ms:0.0,median_saving_pct:0.0}; }
+    let savings: Vec<f64> = pairs.iter().map(|p|p.baseline_total-p.warm_total).collect();
+    let wins = savings.iter().filter(|s|**s>0.0).count();
+    let saving_ms = median(savings);
+    let saving_pct = median(pairs.iter().map(|p|100.0*(p.baseline_total-p.warm_total)/p.baseline_total).collect());
+    let severe_regression = pairs.iter().any(|p| p.warm_total > p.baseline_total * 1.25 && p.warm_total-p.baseline_total > 30.0);
+    Decision{enable:pairs.len()>=8 && wins*4>=pairs.len()*3 && saving_ms>=10.0 && saving_pct>=5.0 && !severe_regression,
+        pairs:pairs.len(),wins,median_saving_ms:saving_ms,median_saving_pct:saving_pct}
+}
+pub fn read_pairs(path: &Path) -> io::Result<Vec<Pair>> {
+    let mut s=String::new(); fs::File::open(path)?.take(MAX_EVIDENCE+1).read_to_string(&mut s)?;
+    if s.len() as u64 > MAX_EVIDENCE { return Err(io::Error::new(io::ErrorKind::InvalidData,"evidence too large")); }
+    let mut rows=Vec::new();
+    for (i,line) in s.lines().enumerate() {
+        if i==0 && line.trim()=="baseline_launch_ms,warm_launch_ms,baseline_total_ms,warm_total_ms" {continue;}
+        if line.trim().is_empty(){continue;}
+        let v:Vec<_>=line.split(',').map(|x|x.trim().parse::<f64>()).collect::<Result<_,_>>().map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"invalid evidence number"))?;
+        if v.len()!=4 || rows.len()>=100 {return Err(io::Error::new(io::ErrorKind::InvalidData,"expected 4 columns and at most 100 pairs"));}
+        rows.push(Pair{baseline_launch:v[0],warm_launch:v[1],baseline_total:v[2],warm_total:v[3]});
+    }
+    Ok(rows)
+}
+fn now() -> Option<u64> { SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d|d.as_secs()) }
+#[derive(Hash)]
+pub struct Settings { pub exe: PathBuf, pub args: Vec<OsString>, pub cwd: PathBuf, pub files: Vec<PathBuf>, pub budget: u64, pub warm_ms: u64, pub window: bool, pub neighbors: bool }
+/// A non-cryptographic local configuration identifier, not an authentication mechanism.
+/// Refuses to authorize warming when file identity or metadata is unavailable.
+pub fn fingerprint(settings: &Settings) -> io::Result<u64> {
+    let mut h=DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    std::env::consts::OS.hash(&mut h);
+    std::env::consts::ARCH.hash(&mut h);
+    settings.hash(&mut h);
+    for p in std::iter::once(&settings.exe).chain(settings.files.iter()) {
+        p.canonicalize()?.hash(&mut h);
+        let m=fs::metadata(p)?;
+        m.len().hash(&mut h); m.modified()?.hash(&mut h);
+    }
+    Ok(h.finish())
+}
+pub fn save_policy(path:&Path, fingerprint:u64, decision:&Decision)->io::Result<()> {
+    let t=now().ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"clock unavailable"))?;
+    // Never overwrite an existing user file.
+    let mut f=fs::OpenOptions::new().create_new(true).write(true).open(path)?;
+    writeln!(f,"launchboost-policy-v1\n{fingerprint:016x}\n{t}\n{}",u8::from(decision.enable))?;
+    f.sync_all()
+}
+fn read_policy(path:&Path)->Option<(u64,bool)> {
+    let read=||->Option<(u64,bool)>{
+        let mut s=String::new();fs::File::open(path).ok()?.take(1025).read_to_string(&mut s).ok()?;
+        if s.len()>1024 {return None;}
+        let mut lines=s.lines();
+        if lines.next()? != "launchboost-policy-v1" {return None;}
+        let id=u64::from_str_radix(lines.next()?,16).ok()?;
+        let t=lines.next()?.parse::<u64>().ok()?;let age=now()?.checked_sub(t)?;
+        if age>MAX_AGE_SECS{return None;}
+        let enable=lines.next()?=="1";
+        if lines.next().is_some(){return None;}
+        Some((id,enable))
+    };
+    read()
+}
+pub fn policy_may_enable(path:&Path)->bool { read_policy(path).map(|(_,enable)|enable).unwrap_or(false) }
+pub fn policy_allows(path:&Path,fingerprint:u64)->bool {read_policy(path)==Some((fingerprint,true))}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn p(b:f64,w:f64)->Pair{Pair{baseline_launch:b,warm_launch:w,baseline_total:b,warm_total:w}}
+    #[test] fn enables_consistent_meaningful_savings(){assert!(decide(&[p(500.0,400.0);8]).enable);}
+    #[test] fn denies_too_few(){assert!(!decide(&[p(500.0,400.0);7]).enable);}
+    #[test] fn denies_noise(){assert!(!decide(&[p(100.0,99.0);8]).enable);}
+    #[test] fn denies_inline_overhead(){let v=Pair{baseline_launch:100.0,warm_launch:80.0,baseline_total:100.0,warm_total:110.0};assert!(!decide(&[v;8]).enable);}
+    #[test] fn denies_severe_regression(){let mut v=[p(500.0,400.0);8];v[0]=p(500.0,800.0);assert!(!decide(&v).enable);}
+    #[test] fn denies_invalid_numbers(){assert!(!decide(&[p(f64::NAN,1.0);8]).enable);}
+    #[test] fn policy_roundtrip(){let path=std::env::temp_dir().join(format!("lb-policy-{}-{}",std::process::id(),now().unwrap()));
+        let d=decide(&[p(500.0,400.0);8]);save_policy(&path,123,&d).unwrap();assert!(policy_allows(&path,123));assert!(!policy_allows(&path,124));assert!(save_policy(&path,123,&d).is_err());fs::remove_file(path).unwrap();}
+}

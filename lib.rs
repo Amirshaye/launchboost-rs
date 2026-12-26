@@ -183,3 +183,5 @@ mod tests {
     }
     #[test] fn cap_respected() { assert!(memory_budget(MIB) <= MIB); }
 }
+
+pub mod adaptive;

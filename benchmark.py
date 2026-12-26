@@ -25,6 +25,8 @@ def main():
     tool = a.tool.resolve()
     rng = random.Random(26411)
     rows = []
+    adaptive_results = []
+    a.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         # Created once; filesystem cache is deliberately not flushed. This is an
@@ -59,6 +61,27 @@ def main():
                 for warm in (first_warm, not first_warm):
                     r = run_case(tool, exe, args, assets, warm)
                     rows.append({"case": name, "pair": pair, "variant": "warm" if warm else "baseline", **r})
+            # Train only from the real paired measurements above; fail closed if no benefit.
+            evidence = a.output / (name + ".pairs.csv")
+            policy = a.output / (name + ".policy")
+            with evidence.open("w",newline="",encoding="utf-8") as f:
+                writer=csv.writer(f)
+                writer.writerow(["baseline_launch_ms","warm_launch_ms","baseline_total_ms","warm_total_ms"])
+                for pair in range(a.pairs):
+                    br=next(r for r in rows if r["case"]==name and r["pair"]==pair and r["variant"]=="baseline")
+                    wr=next(r for r in rows if r["case"]==name and r["pair"]==pair and r["variant"]=="warm")
+                    writer.writerow([br["launch_ms"],wr["launch_ms"],br["total_ms"],wr["total_ms"]])
+            settings=["--mode","exit","--budget-mib","64","--warm-ms","1500"]
+            for asset in assets:
+                settings.extend(["--asset",str(asset)])
+            command=["--",str(exe),*args]
+            # Use a new profile in each fresh run; never overwrite arbitrary files.
+            t=subprocess.run([str(tool),"--train",str(evidence),"--policy",str(policy),*settings,*command],capture_output=True,text=True,check=True,timeout=10)
+            decision=json.loads(t.stdout)
+            t=subprocess.run([str(tool),"--auto",str(policy),*settings,*command],capture_output=True,text=True,check=True,timeout=45)
+            check=json.loads(t.stdout)
+            assert check["warm_enabled"]==decision["enabled"]
+            adaptive_results.append({"case":name,**decision,"auto_verified":True})
     summary=[]
     for name in dict.fromkeys(r["case"] for r in rows):
         b = [r for r in rows if r["case"]==name and r["variant"]=="baseline"]
@@ -74,10 +97,10 @@ def main():
     a.output.mkdir(parents=True, exist_ok=True)
     report={"os":platform.platform(),"python":platform.python_version(),"logical_cpus":os.cpu_count(),
             "cache_state":"uncontrolled; mixed/warm cache, no flushing", "seed":26411,
-            "summary":summary,"samples":rows}
+            "summary":summary,"samples":rows,"adaptive":adaptive_results}
     (a.output/"report.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     with (a.output/"samples.csv").open("w",newline="",encoding="utf-8") as f:
         writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
-    print(json.dumps({"os":report["os"],"cache_state":report["cache_state"],"summary":summary},indent=2))
+    print(json.dumps({"os":report["os"],"cache_state":report["cache_state"],"summary":summary,"adaptive":adaptive_results},indent=2))
 if __name__=="__main__":
     main()

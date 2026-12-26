@@ -15,6 +15,24 @@ with tempfile.TemporaryDirectory() as tmp:
         assert r.returncode==0, r.stderr
         data=json.loads(r.stdout)
         assert data["status"]=="exited_ok" and data["launch_ms"]>=0
+    evidence=pathlib.Path(tmp)/"pairs.csv"
+    evidence.write_text("baseline_launch_ms,warm_launch_ms,baseline_total_ms,warm_total_ms\n"+"100,80,100,110\n"*8)
+    policy=pathlib.Path(tmp)/"test.policy"
+    target=["--mode","exit","--",str(exe),"-c","pass"]
+    r=invoke(["--train",str(evidence),"--policy",str(policy),*target])
+    assert r.returncode==0 and not json.loads(r.stdout)["enabled"],r.stderr
+    r=invoke(["--auto",str(policy),*target])
+    assert r.returncode==0 and not json.loads(r.stdout)["warm_enabled"],r.stderr
+    r=invoke(["--auto",str(policy)+".missing",*target])
+    assert r.returncode==0 and not json.loads(r.stdout)["warm_enabled"],r.stderr
+    good=pathlib.Path(tmp)/"good.policy"
+    evidence.write_text("baseline_launch_ms,warm_launch_ms,baseline_total_ms,warm_total_ms\n"+"500,400,500,410\n"*8)
+    r=invoke(["--train",str(evidence),"--policy",str(good),*target])
+    assert r.returncode==0 and json.loads(r.stdout)["enabled"]
+    r=invoke(["--auto",str(good),*target])
+    assert r.returncode==0 and json.loads(r.stdout)["warm_enabled"]
+    r=invoke(["--auto",str(good),"--mode","exit","--",str(exe),"-c","print(1)"])
+    assert r.returncode==0 and not json.loads(r.stdout)["warm_enabled"]
     assert invoke(["--budget-mib","0","--",str(exe)]).returncode==2
     r=invoke(["--mode","exit","--",str(exe),"-c","raise SystemExit(3)"])
     assert r.returncode==1 and json.loads(r.stdout)["launch_ms"] is None
