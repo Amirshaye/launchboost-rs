@@ -1,5 +1,7 @@
 # LaunchBoost RS — Optimiseur de lancement d’applications Windows
 
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)
+
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
 [English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
@@ -8,7 +10,7 @@
 
 Vous souhaitez ouvrir vos applications Windows plus vite ? Mesurez leur démarrage et découvrez si la préparation des fichiers améliore les résultats sur votre PC.
 
-**[⬇ Télécharger pour Windows](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)** · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guide technique et benchmarks réels](TECHNICAL.md)
+**[⬇ Télécharger pour Windows — v0.2.0 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guide technique et benchmarks réels](TECHNICAL.md)
 
 ## Pourquoi l’essayer ?
 
@@ -19,7 +21,7 @@ Vous souhaitez ouvrir vos applications Windows plus vite ? Mesurez leur démarra
 
 ## Démarrage rapide
 
-Ouvrez la dernière [compilation réussie](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml), téléchargez l’artefact Windows (connexion parfois requise) et extrayez-le. Ouvrez PowerShell dans le dossier, remplacez le chemin et fermez l’application entre les essais.
+Téléchargez le ZIP Windows x64 ci-dessus et extrayez-le. Ouvrez PowerShell dans le dossier, remplacez le chemin et fermez l’application entre les essais.
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"

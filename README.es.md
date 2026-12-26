@@ -1,5 +1,7 @@
 # LaunchBoost RS — Optimizador de inicio de aplicaciones para Windows
 
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)
+
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
 [English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
@@ -8,7 +10,7 @@
 
 ¿Quieres abrir tus aplicaciones de Windows más rápido? Mide el tiempo de inicio y descubre si preparar sus archivos ayuda en tu propio equipo.
 
-**[⬇ Descargar para Windows](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)** · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guía técnica y pruebas reales](TECHNICAL.md)
+**[⬇ Descargar para Windows — v0.2.0 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guía técnica y pruebas reales](TECHNICAL.md)
 
 ## ¿Por qué probarlo?
 
@@ -19,7 +21,7 @@
 
 ## Primeros pasos
 
-Abre la última [compilación exitosa](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml), descarga el artefacto de Windows (puede requerir iniciar sesión) y extráelo. Abre PowerShell en esa carpeta, cambia la ruta de ejemplo y cierra la aplicación entre pruebas.
+Descarga el ZIP para Windows x64 de arriba y extráelo. Abre PowerShell en esa carpeta, cambia la ruta de ejemplo y cierra la aplicación entre pruebas.
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"

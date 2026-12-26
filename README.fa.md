@@ -1,5 +1,7 @@
 # LaunchBoost RS — ابزار بهینه‌سازی اجرای برنامه‌های ویندوز
 
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)
+
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
 [English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
@@ -8,7 +10,7 @@
 
 دوست داری برنامه‌های ویندوز سریع‌تر باز شوند؟ لانچ‌بوست زمان اجرا را اندازه می‌گیرد و کمک می‌کند بفهمی آماده‌سازی فایل‌های برنامه روی سیستم خودت چقدر مؤثر است.
 
-**[⬇ دانلود برای ویندوز](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)** · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [راهنمای فنی و بنچمارک واقعی](TECHNICAL.md)
+**[⬇ دانلود برای ویندوز — v0.2.0 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [راهنمای فنی و بنچمارک واقعی](TECHNICAL.md)
 
 ## چرا امتحانش کنی؟
 
@@ -19,7 +21,7 @@
 
 ## شروع کار
 
-آخرین [بیلد موفق](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) را باز کن، فایل ویندوز را از Artifacts دانلود و استخراج کن (ممکن است ورود به گیت‌هاب لازم باشد). PowerShell را در پوشه باز کن و مسیر نمونه را با فایل اجرایی برنامه جایگزین کن؛ بین تست‌ها برنامه را ببند.
+فایل ZIP ویندوز ۶۴ بیتی را از لینک بالا دانلود و استخراج کن. PowerShell را در همان پوشه باز کن و مسیر نمونه را با فایل اجرایی برنامه جایگزین کن؛ بین تست‌ها برنامه را ببند.
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"

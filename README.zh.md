@@ -1,5 +1,7 @@
 # LaunchBoost RS — Windows 应用启动优化工具
 
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)
+
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
 [English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
@@ -8,7 +10,7 @@
 
 想让 Windows 应用打开得更快？测量启动时间，看看提前准备应用文件能否帮助你的电脑。
 
-**[⬇ 下载 Windows 版](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)** · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [技术指南与真实测试结果](TECHNICAL.md)
+**[⬇ 下载 Windows 版 — v0.2.0 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [技术指南与真实测试结果](TECHNICAL.md)
 
 ## 为什么值得尝试？
 
@@ -19,7 +21,7 @@
 
 ## 快速开始
 
-打开最近的[成功构建](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)，下载 Windows 构建产物（可能需要登录）并解压。在该目录打开 PowerShell，替换示例路径，每轮测试之间关闭应用。
+从上方链接下载 Windows x64 ZIP 并解压。在该目录打开 PowerShell，替换示例路径，每轮测试之间关闭应用。
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"

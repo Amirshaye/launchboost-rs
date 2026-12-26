@@ -1,5 +1,7 @@
 # LaunchBoost RS — Windows アプリ起動最適化ツール
 
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)
+
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
 [English](README.md) · [فارسی](README.fa.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Português](README.pt.md)
@@ -8,7 +10,7 @@
 
 Windows アプリをもっと早く開きたいですか？起動時間を測り、ファイルの事前準備が自分の PC で役立つか確かめましょう。
 
-**[⬇ Windows 版をダウンロード](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)** · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [技術ガイドと実測ベンチマーク](TECHNICAL.md)
+**[⬇ Windows 版をダウンロード — v0.2.0 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [技術ガイドと実測ベンチマーク](TECHNICAL.md)
 
 ## 試すメリット
 
@@ -19,7 +21,7 @@ Windows アプリをもっと早く開きたいですか？起動時間を測り
 
 ## はじめ方
 
-最新の[成功したビルド](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml)を開き、Windows の成果物をダウンロード（ログインが必要な場合あり）して展開します。フォルダで PowerShell を開き、パスを変更し、試行の間にアプリを終了してください。
+上のリンクから Windows x64 ZIP をダウンロードして展開します。フォルダで PowerShell を開き、パスを変更し、試行の間にアプリを終了してください。
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"
