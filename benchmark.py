@@ -1,5 +1,36 @@
 """Repeatable paired baseline vs opt-in cache preparation. No cache flush."""
-import argparse, csv, json, os, pathlib, platform, random, shutil, statistics, subprocess, sys, tempfile
+import argparse, csv, datetime, hashlib, json, math, os, pathlib, platform, random, shutil, statistics, subprocess, sys, tempfile
+
+def file_sha256(path):
+    digest=hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def paired_order_summary(rows):
+    """Paired end-to-end savings; preserve the observed first/second order."""
+    by_pair={}
+    for row in rows:
+        by_pair.setdefault(row["pair"],[]).append(row)
+    groups={"baseline_first":[],"warm_first":[]}
+    for trials in by_pair.values():
+        if len(trials)!=2 or {r["variant"] for r in trials}!={"baseline","warm"}:
+            raise ValueError("incomplete or duplicate paired measurements")
+        normal=next(r for r in trials if r["variant"]=="baseline")["total_ms"]
+        warmed=next(r for r in trials if r["variant"]=="warm")["total_ms"]
+        if not all(isinstance(v,(float,int)) and not isinstance(v,bool) and math.isfinite(v) and v>=0.001 for v in (normal,warmed)):
+            raise ValueError("invalid paired total time")
+        saving=normal-warmed
+        groups[trials[0]["variant"]+"_first"].append((saving,100*saving/normal))
+    def summarize(pairs):
+        return {
+            "pairs":len(pairs),"wins":sum(ms>0 for ms,_ in pairs),
+            "median_saving_ms":round(statistics.median(ms for ms,_ in pairs),3) if pairs else None,
+            "median_saving_pct":round(statistics.median(pct for _,pct in pairs),3) if pairs else None,
+        }
+    return {"all_pairs":summarize(groups["baseline_first"]+groups["warm_first"]),
+            "by_order":{name:summarize(pairs) for name,pairs in groups.items()}}
 
 def run_case(tool, exe, args, assets, warm):
     flags = ["--mode", "exit", "--timeout-ms", "30000"]
@@ -25,6 +56,10 @@ def main():
     tool = a.tool.resolve()
     if not tool.is_file():
         p.error("tool must be an existing executable")
+    started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat()
+    tool_digest=file_sha256(tool)
+    tool_version=subprocess.run([str(tool),"--version"],capture_output=True,text=True,check=True,timeout=10).stdout.strip()
+    if not tool_version.startswith("LaunchBoost "): p.error("unexpected launcher version output")
     if a.output is None:
         root = pathlib.Path("benchmarks")
         root.mkdir(parents=True, exist_ok=True)
@@ -103,14 +138,16 @@ def main():
                         "launch_improvement_pct":round(100*(bl-wl)/bl,2) if bl else None,
                         "baseline_total_ms":bt,"warm_total_ms":wt,
                         "total_improvement_pct":round(100*(bt-wt)/bt,2) if bt else None,
-                        "median_preparation_ms":median(w,"warm_ms")})
-    report={"os":platform.platform(),"python":platform.python_version(),"logical_cpus":os.cpu_count(),
+                        "median_preparation_ms":median(w,"warm_ms"),
+                        "paired_total":paired_order_summary([r for r in rows if r["case"]==name])})
+    if file_sha256(tool)!=tool_digest: raise RuntimeError("Launcher changed during measurement; report not published.")
+    report={"report_schema_version":2,"tool_version":tool_version,"tool_sha256":tool_digest,"started_utc":started_utc,"os":platform.platform(),"python":platform.python_version(),"logical_cpus":os.cpu_count(),
             "cache_state":"uncontrolled; mixed/warm cache, no flushing", "seed":26411,
             "summary":summary,"samples":rows,"adaptive":adaptive_results}
     with (a.output/"report.json").open("x",encoding="utf-8") as f:
         f.write(json.dumps(report,indent=2)+"\n")
     with (a.output/"samples.csv").open("x",newline="",encoding="utf-8") as f:
         writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
-    print(json.dumps({"output":str(a.output.resolve()),"os":report["os"],"cache_state":report["cache_state"],"summary":summary,"adaptive":adaptive_results},indent=2))
+    print(json.dumps({"output":str(a.output.resolve()),"tool_version":tool_version,"tool_sha256":tool_digest,"os":report["os"],"cache_state":report["cache_state"],"summary":summary,"adaptive":adaptive_results},indent=2))
 if __name__=="__main__":
     main()

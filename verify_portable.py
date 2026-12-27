@@ -36,7 +36,13 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost portable ") as tmp:
     reports = list((root / "benchmarks").glob("run-*/report.json"))
     assert len(reports) == 1
     report = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert report["tool_sha256"]==meta["executable_sha256"]
+    assert report["tool_version"]=="LaunchBoost "+meta["version"]
     assert report["summary"] and all(row["pairs"] == 8 for row in report["summary"])
+    for row in report["summary"]:
+        paired=row["paired_total"]
+        assert paired["all_pairs"]["pairs"]==8
+        assert sum(group["pairs"] for group in paired["by_order"].values())==8
     # Exercise the actual calibration utility with a safe, repeatable process.
     run([sys.executable, "calibrate.py", "--tool", "launchboost.exe", "--exe", sys.executable,
          "--output", "calibration smoke", "--mode", "exit", "--pairs", "8", "--", "-c", "pass"],
