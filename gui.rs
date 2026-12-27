@@ -25,6 +25,8 @@ mod win {
     #[repr(C)]
     struct Rect { left:i32,top:i32,right:i32,bottom:i32 }
     #[repr(C)]
+    struct HighContrast { size:u32,flags:u32,scheme:*mut u16 }
+    #[repr(C)]
     struct OpenFileName {
         size:u32,owner:Handle,instance:Handle,filter:*const u16,custom_filter:*mut u16,max_custom_filter:u32,
         filter_index:u32,file:*mut u16,max_file:u32,file_title:*mut u16,max_file_title:u32,
@@ -56,6 +58,11 @@ mod win {
         fn GetWindowTextLengthW(hwnd:Handle)->i32;
         fn SetFocus(hwnd:Handle)->Handle;
         fn LoadCursorW(instance:Handle,name:*const u16)->Handle;
+        fn LoadIconW(instance:Handle,name:*const u16)->Handle;
+        fn GetSysColor(index:i32)->u32;
+        fn GetSysColorBrush(index:i32)->Handle;
+        fn FillRect(dc:Handle,rect:*const Rect,brush:Handle)->i32;
+        fn SystemParametersInfoW(action:u32,param:u32,pv:*mut c_void,flags:u32)->i32;
         fn AdjustWindowRectEx(rect:*mut Rect,style:u32,menu:i32,exstyle:u32)->i32;
         fn GetClientRect(hwnd:Handle,rect:*mut Rect)->i32;
         fn GetWindowRect(hwnd:Handle,rect:*mut Rect)->i32;
@@ -73,8 +80,19 @@ mod win {
             underline:u32,strike:u32,charset:u32,out_precision:u32,clip_precision:u32,quality:u32,
             pitch_family:u32,face:*const u16)->Handle;
         fn DeleteObject(object:Handle)->i32;
+        fn CreateSolidBrush(color:u32)->Handle;
+        fn SetTextColor(dc:Handle,color:u32)->u32;
+        fn SetBkColor(dc:Handle,color:u32)->u32;
+        fn SetBkMode(dc:Handle,mode:i32)->i32;
     }
     const WM_COMMAND:u32=0x0111;
+    const WM_ERASEBKGND:u32=0x0014;
+    const WM_CTLCOLORSTATIC:u32=0x0138;
+    const COLOR_WINDOW:i32=5;
+    const COLOR_WINDOWTEXT:i32=8;
+    // COLORREF stores red in the low byte.
+    const NAVY:u32=0x331c0f;
+    const HEADER_HEIGHT:i32=102;
     const WM_TIMER:u32=0x0113;
     const WM_DESTROY:u32=0x0002;
     const WM_SETFONT:u32=0x0030;
@@ -94,10 +112,10 @@ mod win {
     const ID_PREPARE:usize=103;
 
     #[derive(Clone,Copy)]
-    struct Controls { path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,result:Handle }
+    struct Controls { heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,result:Handle }
     struct State {
         controls:Controls,selected:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
-        self_test:Option<Action>,test_start:Instant,
+        self_test:Option<Action>,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
     fn wide(s:&str)->Vec<u16>{ s.encode_utf16().chain(Some(0)).collect() }
@@ -204,6 +222,38 @@ mod win {
     }
     fn dispatch(hwnd:Handle,msg:u32,wparam:usize,lparam:isize)->isize{
         match msg{
+            WM_ERASEBKGND=>{
+                let theme=STATE.with(|s|s.borrow().as_ref().map(|st|(st.header_brush,st.branded,st.dpi)));
+                if let Some((brush,branded,dpi))=theme {
+                    let mut rect=Rect{left:0,top:0,right:0,bottom:0};
+                    if unsafe{GetClientRect(hwnd,&mut rect)}!=0 {
+                        unsafe{FillRect(wparam as Handle,&rect,GetSysColorBrush(COLOR_WINDOW));}
+                        if branded && brush!=0 {
+                            rect.bottom=(HEADER_HEIGHT*dpi/96).min(rect.bottom);
+                            unsafe{FillRect(wparam as Handle,&rect,brush);}
+                        }
+                        return 1
+                    }
+                }
+                unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)}
+            },
+            WM_CTLCOLORSTATIC=>{
+                let theme=STATE.with(|s|s.borrow().as_ref().map(|st|(st.controls,st.header_brush,st.branded)));
+                if let Some((controls,brush,branded))=theme{
+                    let dc=wparam as Handle;
+                    let is_header=lparam==controls.heading||lparam==controls.subtitle;
+                    unsafe{
+                        if is_header&&branded&&brush!=0{
+                            SetTextColor(dc,if lparam==controls.heading{0xffffff}else{0xe8dfd2});
+                            SetBkColor(dc,NAVY);SetBkMode(dc,1);return brush
+                        }
+                        SetTextColor(dc,GetSysColor(COLOR_WINDOWTEXT));
+                        SetBkColor(dc,GetSysColor(COLOR_WINDOW));SetBkMode(dc,2);
+                        return GetSysColorBrush(COLOR_WINDOW)
+                    }
+                }
+                unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)}
+            },
             WM_COMMAND if (wparam>>16)&0xffff==0 => {
                 match wparam&0xffff {
                     ID_BROWSE=>{
@@ -257,37 +307,41 @@ mod win {
         let dpi=unsafe{GetDpiForSystem()}.clamp(96,480) as i32;
         let inst=unsafe{GetModuleHandleW(null())};
         let class=wide("LaunchBoostNativeWindow");
-        let wc=WndClass{style:0,proc:Some(wndproc),cls_extra:0,wnd_extra:0,instance:inst,icon:0,
+        let wc=WndClass{style:0,proc:Some(wndproc),cls_extra:0,wnd_extra:0,instance:inst,icon:unsafe{LoadIconW(inst,1usize as *const u16)},
             cursor:unsafe{LoadCursorW(0,32512usize as *const u16)},background:6,menu:null(),class:class.as_ptr()};
         if unsafe{RegisterClassW(&wc)}==0{return 1}
         let title=wide("LaunchBoost RS");
         let style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
-        let mut frame=Rect{left:0,top:0,right:680*dpi/96,bottom:430*dpi/96};
+        let mut frame=Rect{left:0,top:0,right:680*dpi/96,bottom:480*dpi/96};
         if unsafe{AdjustWindowRectEx(&mut frame,style,0,0)}==0{return 1}
         let hwnd=unsafe{CreateWindowExW(0,class.as_ptr(),title.as_ptr(),style,
             i32::MIN,i32::MIN,frame.right-frame.left,frame.bottom-frame.top,0,0,inst,null_mut())};
         if hwnd==0{return 1}
         let face=wide("Segoe UI");
         let font=unsafe{CreateFontW(-13*dpi/96,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr())};
-        let title_font=unsafe{CreateFontW(-24*dpi/96,0,0,0,600,0,0,0,1,0,0,5,0,face.as_ptr())};
+        let title_font=unsafe{CreateFontW(-28*dpi/96,0,0,0,600,0,0,0,1,0,0,5,0,face.as_ptr())};
         let l=Layout{hwnd,instance:inst,dpi,font,title_font};
-        let heading=l.child("STATIC","LaunchBoost RS",0,(24,20,620,36),0,true);
-        let subtitle=l.child("STATIC","Measure launch time before deciding whether cache preparation helps.",0,(24,62,630,24),0,false);
-        let label=l.child("STATIC","Application",0,(24,100,620,20),0,false);
-        let path=l.child("EDIT","Choose a trusted executable…",WS_BORDER|WS_TABSTOP|0x0800|0x0080,(24,123,505,30),0,false);
-        let browse=l.child("BUTTON","Browse…",WS_TABSTOP,(540,122,116,32),ID_BROWSE,false);
-        let exit=l.child("BUTTON","Measure process exit instead of first visible window (CLI tools)",WS_TABSTOP|3,(24,164,630,27),104,false);
-        let measure=l.child("BUTTON","Measure normal launch",WS_TABSTOP,(24,202,203,38),ID_MEASURE,false);
-        let warm=l.child("BUTTON","Prepare and launch",WS_TABSTOP,(238,202,203,38),ID_WARM,false);
-        let prepare=l.child("BUTTON","Prepare only",WS_TABSTOP,(452,202,204,38),ID_PREPARE,false);
-        let label_result=l.child("STATIC","Result",0,(24,256,620,20),0,false);
-        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_BORDER|WS_TABSTOP|0x00200000|0x0800|0x0004|0x0040,(24,278,632,130),0,false);
-        let children=[heading,subtitle,label,path,browse,exit,measure,warm,prepare,label_result,result];
+        let heading=l.child("STATIC","LaunchBoost RS",0,(24,15,632,40),0,true);
+        let subtitle=l.child("STATIC","WINDOWS LAUNCH PROFILER  /  Measure first. Prepare only when it helps.",0,(24,62,632,26),0,false);
+        let label=l.child("STATIC","01  SELECT APPLICATION",0,(24,118,620,20),0,false);
+        let path=l.child("EDIT","Choose a trusted executable…",WS_BORDER|WS_TABSTOP|0x0800|0x0080,(24,143,505,32),0,false);
+        let browse=l.child("BUTTON","Browse…",WS_TABSTOP,(540,142,116,34),ID_BROWSE,false);
+        let exit=l.child("BUTTON","Measure process exit instead of first visible window (CLI tools)",WS_TABSTOP|3,(24,186,630,27),104,false);
+        let measure=l.child("BUTTON","Measure normal launch",WS_TABSTOP,(24,228,203,42),ID_MEASURE,false);
+        let warm=l.child("BUTTON","Prepare and launch",WS_TABSTOP,(238,228,203,42),ID_WARM,false);
+        let prepare=l.child("BUTTON","Prepare only",WS_TABSTOP,(452,228,204,42),ID_PREPARE,false);
+        let label_result=l.child("STATIC","02  MEASUREMENT RESULT",0,(24,288,620,20),0,false);
+        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_BORDER|WS_TABSTOP|0x00200000|0x0800|0x0004|0x0040,(24,311,632,123),0,false);
+        let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(24,445,632,22),0,false);
+        let children=[heading,subtitle,label,path,browse,exit,measure,warm,prepare,label_result,result,footer];
         if children.contains(&0)||(self_test.is_some()&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
-        let c=Controls{path,browse,measure,warm,prepare,exit,result};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,worker:None,self_test,test_start:Instant::now()}));
+        let c=Controls{heading,subtitle,path,browse,measure,warm,prepare,exit,result};
+        let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
+        let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
+        let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(NAVY)}};
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,worker:None,self_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi}));
         set_busy(c,false,false);
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
@@ -311,7 +365,7 @@ mod win {
                 unsafe{TranslateMessage(&msg);DispatchMessageW(&msg);}
             }
         };
-        unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}
+        unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}if brush!=0{DeleteObject(brush);}}
         code
     }
 }
