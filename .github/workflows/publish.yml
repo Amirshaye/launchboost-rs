@@ -40,7 +40,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: package
-    if: needs.package.outputs.version == 'v0.2.8'
+    if: needs.package.outputs.version == 'v0.2.9'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -53,7 +53,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.2.8 LaunchBoost-Windows-x64.zip SHA256SUMS.txt \
+          gh release create v0.2.9 LaunchBoost-Windows-x64.zip SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "LaunchBoost RS v0.2.8 — Live Boost" \
-            --notes "Portable Windows x64. Extract the ZIP and open launchboost-gui.exe. Live Boost starts on by default. Minimize the dashboard and open apps normally. Under CPU contention, eligible new launches receive up to five seconds of Above Normal priority. This may slow background work temporarily. Click Live Boost to stop. Recalibrate after upgrading. This build is unsigned. Results depend on your application and PC."
+            --title "LaunchBoost RS v0.2.9 — Integrated glass window" \
+            --notes "Portable Windows x64. Extract the ZIP and open launchboost-gui.exe. The dashboard now has an integrated glass title bar, native resize handles and custom window buttons. Live Boost starts on by default. Minimize the dashboard and open apps normally. Under CPU contention, eligible new launches receive up to five seconds of Above Normal priority. This may slow background work temporarily. Click Live Boost to stop. Recalibrate after upgrading. This build is unsigned. Results depend on your application and PC."

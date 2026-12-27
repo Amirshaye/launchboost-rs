@@ -1,6 +1,6 @@
 # LaunchBoost RS — Optimiseur de lancement d’applications Windows
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -8,11 +8,13 @@
 
 ## Moins d’attente. Plus de temps pour vous.
 
-Vous souhaitez ouvrir vos applications Windows plus vite ? Mesurez leur démarrage et découvrez si la préparation des fichiers améliore les résultats sur votre PC.
+**Ouvrez LaunchBoost et réduisez la fenêtre.** Lancez vos applications et jeux comme d’habitude. Quand le processeur est très sollicité, Live Boost augmente brièvement la priorité des nouveaux processus compatibles. Aucune liste à configurer.
 
-**[⬇ Télécharger pour Windows — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guide technique et benchmarks réels](TECHNICAL.md)
+**[⬇ Télécharger pour Windows — v0.2.9 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guide technique et benchmarks réels](TECHNICAL.md)
 
 **Démarrez l’application graphique :** extrayez le ZIP et double-cliquez sur `launchboost-gui.exe`. Aucun terminal ni Python n’est requis. [Guide de l’interface](GUI.md). · [Voir l’interface Windows](GUI.md#actual-windows-interface)
+
+![LaunchBoost RS v0.2.9 — Live Boost](docs/launchboost-v0.2.9-window.png)
 
 ## Pourquoi l’essayer ?
 

@@ -1,6 +1,6 @@
 # LaunchBoost RS — Windows 应用启动优化工具
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -8,11 +8,13 @@
 
 ## 少一点等待，多一点效率。
 
-想让 Windows 应用打开得更快？测量启动时间，看看提前准备应用文件能否帮助你的电脑。
+**打开 LaunchBoost 并最小化窗口。** 像平常一样启动应用和游戏。CPU 繁忙时，Live Boost 会短暂提高符合条件的新进程的优先级，无需逐个添加应用。
 
-**[⬇ 下载 Windows 版 — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [技术指南与真实测试结果](TECHNICAL.md)
+**[⬇ 下载 Windows 版 — v0.2.9 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [技术指南与真实测试结果](TECHNICAL.md)
 
 **启动桌面应用：** 解压 ZIP 后双击 `launchboost-gui.exe` 即可，无需 Python 或终端。[桌面使用指南](GUI.md)。 · [查看 Windows 界面](GUI.md#actual-windows-interface)
+
+![LaunchBoost RS v0.2.9 — Live Boost](docs/launchboost-v0.2.9-window.png)
 
 ## 为什么值得尝试？
 

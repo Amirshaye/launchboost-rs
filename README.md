@@ -1,6 +1,6 @@
 # LaunchBoost RS — Windows App Launch Optimizer & Startup Benchmark
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange)](Cargo.toml) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -8,16 +8,19 @@
 
 ## Less waiting. More doing.
 
-**How fast do your Windows apps really open?** LaunchBoost RS is a free, open-source Rust desktop and command-line tool for Windows that measures application startup time and tests whether bounded file prefetching and cache preparation can improve launch performance on your own PC.
+**Live Boost works while LaunchBoost is minimized.** Open your apps and games as usual. When the CPU is busy, eligible new launches get a temporary priority boost. No app list or setup per game. You can also measure startup times and compare file caching manually.
 
-**[⬇ Download for Windows — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
+**[⬇ Download for Windows — v0.2.9 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
 
 **Start with the desktop app:** extract the ZIP and double-click `launchboost-gui.exe`. No Python or terminal is required. [Desktop guide](GUI.md). · [See the Windows interface](GUI.md#actual-windows-interface)
+
+![LaunchBoost RS v0.2.9 — Live Boost](docs/launchboost-v0.2.9-window.png)
 
 ## Why try LaunchBoost?
 
 | Feature | What it does for you |
 | :--- | :--- |
+| Live Boost | Minimize the dashboard and start apps normally. Under CPU contention, eligible launches get up to five seconds of Above Normal priority. |
 | App startup profiler | Measure launch time to the first visible window. |
 | On-demand file prefetching | Prepare selected application files using the Windows file cache. |
 | Before-and-after benchmarks | Compare launch-only and total time on your own hardware. |
@@ -26,7 +29,7 @@
 
 ## Get started
 
-Download the portable Windows x64 ZIP above (v0.2.5 pre-release), extract it, and double-click `launchboost-gui.exe` for the desktop interface. Follow `QUICKSTART.txt`; for CLI examples below, open PowerShell in the extracted folder. Close the target completely between measurements. No installer required.
+Download the portable Windows x64 ZIP above (v0.2.9 pre-release), extract it, and double-click `launchboost-gui.exe` for the desktop interface. Follow `QUICKSTART.txt`; for CLI examples below, open PowerShell in the extracted folder. Close the target completely between measurements. No installer required.
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"
