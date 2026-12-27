@@ -4,13 +4,13 @@ The Windows desktop executable `launchboost-gui.exe` is a native front end
 to the same launch-measurement engine used by the CLI. It does not require
 Python, admin elevation, a browser, or additional runtime packages.
 
-The v0.2.5 desktop interface adds a responsive glass-style dashboard, a progress ring and actual paired timing chart, optional launch arguments and working folder, configurable timeout, and Copy/Clear measurement log controls. Extract the ZIP and double-click `launchboost-gui.exe` to begin.
+The v0.2.5 and later desktop interface provides a responsive glass-style dashboard, a progress ring and actual paired timing chart, optional launch arguments and working folder, configurable timeout, and Copy/Clear measurement log controls. v0.2.6 adds optional cache settings and an immutable benchmark context. Extract the ZIP and double-click `launchboost-gui.exe` to begin.
 
 ## Actual Windows interface
 
 ![LaunchBoost RS v0.2.5 on Windows before a run](docs/launchboost-v0.2.5-window.png)
 
-Actual v0.2.5 native Windows CI capture at tested DPI. The empty chart is intentional until measurements are available.
+Historical v0.2.5 native Windows CI capture at tested DPI. The empty chart is intentional until measurements are available.
 
 The [v0.2.4 Windows capture](https://github.com/Amirshaye/launchboost-rs/blob/371f12a7dd5a48d87f95ae8530b75126af1bc18e/docs/launchboost-v0.2.4-window.png) is historical. The new dashboard retains the same functional controls and adds live measurements. Once no pairs have been measured, the chart is empty, not simulated.
 
@@ -28,15 +28,17 @@ window-mode readiness, a 60-second measurement deadline, and the selected execut
 
 - **Measure normal launch** opens the app without warming.
 - **Prepare and launch** opts in to cache preparation before measuring.
-- **Prepare only** reads selected executable bytes without starting it.
+- **Prepare only** reads selected executable/application files without starting the app.
 - **Mode: process exit** is for appropriate repeatable command-line tools.
+
+**Cache options** is optional: after selecting an app, choose individual application files (up to 127), optionally include adjacent DLLs, and choose a bounded budget (16–512 MiB) and preparation time (500–5000 ms). Defaults are executable only, 64 MiB and 1500 ms. No recursive folder scan or system-cache clearing. Clearing the selection never deletes files. Normal launch never prepares files. Options lock during calibration; changing them requires recalibration.
 
 The first visible window is not necessarily full application readiness. Close
 the target yourself between independent trials; the tool never kills your app.
 Compare total time, not only the launch segment. Cache preparation may be slower.
 **Start 8 pairs** starts a guided benchmark, which performs eight alternating pairs only after each explicit Next click. Close the target fully before the next trial; the tool reports the median **total** improvement and recommends normal launch when benefit is not established. Cancel never creates a profile. On completion, **Save CSV + policy** writes fresh evidence and an app-bound policy to the chosen location. Choose that policy and click **Launch profile** for the measured decision. Missing, disabled, expired or configuration-mismatched policies always fall back to normal launch. If the target or configuration changes during calibration, start over.
 
-Copy and Clear affect only the visible measurement log. The CLI remains available for custom asset lists and advanced cache budgets. The glass-like surface is drawn locally without taking desktop screenshots or changing system settings.
+The chart keeps its original readiness event and marks settings changed when the current request differs. The dashed/open prepared trace and solid/filled normal trace distinguish overlapping values without relying only on color. Copy and Clear affect only the visible measurement log. The CLI remains available for advanced configuration. The glass-like surface is drawn locally without taking desktop screenshots or changing system settings.
 
 ## Test
 
@@ -45,7 +47,7 @@ On Windows, `launchboost-gui.exe --self-test` opens a temporary actual window,
 exercises the prepare-only button with its own executable, validates reported
 result and enabled controls, then exits. It does not start a target application.
 
-The Windows CI tests all three actions using an isolated native fixture, checks control and label bounds at normal/maximized/restored sizes, confirms the quoted argument and working folder reach the target, and captures only its own empty and measured app windows for visual review.
+The Windows CI tests all three actions using an isolated native fixture, checks control and label bounds at normal/maximized/restored sizes, confirms the quoted argument and working folder reach the target, verifies selected application file preparation without starting the target, switches/restores readiness mode after a real completed benchmark, and captures only its own empty and measured app windows for visual review.
 
 The tests do not establish full accessibility, visual quality on every DPI,
 or a speed improvement. Those require further testing on actual PCs.

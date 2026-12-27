@@ -1,5 +1,6 @@
 import pathlib, tempfile, unittest, zipfile, struct, hashlib, json
 from package_release import package, validate_pe_x64
+from verify_portable import validate_archive
 
 class PackagingTest(unittest.TestCase):
     def fixture(self,subsystem=3):
@@ -21,6 +22,7 @@ class PackagingTest(unittest.TestCase):
             gui=root/'gui.exe';gui.write_bytes(self.fixture(2))
             archive=package(exe,gui,root/'out','a'*40)
             with zipfile.ZipFile(archive) as z:
+                validate_archive(z)
                 self.assertIsNone(z.testzip())
                 self.assertEqual(z.read('launchboost.exe'),exe.read_bytes())
                 self.assertEqual(z.read('launchboost-gui.exe'),gui.read_bytes())
@@ -29,7 +31,12 @@ class PackagingTest(unittest.TestCase):
                 self.assertIn('Start 8 pairs',quick)
                 self.assertIn('Launch profile',quick)
                 self.assertIn('working folder',quick)
+                self.assertIn('Cache options',quick)
                 self.assertIn('responsive glass-style dashboard',z.read('GUI.md').decode())
+                png='launchboost-v0.2.5-window.png'
+                self.assertEqual(z.read(png),(pathlib.Path(__file__).parent/'docs'/png).read_bytes())
+                self.assertIn(']('+png+')',z.read('GUI.md').decode())
+                self.assertNotIn('](docs/'+png+')',z.read('GUI.md').decode())
                 for script in ('calibrate.py','benchmark.py'):
                     self.assertEqual(z.read(script),pathlib.Path(__file__).with_name(script).read_bytes())
                 m=json.loads(z.read('BUILD.json'))
@@ -40,6 +47,17 @@ class PackagingTest(unittest.TestCase):
             self.assertEqual((root/'out'/'SHA256SUMS.txt').read_text().split()[0],actual)
             with self.assertRaises(FileExistsError): package(exe,gui,root/'out','a'*40)
             self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),actual)
+
+    def test_verifier_rejects_nonflat_or_unexpected_members(self):
+        for bad in ("../escape.txt", "docs/unexpected.png", "LAUNCHBOOST.EXE", "unexpected.txt"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as folder:
+                root=pathlib.Path(folder)
+                exe=root/'fixture.exe';exe.write_bytes(self.fixture())
+                gui=root/'gui.exe';gui.write_bytes(self.fixture(2))
+                archive=package(exe,gui,root/'out','a'*40)
+                with zipfile.ZipFile(archive,'a') as z:z.writestr(bad,b'unsafe')
+                with zipfile.ZipFile(archive) as z:
+                    with self.assertRaises(AssertionError):validate_archive(z)
 
     def test_reject_invalid(self):
         with self.assertRaises(ValueError): validate_pe_x64(b'not an executable')

@@ -38,9 +38,11 @@
 
 **[⭐ Star on GitHub](https://github.com/Amirshaye/launchboost-rs)** · [ارسال بازخورد](https://github.com/Amirshaye/launchboost-rs/issues/new) · [مشارکت در توسعه](CONTRIBUTING.md)
 
+**[گزارش بنچمارک واقعی](https://github.com/Amirshaye/launchboost-rs/issues/new?template=benchmark-report.md)** را ثبت کنید؛ نتیجه سریع‌تر، بدون تغییر یا کندتر همگی ارزشمندند.
+
 ---
 
-پروژه آزمایشی خط فرمان است؛ نتیجه به برنامه و سیستم بستگی دارد.
+پروژهٔ گرافیکی و خط فرمان آزمایشی است؛ نتیجه به برنامه و سیستم بستگی دارد.
 
 [راهنمای فنی و بنچمارک واقعی](TECHNICAL.md) · [MIT](LICENSE)
 
