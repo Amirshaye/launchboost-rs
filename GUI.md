@@ -6,11 +6,20 @@ Python, admin elevation, a browser, or additional runtime packages.
 
 The v0.2.5 and later desktop interface provides a responsive glass-style dashboard, a progress ring and actual paired timing chart, optional launch arguments and working folder, configurable timeout, and Copy/Clear measurement log controls. v0.2.6 adds optional cache settings and an immutable benchmark context. Extract the ZIP and double-click `launchboost-gui.exe` to begin.
 
+## Live Boost in v0.2.8
+
+1. Extract the ZIP and open `launchboost-gui.exe`. Check for the green **Live Boost ON** button.
+2. Minimize the dashboard. Open software as usual from the desktop, Start menu or an active launcher. There is no app list to set up.
+3. **Active** counts current boosts. **Total** counts priority changes since you switched it on. Neither number measures time saved.
+4. Click the button to pause and restore priorities. A normal close stops the monitor. It starts enabled the next time you open the GUI.
+
+When the CPU is busy, Live Boost gives eligible new processes up to five seconds of Above Normal scheduling priority. Other CPU-heavy work may slow down briefly. Windows can deny a change. Very short launches and launches through detached helpers can be missed. Use the manual panels below only when you want to measure an app or experiment with file preparation.
+
 ## Actual Windows interface
 
-![LaunchBoost RS v0.2.5 on Windows before a run](docs/launchboost-v0.2.5-window.png)
+![LaunchBoost RS v0.2.8 on Windows with Live Boost enabled](docs/launchboost-v0.2.8-window.png)
 
-Historical v0.2.5 native Windows CI capture at tested DPI. The empty chart is intentional until measurements are available.
+Native Windows v0.2.8 capture at the tested DPI. The empty chart is intentional until measurements are available.
 
 The [v0.2.4 Windows capture](https://github.com/Amirshaye/launchboost-rs/blob/371f12a7dd5a48d87f95ae8530b75126af1bc18e/docs/launchboost-v0.2.4-window.png) is historical. The new dashboard retains the same functional controls and adds live measurements. Once no pairs have been measured, the chart is empty, not simulated.
 

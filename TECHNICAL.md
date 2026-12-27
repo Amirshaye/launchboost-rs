@@ -16,6 +16,15 @@ flowchart LR
   E --> F[JSON / CSV]
 ```
 
+## Live Boost on Windows
+
+The dashboard starts the monitor in the current session. The CLI and automated calibration use a separate path. No permanent service or auto-start registration is created.
+
+- CPU utilization is estimated from deltas of Windows system times. At 65% or higher, the monitor checks for new processes, with a short hold to avoid oscillating at the threshold. The ordinary idle wait is 160 ms, the busy wait 50 ms.
+- Candidates must be new, at most one second old, and launched by the shell, the dashboard’s parent, a recent foreground application or a recent eligible descendant. Direct children of the dashboard are excluded. The process must match the dashboard’s Windows logon, session and elevation. Unknown or inaccessible processes are skipped.
+- Up to four normal-priority processes can receive Above Normal priority concurrently. Each change uses a live process handle. The monitor releases it on exit, requests restoration after five seconds or restores it on a normal shutdown. It respects a different current priority. Scheduling delays can extend the interval. A forced shutdown or crash can leave priority elevated until the application exits.
+- This changes how CPU time is shared. It can temporarily delay background work and does not remove disk, network, GPU or server waits. Use Live Boost OFF to compare the same workload. The paired file-preparation chart does not measure Live Boost.
+
 ## What it does
 
 * Reads explicitly authorized executable and optional asset files into the operating system's ordinary file cache, without executing them during preparation.
@@ -49,7 +58,7 @@ A prepare-only operation reports `no_files_prepared` (exit code 1) if it read ze
 
 Optional `--asset ABSOLUTE_FILE` flags explicitly add known startup assets. Use `--budget-mib`, `--warm-ms`, and `--timeout-ms` to bound work. Use local trusted files and avoid network shares; synchronous reads may overrun the cooperative time deadline. The budget counts requested successful read bytes, not guaranteed cached bytes. Windows may evict them immediately. The launcher does not forcibly close apps on timeouts.
 
-If preparation happens synchronously at click time, it may **increase** total latency even if the later launch segment gets shorter. Prepare separately when appropriate. The adaptive mode learns whether inline cache preparation helped an explicitly calibrated application. It does not automatically monitor usage history, optimize every installed application, or change scheduling policies.
+If preparation happens synchronously at click time, it may **increase** total latency even if the later launch segment gets shorter. Prepare separately when appropriate. The adaptive mode learns whether inline cache preparation helped an explicitly calibrated application. It does not automatically monitor usage history, optimize every installed application, or change scheduling policies. The desktop Live Boost monitor is independent of this CLI path.
 
 ## Verify and benchmark
 
@@ -99,6 +108,25 @@ Only run the second command if calibration created `launch.policy`. A disabled p
 For real games, use `--mode manual` and specify a consistent ready event. Human reaction and focus-switch delays are included; manual results never produce an automatic policy. For unattended calibration use `--mode exit` only with repeatable, side-effect-free commands. Close GUI applications between trials. Profiles bind executable and asset metadata, arguments, working directory, platform, timeout, resource settings and tool version; environment and hardware changes may still invalidate the result. Policies from earlier tool versions must be recalibrated. A negative result is valid. No prediction or guaranteed improvement is claimed.
 
 For automatic calibration, set `--timeout-ms` (1–600000 ms) to an appropriate readiness deadline. Each run preserves complete pairs in `paired.csv` and records its status, pair count, limits and decision in `calibration.json`; no usable `launch.policy` is published for cancelled or failed runs. If the summary is missing or not complete, do not train from that incomplete evidence. On failure the diagnostic omits the target command arguments. The script never closes a running application.
+
+## Live Boost v0.2.8 measurements
+
+Windows GitHub runner, 4 logical CPUs. A separate Python process launched the test programs with the dashboard minimized. Eight pairs per case, four in each order. The busy condition used 0 normal-priority compression workers. The other condition added no workers. The dashboard, targets and workers all start at Normal priority in both arms, matching typical desktop launches. The file cache was left alone.
+
+The wall clock covers the external launch request through clean process exit. IDLE constructs, maps and updates an editor before exiting. PowerShell starts without a profile and exits. OpenTTD JGR 0.74.0 uses OpenGFX2, a fixed seed, new-game mode and two headless ticks. It does not measure first playable frame, menu or FPS. All totals include teardown. Positive paired change means faster with Live Boost.
+
+| Added load | Workload | Median OFF | Median ON | Median paired change | Faster pairs | Trials with activity |
+|---|---|---:|---:|---:|---:|---:|
+| CPU | PowerShell | 560.49 ms | 202.92 ms | +63.25% | 8/8 | 8/8 |
+| CPU | IDLE editor | 391.94 ms | 339.69 ms | +12.28% | 8/8 | 8/8 |
+| CPU | OpenTTD JGR 0.74.0 | 943.57 ms | 772.11 ms | +17.54% | 8/8 | 8/8 |
+| None | PowerShell | 129.42 ms | 129.76 ms | -0.10% | 4/8 | 0/8 |
+| None | IDLE editor | 286.79 ms | 285.02 ms | +1.48% | 5/8 | 0/8 |
+| None | OpenTTD JGR 0.74.0 | 556.44 ms | 564.77 ms | -1.40% | 2/8 | 0/8 |
+
+[Raw samples including OS process lifetime](docs/live-v028.json) · [Windows run](https://github.com/Amirshaye/launchboost-rs/actions/runs/52119678577)
+
+Run the **External Windows launches** workflow to repeat on a disposable runner. Activity counts are monitor-wide, not a guarantee of per-app speedup. The small samples describe this VM and workload only. CPU priority redistributes processor time and can delay competing work.
 
 ## First measured results (v0.1)
 

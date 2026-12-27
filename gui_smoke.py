@@ -150,6 +150,17 @@ try:
         if hwnd:break
         time.sleep(.05)
     assert hwnd,"desktop window did not appear"
+    button=proto(user,"GetDlgItem",H,H,C.c_int)(hwnd,119)
+    send=proto(user,"SendMessageW",W.LPARAM,H,W.UINT,W.WPARAM,W.LPARAM)
+    def live_caption():
+        value=C.create_unicode_buffer(128)
+        send(button,13,len(value),C.addressof(value))
+        return value.value
+    assert button and live_caption().startswith("Live Boost ON"),live_caption()
+    send(hwnd,0x111,119,button)
+    assert live_caption().startswith("Live Boost OFF"),live_caption()
+    send(hwnd,0x111,119,button)
+    assert live_caption().startswith("Live Boost ON"),live_caption()
     capture(hwnd,pathlib.Path("gui-preview.bmp"))
     show(hwnd,3)
     time.sleep(.2)

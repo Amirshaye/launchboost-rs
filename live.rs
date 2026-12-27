@@ -1,0 +1,329 @@
+//! Live Boost for Windows. No registry entries, injection or executable lists.
+//! Observe new interactive children during contention. Own each priority change
+//! through a process HANDLE, never through a PID that could later be recycled.
+use std::collections::{HashMap, HashSet};
+use std::mem::{size_of, zeroed};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+type Handle = isize;
+const NORMAL: u32 = 0x20;
+const ABOVE: u32 = 0x8000;
+const MAX_ACTIVE: usize = 4;
+const BOOST_TIME: Duration = Duration::from_secs(5);
+const RECENT: Duration = Duration::from_secs(3);
+const TICKS_PER_SEC: u64 = 10_000_000;
+
+#[repr(C)]
+struct Entry {
+    size: u32, usage: u32, pid: u32, heap: usize, module: u32, threads: u32,
+    parent: u32, base_priority: i32, flags: u32, name: [u16; 260],
+}
+#[repr(C)]
+#[derive(Default, Copy, Clone)]
+struct FileTime { low: u32, high: u32 }
+impl FileTime {
+    fn ticks(self) -> u64 { u64::from(self.low) | (u64::from(self.high) << 32) }
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+    fn Process32FirstW(snapshot: Handle, entry: *mut Entry) -> i32;
+    fn Process32NextW(snapshot: Handle, entry: *mut Entry) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn GetProcessTimes(h: Handle, born: *mut FileTime, end: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    fn GetPriorityClass(h: Handle) -> u32;
+    fn SetPriorityClass(h: Handle, class: u32) -> i32;
+    fn CloseHandle(h: Handle) -> i32;
+    fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    fn GetSystemTimePreciseAsFileTime(t: *mut FileTime);
+    fn WaitForSingleObject(h: *mut std::ffi::c_void, ms: u32) -> u32;
+}
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(h: Handle, access: u32, token: *mut Handle) -> i32;
+    fn GetTokenInformation(h: Handle, class: u32, data: *mut std::ffi::c_void, size: u32, len: *mut u32) -> i32;
+}
+#[link(name = "user32")]
+extern "system" {
+    fn GetForegroundWindow() -> Handle;
+    fn GetShellWindow() -> Handle;
+    fn GetWindowThreadProcessId(window: Handle, pid: *mut u32) -> u32;
+}
+struct Owned(Handle);
+impl Drop for Owned {
+    fn drop(&mut self) { unsafe { CloseHandle(self.0); } }
+}
+
+fn clock() -> u64 {
+    let mut t = FileTime::default();
+    unsafe { GetSystemTimePreciseAsFileTime(&mut t); }
+    t.ticks()
+}
+fn born(h: Handle) -> Option<u64> {
+    let [mut a,mut b,mut c,mut d] = [FileTime::default(); 4];
+    // SAFETY: four independent, initialized FILETIME outputs.
+    (unsafe { GetProcessTimes(h,&mut a,&mut b,&mut c,&mut d) } != 0).then_some(a.ticks())
+}
+fn usage() -> Option<(u64,u64)> {
+    let [mut i,mut k,mut u] = [FileTime::default(); 3];
+    (unsafe { GetSystemTimes(&mut i,&mut k,&mut u) } != 0).then_some((i.ticks(), k.ticks()+u.ticks()))
+}
+fn busy(previous:(u64,u64), current:(u64,u64)) -> bool {
+    // GetSystemTimes includes idle time in kernel time.
+    let total = current.1.saturating_sub(previous.1);
+    let idle = current.0.saturating_sub(previous.0);
+    total > 0 && idle <= total * 35 / 100
+}
+
+fn logon(h: Handle) -> Option<(u64,u32,u32)> {
+    let mut raw = 0;
+    // SAFETY: TOKEN_QUERY only. The returned handle belongs to this scope.
+    if unsafe { OpenProcessToken(h, 8, &mut raw) } == 0 { return None; }
+    let token = Owned(raw);
+    let query = |class, min| {
+        let mut out = [0u64;16];
+        let mut len = 0;
+        // SAFETY: aligned buffer for the fixed-size TOKEN_STATISTICS, session
+        // and elevation queries. Reject unavailable or short records.
+        // TokenElevation requires exactly sizeof(TOKEN_ELEVATION), even if
+        // the backing allocation is larger (ERROR_BAD_LENGTH on Windows).
+        let bytes=if class==10 {size_of::<[u64;16]>() as u32} else {4};
+        let ok = unsafe { GetTokenInformation(token.0,class,out.as_mut_ptr().cast(),bytes,&mut len) };
+        (ok != 0 && len >= min).then_some(out)
+    };
+    let auth = query(10,16)?[1]; // AuthenticationId follows TokenId.
+    if matches!(auth, 0x3e4 | 0x3e5 | 0x3e7) { return None; } // exclude system/service logons
+    Some((auth,query(12,4)?[0] as u32,query(20,4)?[0] as u32))
+}
+
+fn processes() -> Option<Vec<(u32,u32)>> {
+    let raw = unsafe { CreateToolhelp32Snapshot(2,0) }; // TH32CS_SNAPPROCESS
+    if raw == -1 { return None; }
+    let snapshot = Owned(raw);
+    // SAFETY: C layout consists solely of integers and an initialized WCHAR array.
+    let mut e:Entry = unsafe { zeroed() };
+    e.size = size_of::<Entry>() as u32;
+    if unsafe { Process32FirstW(snapshot.0,&mut e) } == 0 { return None; }
+    let mut out = Vec::with_capacity(256);
+    loop {
+        out.push((e.pid,e.parent));
+        if unsafe { Process32NextW(snapshot.0,&mut e) } == 0 { break; }
+    }
+    Some(out)
+}
+
+struct Lease { process: Owned, until: Instant, pending: bool }
+impl Lease {
+    fn restore(&mut self) -> bool {
+        if !self.pending { return true; }
+        let h = self.process.0;
+        // Do not overwrite a priority chosen subsequently by the app or user.
+        unsafe {
+            if WaitForSingleObject(h as *mut _,0) == 0 { self.pending=false; return true; }
+            let class = GetPriorityClass(h);
+            if class == 0 || (class == ABOVE && SetPriorityClass(h,NORMAL) == 0) { return false; }
+        }
+        self.pending = false;
+        true
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) { self.restore(); }
+}
+
+#[derive(Clone,Copy,Default)]
+pub struct Stats {
+    pub active: usize, pub boosted: u64, pub scans: u64, pub errors: u64,
+    pub busy: bool, pub running: bool,
+}
+struct Watch {
+    account: (u64,u32,u32),
+    start: u64,
+    me: u32,
+    parent: u32,
+    known: HashSet<u32>,
+    roots: HashMap<u32,Instant>,
+    leases: Vec<Lease>,
+    stats: Stats,
+}
+impl Watch {
+    fn new() -> Result<Self,&'static str> {
+        let me = std::process::id();
+        let account = logon(-1).ok_or("Unable to verify interactive logon.")?;
+        let list = processes().ok_or("Windows process enumeration unavailable.")?;
+        let parent = list.iter().find(|p|p.0==me).map_or(0,|p|p.1);
+        let known = list.into_iter().map(|p|p.0).collect();
+        Ok(Self { account,start:clock(),me,parent,known,roots:HashMap::new(),
+            leases:Vec::with_capacity(MAX_ACTIVE),stats:Stats{running:true,..Stats::default()} })
+    }
+    fn remember(&mut self, window: Handle, now:Instant) {
+        let mut pid = 0;
+        if window != 0 && unsafe { GetWindowThreadProcessId(window,&mut pid) } != 0 && pid != self.me {
+            self.roots.insert(pid, now);
+        }
+    }
+    fn boost(&mut self, pid:u32, now:Instant) {
+        if self.leases.len() >= MAX_ACTIVE || pid==0 || pid==self.me {return;}
+        // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION.
+        // No memory access, debug privilege or escalation if access is denied.
+        let h = unsafe { OpenProcess(0x101200,0,pid) };
+        if h==0 { return; }
+        let process = Owned(h);
+        let Some(created) = born(h) else { return };
+        if created < self.start || !matches!(clock().checked_sub(created),Some(age) if age <= TICKS_PER_SEC)
+            || logon(h) != Some(self.account) {return;}
+        self.roots.insert(pid,now);
+        // SAFETY: only touch new, same-logon, normal-class children.
+        if unsafe { GetPriorityClass(h) == NORMAL && SetPriorityClass(h,ABOVE) != 0 } {
+            self.leases.push(Lease{process,until:now+BOOST_TIME,pending:true});
+            self.stats.boosted+=1;
+        }
+    }
+    fn tick(&mut self, loaded:bool) {
+        let now = Instant::now();
+        self.stats.busy=loaded;
+        self.leases.retain_mut(|lease| {
+            if unsafe { WaitForSingleObject(lease.process.0 as *mut _,0) }==0 {lease.pending=false; return false;}
+            if now < lease.until {return true;}
+            if lease.restore() {return false;}
+            self.stats.errors+=1;
+            true
+        });
+        self.roots.retain(|_,t|now.duration_since(*t)<RECENT);
+        self.remember(unsafe{GetForegroundWindow()},now);
+        if loaded {
+            self.remember(unsafe{GetShellWindow()},now);
+            if let Some(list)=processes() {
+                self.stats.scans+=1;
+                let mut next=HashSet::with_capacity(list.len());
+                for &(pid,parent) in &list {
+                    next.insert(pid);
+                    if !self.known.contains(&pid) && parent!=0 && parent!=self.me
+                        && (parent==self.parent || self.roots.contains_key(&parent)) {
+                        self.boost(pid,now);
+                    }
+                }
+                // Do not keep trusting the PID of a parent that exited.
+                if !next.contains(&self.parent) {self.parent=0;}
+                self.known=next;
+            } else {self.stats.errors+=1;}
+        }
+        self.stats.active=self.leases.len();
+    }
+}
+
+pub struct Monitor {
+    stats: Arc<Mutex<Stats>>,
+    stop: mpsc::Sender<()>,
+    thread: Option<thread::JoinHandle<Stats>>,
+}
+impl Monitor {
+    pub fn start() -> Result<Self,&'static str> {
+        let mut watch=Watch::new()?;
+        let stats=Arc::new(Mutex::new(watch.stats));
+        let state=Arc::clone(&stats);
+        let (stop,rx)=mpsc::channel();
+        let mut previous=usage().ok_or("CPU sampling unavailable.")?;
+        let worker=thread::Builder::new().name("launchboost-live".into()).spawn(move || {
+            let mut last_busy=None::<Instant>;
+            loop {
+                let wait=if watch.stats.busy {50} else {160};
+                if !matches!(rx.recv_timeout(Duration::from_millis(wait)),Err(mpsc::RecvTimeoutError::Timeout)) {break;}
+                if let Some(current)=usage() {
+                    if busy(previous,current) { last_busy=Some(Instant::now()); }
+                    previous=current;
+                }
+                watch.tick(last_busy.is_some_and(|t|t.elapsed()<Duration::from_millis(600)));
+                if let Ok(mut out)=state.lock(){*out=watch.stats;}
+            }
+            for lease in &mut watch.leases {
+                if !lease.restore() {watch.stats.errors+=1;}
+            }
+            watch.stats.active=0;
+            watch.stats.running=false;
+            watch.stats
+        }).map_err(|_|"Could not start Live Boost.")?;
+        Ok(Self{stats,stop,thread:Some(worker)})
+    }
+    pub fn status(&self) -> Stats {
+        let mut s=self.stats.lock().map(|v|*v).unwrap_or_default();
+        s.running=self.thread.as_ref().is_some_and(|h|!h.is_finished());
+        s
+    }
+    pub fn stop(&mut self) -> Stats {
+        let _=self.stop.send(());
+        self.thread.take().and_then(|t|t.join().ok()).unwrap_or_else(|| Stats{errors:1,..Stats::default()})
+    }
+}
+impl Drop for Monitor {
+    fn drop(&mut self) { if self.thread.is_some(){self.stop();} }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn load_threshold_uses_kernel_including_idle() {
+        assert!(busy((100,200),(135,300)));
+        assert!(!busy((100,200),(136,300)));
+        assert!(!busy((100,200),(100,200)));
+    }
+    #[test]
+    fn controlled_priority_roundtrip() {
+        use std::process::{Command, Stdio};
+        use std::os::windows::process::CommandExt;
+        let mut watch=Watch::new().unwrap();
+        let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
+            .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let pid=child.id();
+        let h=unsafe {OpenProcess(0x101200,0,pid)};
+        assert_ne!(h,0,"{}",std::io::Error::last_os_error());
+        let process=Owned(h);
+        assert!(processes().unwrap().contains(&(pid,watch.me)));
+        assert!(logon(h)==Some(watch.account));
+        let class=unsafe{GetPriorityClass(h)};
+        eprintln!("test child class {class}, parent present {}, age {:?}",watch.parent!=0,clock().checked_sub(born(h).unwrap()));
+        assert_eq!(class,NORMAL);
+        {
+            std::thread::sleep(Duration::from_millis(70));
+            watch.boost(pid,Instant::now());
+            assert_eq!(watch.stats.boosted,1,"{}",std::io::Error::last_os_error());
+            assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
+            drop(watch);
+            assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
+        }
+        drop(process);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+    }
+    #[test]
+    fn current_token_is_queryable() {
+        let mut token = 0;
+        assert_ne!(unsafe { OpenProcessToken(-1, 8, &mut token) },0);
+        let token=Owned(token);
+        for class in [10,12,20] {
+            let mut buffer=[0u64;16];
+            let mut len=0;
+            let ok=unsafe {GetTokenInformation(token.0,class,buffer.as_mut_ptr().cast(),if class==10 {128} else {4},&mut len)};
+            assert_ne!(ok,0,"token class {class} failed: {}",std::io::Error::last_os_error());
+            if class==10 {
+                assert!(len>=16);
+                if matches!(buffer[1],0x3e4|0x3e5|0x3e7) {
+                    eprintln!("service token detected");
+                    assert!(logon(-1).is_none());
+                    return;
+                }
+            }
+        }
+        assert!(logon(-1).is_some());
+    }
+    #[test]
+    fn snapshot_includes_this_process() {
+        assert!(processes().unwrap().iter().any(|e|e.0==std::process::id()));
+        assert!(born(-1).unwrap()<=clock());
+    }
+}

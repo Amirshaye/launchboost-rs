@@ -33,7 +33,7 @@ class PackagingTest(unittest.TestCase):
                 self.assertIn('working folder',quick)
                 self.assertIn('Cache options',quick)
                 self.assertIn('responsive glass-style dashboard',z.read('GUI.md').decode())
-                png='launchboost-v0.2.5-window.png'
+                png='launchboost-v0.2.8-window.png'
                 self.assertEqual(z.read(png),(pathlib.Path(__file__).parent/'docs'/png).read_bytes())
                 self.assertIn(']('+png+')',z.read('GUI.md').decode())
                 self.assertNotIn('](docs/'+png+')',z.read('GUI.md').decode())
