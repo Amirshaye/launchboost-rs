@@ -114,3 +114,7 @@ launcher call, controller scheduling or other system activity; timing
 counters alone cannot prove which caused it. These are not real Adobe
 document-readiness results. Do not ignore a tail regression because the
 median is faster.
+
+Repeat with `--first-loaded-arm off` and `--first-loaded-arm on` to investigate
+a first-loaded-trial effect without excluding it. The seed and start arm are
+recorded in each report, with equal order counts. Use a fresh output folder.

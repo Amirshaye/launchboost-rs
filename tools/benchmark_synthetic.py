@@ -29,6 +29,15 @@ for _ in range(int(sys.argv[1])):result^=len(zlib.compress(data,6))
 assert isinstance(result,int)
 """
 
+def balanced_order(pairs, seed, first):
+    if pairs<2 or pairs%2:raise ValueError("An even number of pairs is required")
+    order=[False,True]*(pairs//2)
+    random.Random(seed).shuffle(order)
+    if order[0]!=first:
+        i=order.index(first)
+        order[0],order[i]=order[i],order[0]
+    return order
+
 def paired_summary(rows):
     """Retain every completed pair, including severe tail regressions."""
     groups={}
@@ -107,6 +116,9 @@ def main():
     parser.add_argument("--gui",required=True,type=Path)
     parser.add_argument("--output",required=True,type=Path)
     parser.add_argument("--allow-cpu-load",action="store_true",help="explicit opt-in for a local idle machine")
+    parser.add_argument("--first-loaded-arm",choices=("off","on"),default="off",
+                        help="vary which arm comes first to investigate a repeatable first-run tail")
+    parser.add_argument("--seed",type=int,default=4809)
     args=parser.parse_args()
     if os.name!="nt" or (os.getenv("GITHUB_ACTIONS")!="true" and not args.allow_cpu_load):
         parser.error("Windows CI or explicitly authorized idle local machine only")
@@ -119,7 +131,7 @@ def main():
     probe=Probe()
     probe.normalize_controller()
     report=dict(method="fixed zlib CPU work from external process start to successful exit, no app/window readiness",
-                gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=8,status="in_progress",rows=[])
+                gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=8,seed=args.seed,first_loaded_arm=args.first_loaded_arm,status="in_progress",rows=[])
     try:
         # Calibrate once on this runner, then freeze the CPU workload for all
         # compared arms. The calibration is not part of the performance result.
@@ -130,8 +142,7 @@ def main():
         loops=min(480,max(60,round(60*.65/duration)))
         report["loops"]=loops
         for count in (0,min(os.cpu_count() or 1,4)):
-            order=[False,True]*4
-            random.Random(4809).shuffle(order)
+            order=balanced_order(8,args.seed+count, args.first_loaded_arm=="on" if count else True)
             root=args.output/f"pressure-{count}";root.mkdir()
             with pressure(count,root) as workers:
                 for pair,first in enumerate(order):
