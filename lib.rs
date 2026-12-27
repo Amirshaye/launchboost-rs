@@ -43,10 +43,11 @@ pub fn candidates(exe: &Path, assets: &[PathBuf], neighbors: bool) -> Vec<PathBu
                 }
             }
         }
+        out.len() == MAX_FILES
     };
-    add(exe);
+    if add(exe) { return out; }
     for p in assets.iter().take(MAX_FILES) {
-        add(p);
+        if add(p) { return out; }
     }
     if neighbors {
         if let Some(parent) = exe.parent() {
@@ -55,11 +56,11 @@ pub fn candidates(exe: &Path, assets: &[PathBuf], neighbors: bool) -> Vec<PathBu
                     .take(MAX_ENTRIES)
                     .filter_map(Result::ok)
                     .map(|e| e.path())
-                    .filter(|p| library(p) && regular(p))
+                    .filter(|p| library(p))
                     .collect();
                 files.sort();
                 for p in files {
-                    add(&p);
+                    if add(&p) { break; }
                 }
             }
         }
@@ -72,7 +73,8 @@ pub fn candidates(exe: &Path, assets: &[PathBuf], neighbors: bool) -> Vec<PathBu
 pub fn warm(paths: &[PathBuf], budget: u64, time_limit: Duration) -> WarmReport {
     let start = Instant::now();
     let mut report = WarmReport { budget, ..WarmReport::default() };
-    let mut buf = vec![0u8; 256 * 1024];
+    if paths.is_empty() || budget == 0 || time_limit.is_zero() { return report; }
+    let mut buf = vec![0u8; budget.min(256 * 1024) as usize];
     for path in paths.iter().take(MAX_FILES) {
         if start.elapsed() >= time_limit || report.bytes >= budget { break; }
         if !regular(path) { report.failed += 1; continue; }

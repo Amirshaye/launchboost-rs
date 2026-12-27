@@ -1,6 +1,8 @@
 """Repeatable paired baseline vs opt-in cache preparation. No cache flush."""
 import argparse, csv, datetime, hashlib, json, math, os, pathlib, platform, random, shutil, statistics, subprocess, sys, tempfile
 
+from calibrate import validate_preparation
+
 def file_sha256(path):
     digest=hashlib.sha256()
     with path.open("rb") as f:
@@ -26,6 +28,7 @@ def paired_order_summary(rows):
     def summarize(pairs):
         return {
             "pairs":len(pairs),"wins":sum(ms>0 for ms,_ in pairs),
+            "net_saving_ms":round(math.fsum(ms for ms,_ in pairs),3) if pairs else None,
             "median_saving_ms":round(statistics.median(ms for ms,_ in pairs),3) if pairs else None,
             "median_saving_pct":round(statistics.median(pct for _,pct in pairs),3) if pairs else None,
         }
@@ -41,8 +44,12 @@ def run_case(tool, exe, args, assets, warm):
     result = subprocess.run([str(tool), *flags, "--", str(exe), *args],
                             capture_output=True, text=True, timeout=45, check=True)
     record = json.loads(result.stdout)
-    assert record["status"] == "exited_ok" and record["launch_ms"] is not None
-    assert record["warm_bytes"] <= record["budget_bytes"]
+    launch, total = record.get("launch_ms"), record.get("total_ms")
+    if (record.get("status") != "exited_ok" or
+            not all(type(v) in (float,int) and math.isfinite(v) and 0.001 <= v <= 3600000 for v in (launch,total))
+            or total < launch):
+        raise ValueError("Invalid benchmark timing")
+    validate_preparation(record, warm)
     return record
 
 def main():
@@ -125,7 +132,8 @@ def main():
             decision=json.loads(t.stdout)
             t=subprocess.run([str(tool),"--auto",str(policy),*settings,*command],capture_output=True,text=True,check=True,timeout=45)
             check=json.loads(t.stdout)
-            assert check["warm_enabled"]==decision["enabled"]
+            if check.get("warm_enabled") is not decision["enabled"] or check.get("adaptive") is not True:
+                raise ValueError("Adaptive launch did not match its policy")
             adaptive_results.append({"case":name,**decision,"auto_verified":True})
     summary=[]
     for name in dict.fromkeys(r["case"] for r in rows):

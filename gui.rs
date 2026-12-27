@@ -258,8 +258,8 @@ mod win {
     fn calibration_summary(cal:&GuidedCalibration)->String {
         if cal.cancelled(){return "Calibration cancelled. Restart with the same application and settings.".into();}
         if let Some(d)=cal.decision() {
-            format!("Calibration complete: {} paired trials.\r\nMedian total saving: {:.1} ms ({:.1}%). Wins: {}/{}.\r\n{}",
-                d.pairs,d.median_saving_ms,d.median_saving_pct,d.wins,d.pairs,
+            format!("Calibration complete: {} pairs. Net saving: {:+.1} ms.\r\nMedian total saving: {:.1} ms ({:.1}%). Wins: {}/{}.\r\n{}",
+                d.pairs,d.net_saving_ms,d.median_saving_ms,d.median_saving_pct,d.wins,d.pairs,
                 if d.enable{"Preparation showed meaningful benefit in these trials."}else{"Normal launch is recommended; benefit was not established."})
         } else {
             format!("{} of {} pairs complete (trial {} of {}).\r\nClose the target completely yourself, then click Next. Nothing starts automatically.",

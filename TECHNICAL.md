@@ -80,7 +80,7 @@ The project is an AI-assisted prototype, MIT licensed. See CONTRIBUTING.md.
 ## v0.2: evidence-gated adaptive mode
 
 - Train on at least eight real paired baseline/boost runs.
-- Enable inline preparation only when at least 75% of pairs improve, median savings are at least 10 ms and 5%, and no severe regression occurs.
+- Enable inline preparation only when at least 75% of pairs improve, median savings are at least 10 ms and 5%, total savings across all pairs are positive, and no severe regression occurs. The net saving is the sum of baseline minus prepared end-to-end times, including preparation. Guided calibration rejects prepared trials with zero bytes or read errors.
 - Missing, invalid, expired (14 days), or configuration-mismatched profiles fall back to normal launch. Profiles are local optimization hints, not cryptographic authentication.
 - Windows exit timing now uses a native process-handle wait instead of 5 ms polling; small timings from v0.1 are not directly comparable.
 - The calibration script allows manually measured game/menu readiness without automatically trusting human timings or closing games.
