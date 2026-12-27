@@ -207,7 +207,7 @@ fn validate_profile(profile:&Profile, approved_root:&Path)->io::Result<()> {
 }
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum Stop { Complete, Budget, Deadline, Busy, Unsupported, NoBudget, Stale, ReadError }
+pub enum Stop { Complete, Budget, Deadline, Busy, Unsupported, NoBudget, Stale, ReadError, Cancelled }
 #[derive(Debug)]
 pub struct Report { pub files:usize, pub bytes:u64, pub elapsed:Duration, pub budget:u64, pub stop:Stop }
 impl Report { fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete}} }
@@ -217,14 +217,21 @@ impl Report { fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget
 /// checked throughout. Budgets/time limits are cooperative, synchronous local
 /// filesystem reads themselves cannot be interrupted by this component.
 pub fn prepare(profile:&Profile, approved_root:&Path, requested:u64, limit:Duration)->io::Result<Report> {
+    prepare_cancellable(profile,approved_root,requested,limit,||false)
+}
+/// The cancellation callback is checked before and between bounded reads.
+/// A synchronous local filesystem call can still overrun the cooperative limit.
+pub fn prepare_cancellable(profile:&Profile, approved_root:&Path, requested:u64, limit:Duration, mut cancelled:impl FnMut()->bool)->io::Result<Report> {
     let start=Instant::now(); let mut report=Report::new();
     let limit=limit.min(MAX_DURATION);
+    if cancelled(){report.stop=Stop::Cancelled;return Ok(report);}
     if requested==0 || limit.is_zero() {report.stop=Stop::NoBudget;return Ok(report);}
     #[cfg(windows)] {
         // No filesystem warming or stat traversal if host isn't safe to warm.
         let Some(mut gate)=platform::Gate::acquire() else {report.stop=Stop::Busy;report.elapsed=start.elapsed();return Ok(report);};
         let budget=requested.min(MAX_BUDGET).min(gate.budget());
-        return prepare_inner(profile,approved_root,budget,limit,start,||gate.ok());
+        let mut r=prepare_inner(profile,approved_root,budget,limit,start,||!cancelled()&&gate.ok())?;
+        if cancelled(){r.stop=Stop::Cancelled;} Ok(r)
     }
     #[cfg(not(windows))] {
         let _=(profile,approved_root,start);report.stop=Stop::Unsupported;Ok(report)
@@ -508,7 +515,10 @@ mod tests {
     struct Temp(PathBuf);
     impl Temp {
         fn new()->Self {
-            let p=std::env::temp_dir().join(format!("lb-smart-cache-{}-{}",std::process::id(),ID.fetch_add(1,Ordering::Relaxed)));
+            // macOS exposes its standard temporary directory via /var ->
+            // /private/var. Canonicalize ONLY the synthetic test fixture
+            // parent, not production paths or untrusted module observations.
+            let p=std::env::temp_dir().canonicalize().unwrap().join(format!("lb-smart-cache-{}-{}",std::process::id(),ID.fetch_add(1,Ordering::Relaxed)));
             fs::create_dir(&p).unwrap();Self(p)
         }
         fn dir(&self,name:&str)->PathBuf {let p=self.0.join(name);fs::create_dir_all(&p).unwrap();p}
@@ -546,6 +556,11 @@ mod tests {
     #[test] fn modified_module_invalidates_profile(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1000);let dll=t.file("app/y.dll",500);let p=learn(&root,&exe,&[dll.clone()]).unwrap();
         fs::write(dll,b"changed size").unwrap();assert!(Profile::decode(&p.encode().unwrap(),&root).is_err());assert!(prepare_inner(&p,&root,1024,MAX_DURATION,Instant::now(),||true).is_err());
+    }
+    #[test] fn explicit_cancellation_before_acquire_reads_zero(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);let p=learn(&root,&exe,&[]).unwrap();
+        let r=prepare_cancellable(&p,&root,128,MAX_DURATION,||true).unwrap();
+        assert_eq!((r.bytes,r.files,r.stop),(0,0,Stop::Cancelled));
     }
     #[test] fn gate_refusal_reads_zero(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);let p=learn(&root,&exe,&[]).unwrap();let r=prepare_inner(&p,&root,256,MAX_DURATION,Instant::now(),||false).unwrap();

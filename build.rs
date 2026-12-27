@@ -129,6 +129,9 @@ fn main() {
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("launchboost-version.res");
     fs::write(&path, resource(v,"launchboost","launchboost.exe","LaunchBoost RS CLI")).expect("write Windows version information");
     println!("cargo:rustc-link-arg-bin=launchboost={}", path.display());
+    let cache_path=path.with_file_name("launchboost-smart-cache-version.res");
+    fs::write(&cache_path,resource(v,"launchboost-smart-cache","launchboost-smart-cache.exe","LaunchBoost RS Smart Cache")).expect("write Smart Cache version information");
+    println!("cargo:rustc-link-arg-bin=launchboost-smart-cache={}",cache_path.display());
     let gui_path=path.with_file_name("launchboost-gui-version.res");
     fs::write(&gui_path,desktop_resources(v)).expect("write GUI version information");
     println!("cargo:rustc-link-arg-bin=launchboost-gui={}",gui_path.display());

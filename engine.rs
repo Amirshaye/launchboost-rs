@@ -150,13 +150,15 @@ pub struct LaunchReport {
     pub launch_elapsed: Option<Duration>,
     pub total_elapsed: Duration,
     pub status: LaunchStatus,
+    pub metrics: Option<crate::metrics::ProcessMetrics>,
 }
 impl LaunchReport {
     pub fn to_json(&self) -> String {
         let ms = |d: Duration| d.as_secs_f64()*1000.0;
+        let metrics_json=self.metrics.map(crate::metrics::ProcessMetrics::to_json).unwrap_or("null".into());
         let elapsed_json = self.launch_elapsed.map(|d| format!("{:.3}", ms(d))).unwrap_or_else(||"null".into());
-        format!("{{\"schema_version\":2,\"warm_requested\":{},\"warm_enabled\":{},\"warm_applied\":{},\"adaptive\":{},\"warm_files\":{},\"warm_bytes\":{},\"warm_errors\":{},\"budget_bytes\":{},\"warm_ms\":{:.3},\"launch_ms\":{},\"total_ms\":{:.3},\"status\":\"{}\"}}",
-            self.warm_requested,self.warm_enabled,self.warm.bytes>0,self.adaptive,self.warm.files,self.warm.bytes,self.warm.failed,self.warm.budget,ms(self.warm.elapsed),elapsed_json,ms(self.total_elapsed),self.status.as_str())
+        format!("{{\"schema_version\":2,\"warm_requested\":{},\"warm_enabled\":{},\"warm_applied\":{},\"adaptive\":{},\"warm_files\":{},\"warm_bytes\":{},\"warm_errors\":{},\"budget_bytes\":{},\"warm_ms\":{:.3},\"launch_ms\":{},\"total_ms\":{:.3},\"status\":\"{}\",\"process_counters\":{}}}",
+            self.warm_requested,self.warm_enabled,self.warm.bytes>0,self.adaptive,self.warm.files,self.warm.bytes,self.warm.failed,self.warm.budget,ms(self.warm.elapsed),elapsed_json,ms(self.total_elapsed),self.status.as_str(),metrics_json)
     }
 }
 pub fn train(c: Config) -> Result<String,String> {
@@ -190,6 +192,7 @@ pub fn execute(c: Config) -> Result<LaunchReport,String> {
         warm(&paths, memory_budget(c.budget), Duration::from_millis(c.warm_ms))
     } else { WarmReport::default() };
     let mut elapsed = None;
+    let mut metrics=None;
     let mut status = if c.prepare { if r.bytes>0 { LaunchStatus::Prepared } else { LaunchStatus::NoFilesPrepared } } else { LaunchStatus::Timeout };
     if !c.prepare {
         let mut command = Command::new(&c.exe);
@@ -225,7 +228,9 @@ pub fn execute(c: Config) -> Result<LaunchReport,String> {
             thread::sleep(Duration::from_millis(5).min(timeout.saturating_sub(started.elapsed())));
         }
         }
+        // Read counters after the readiness timestamp, from this exact child only.
+        metrics=crate::metrics::collect(&child);
         // Never kill a user's application, even after a timeout.
     }
-    Ok(LaunchReport { warm_requested:c.warming||c.auto.is_some(),warm_enabled:enabled,adaptive:c.auto.is_some(),warm:r,launch_elapsed:elapsed,total_elapsed:all.elapsed(),status })
+    Ok(LaunchReport { warm_requested:c.warming||c.auto.is_some(),warm_enabled:enabled,adaptive:c.auto.is_some(),warm:r,launch_elapsed:elapsed,total_elapsed:all.elapsed(),status,metrics })
 }

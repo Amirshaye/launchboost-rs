@@ -112,7 +112,7 @@ mod tests{
     fn report(warm:bool,total:u64,status:LaunchStatus)->LaunchReport{
         LaunchReport{warm_requested:warm,warm_enabled:warm,adaptive:false,
             warm:WarmReport{bytes:if warm{4096}else{0},..WarmReport::default()},
-            launch_elapsed:Some(Duration::from_millis(total-1)),total_elapsed:Duration::from_millis(total),status}
+            launch_elapsed:Some(Duration::from_millis(total-1)),total_elapsed:Duration::from_millis(total),status,metrics:None}
     }
     #[test] fn partial_read_does_not_consume_pending_baseline(){
         let mut cal=GuidedCalibration::new(8,false,123).unwrap();

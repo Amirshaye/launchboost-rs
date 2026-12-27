@@ -86,3 +86,27 @@ working-set limit. Standby starts without launch arguments, never starts at
 dashboard startup, and never terminates an app. Check or detach its tracked
 process from the same menu. A running process is not proof of readiness: keep
 click-to-ready, prior preparation, memory and all-in times separate.
+
+### Performance Dashboard
+
+The **Telemetry** navigation button displays up to ten local Auto Learn
+calibration snapshots for the current exact application and settings. It
+shows normal and prepared **total** times, preparation cost, signed paired
+savings, wins and the recommendation; unavailable/expired snapshots are
+explicit. The current measurement log additionally shows observed process CPU
+time, I/O read transfers and memory when Windows supplies them. These are
+counters for the exact launched process, not its children, physical disk
+traffic, or proof of a causal bottleneck. Use Copy for the shown summary.
+
+### Smart Cache (experimental)
+
+Start the selected trusted app with Smart Standby, wait for the app to become
+usable, then explicitly select **Smart Cache: learn mapped modules from
+standby** and confirm its installation folder. This captures currently mapped
+module files in that folder, not startup critical-path evidence. Choose **warm
+once when idle** to arm a single opt-in read, for at most five minutes waiting
+and 5 seconds / 32 MiB reading. It requires a 60-second idle input gap, low CPU
+and available memory. New input, a new launch/calibration, changing the selected
+app, cancellation or closing the dashboard stops it cooperatively. It neither
+starts the application nor guarantees a cached page or an improvement. The GUI
+profile is session-only; the separate Smart Cache CLI supports local files.

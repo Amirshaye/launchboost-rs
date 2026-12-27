@@ -207,3 +207,5 @@ pub mod learning;
 pub mod standby;
 
 pub mod smart_cache;
+
+pub mod metrics;

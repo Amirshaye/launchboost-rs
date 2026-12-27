@@ -152,3 +152,14 @@ arguments appear in the evidence files, no telemetry leaves the machine, and
 a latest invalid or disabled record never revives older evidence. The option
 is off at each dashboard start. Opt in again to select saved local profiles;
 the explicit profile picker still takes precedence.
+
+## Observed process telemetry
+
+Windows launch reports now include optional `process_counters` (CPU time,
+I/O transfers and memory). Null denotes unavailable; these counters describe
+only the exact process, not its children, GPU or physical disk. They are read
+after the readiness timestamp. Telemetry UI shows up to ten matching local
+calibration snapshots. The bundled offline Startup Analyzer sanitizes paths
+and labels and separates all-in and launch-only evidence. Adobe comparison
+tools use synthetic documents and do not claim a cold-start or standby benefit
+until tested.

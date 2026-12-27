@@ -122,9 +122,10 @@ pub fn status_text(status: LaunchStatus) -> &'static str {
 pub fn summary(report: &LaunchReport) -> String {
     let timing=report.launch_elapsed.map(|d|format!("{:.1} ms",d.as_secs_f64()*1000.0)).unwrap_or_else(||"Not measured".into());
     let decision=if report.adaptive{if report.warm_enabled{"\r\nProfile: preparation enabled."}else{"\r\nProfile: normal launch (disabled, missing, expired or mismatched)."}}else{""};
-    format!("{}\r\nLaunch: {}\r\nPreparation: {:.1} ms\r\nTotal: {:.1} ms\r\nPrepared: {:.2} MiB ({:} files){}",
+    let counters=report.metrics.map(|m|format!("\r\n{}",m.display())).unwrap_or_default();
+    format!("{}\r\nLaunch: {}\r\nPreparation: {:.1} ms\r\nTotal: {:.1} ms\r\nPrepared: {:.2} MiB ({:} files){}{}",
         status_text(report.status), timing,report.warm.elapsed.as_secs_f64()*1000.0,
-        report.total_elapsed.as_secs_f64()*1000.0,report.warm.bytes as f64/crate::MIB as f64,report.warm.files,decision)
+        report.total_elapsed.as_secs_f64()*1000.0,report.warm.bytes as f64/crate::MIB as f64,report.warm.files,decision,counters)
 }
 #[cfg(test)]
 mod tests {

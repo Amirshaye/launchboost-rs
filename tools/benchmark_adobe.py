@@ -100,11 +100,12 @@ class Windows:
         out=C.c_size_t(0)
         return bool(self.u.SendMessageTimeoutW(hwnd,0,0,0,2,100,C.byref(out)))
 
-    def ready(self,p,marker,deadline):
+    def ready(self,p,marker,deadline,observe=None):
         stable=None
         while time.monotonic()<deadline:
             if p.poll() is not None:
                 raise RuntimeError("Original Photoshop process exited before readiness.")
+            if observe is not None: observe(p)
             found=next((h for h,c,t in self.windows(p.pid)
                         if c=="Photoshop" and marker.casefold() in t.casefold()
                         and self.responsive(h)),None)

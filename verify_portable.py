@@ -11,7 +11,7 @@ import zipfile
 
 REQUIRED = {"BUILD.json","launchboost.exe","launchboost-gui.exe","QUICKSTART.txt",
             "LICENSE","TECHNICAL.md","CODE_SIGNING.md","PRIVACY.md","GUI.md",
-            "calibrate.py","benchmark.py"}
+            "calibrate.py","benchmark.py","launchboost-smart-cache.exe","benchmark_adobe.py","benchmark_adobe_boost.py","startup_analyzer.py","SMART_STANDBY.md","smart-cache.md","STARTUP_ANALYZER.md"}
 
 def validate_archive(z):
     """Check the deliberate portable layout before extracting anything."""
@@ -41,6 +41,7 @@ def main():
         assert hashlib.sha256((root / "launchboost.exe").read_bytes()).hexdigest() == meta["executable_sha256"]
 
         assert hashlib.sha256((root / "launchboost-gui.exe").read_bytes()).hexdigest() == meta["gui_executable_sha256"]
+        assert hashlib.sha256((root / "launchboost-smart-cache.exe").read_bytes()).hexdigest() == meta["smart_cache_executable_sha256"]
 
         def run(args, timeout=90, input_text=None):
             return subprocess.run(args, cwd=root, check=True, capture_output=True, text=True,
@@ -48,8 +49,12 @@ def main():
 
         assert run([str(root / "launchboost.exe"), "--version"]).strip() == "LaunchBoost " + meta["version"]
         run([str(root / "launchboost-gui.exe"), "--self-test"],timeout=30)
+        assert subprocess.run([str(root/"launchboost-smart-cache.exe"),"--help"],cwd=root,check=True,capture_output=True,text=True,timeout=10).stderr.startswith("LaunchBoost Smart Cache")
         for script in ("benchmark.py", "calibrate.py"):
             assert "--tool" in run([sys.executable, script, "--help"])
+        for script in ("benchmark_adobe.py","benchmark_adobe_boost.py"):
+            assert "--exe" in run([sys.executable,script,"--help"])
+        assert "--output" in run([sys.executable,"startup_analyzer.py","--help"])
         # Same relative paths as the portable documentation. No source checkout.
         run([sys.executable, "benchmark.py", "--tool", "launchboost.exe", "--pairs", "8"], timeout=240)
         reports = list((root / "benchmarks").glob("run-*/report.json"))
@@ -62,6 +67,9 @@ def main():
             paired=row["paired_total"]
             assert paired["all_pairs"]["pairs"]==8
             assert sum(group["pairs"] for group in paired["by_order"].values())==8
+        analysis=json.loads(run([sys.executable,"startup_analyzer.py",str(reports[0])]))
+        assert analysis["raw_rows"]==len(report["samples"])
+        assert len(analysis["groups"])==len(report["summary"])
         # Exercise the actual calibration utility with a safe, repeatable process.
         run([sys.executable, "calibrate.py", "--tool", "launchboost.exe", "--exe", sys.executable,
              "--output", "calibration smoke", "--mode", "exit", "--pairs", "8", "--", "-c", "pass"],

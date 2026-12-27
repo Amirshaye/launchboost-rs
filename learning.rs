@@ -11,7 +11,17 @@ fn plain(metadata:&fs::Metadata)->bool{
     true
 }
 
-pub struct LearnedRecord { pub policy:PathBuf, pub decision:Decision }
+pub struct LearnedRecord { pub policy:PathBuf, pub decision:Decision, pub baseline_total_ms:f64, pub prepared_total_ms:f64, pub preparation_ms:f64 }
+pub struct HistoryEntry { pub recorded_unix_secs:u64, pub record:Option<LearnedRecord> }
+fn median(mut values:Vec<f64>)->f64{
+    values.sort_by(f64::total_cmp); let i=values.len()/2;
+    if values.len()%2==0{(values[i-1]+values[i])/2.0}else{values[i]}
+}
+fn record(policy:PathBuf,decision:Decision,pairs:&[adaptive::Pair])->LearnedRecord{
+    LearnedRecord{policy,decision,baseline_total_ms:median(pairs.iter().map(|p|p.baseline_total).collect()),
+        prepared_total_ms:median(pairs.iter().map(|p|p.warm_total).collect()),
+        preparation_ms:median(pairs.iter().map(|p|p.warm_total-p.warm_launch).collect())}
+}
 pub struct Bank { root:PathBuf }
 impl Bank {
     pub fn new(root:PathBuf)->io::Result<Self>{
@@ -33,37 +43,54 @@ impl Bank {
         }
     }
     fn prefix(id:u64)->String{format!("{id:016x}-")}
-    fn newest(&self,id:u64)->io::Result<Option<PathBuf>>{
-        if !self.check_root(false)? {return Ok(None);}
+    fn snapshots(&self,id:u64)->io::Result<Vec<(u128,PathBuf)>>{
+        if !self.check_root(false)? {return Ok(vec![]);}
         let prefix=Self::prefix(id);
-        let mut latest=None::<String>;
+        let mut files=std::collections::BTreeMap::new();
         for (i,e) in fs::read_dir(&self.root)?.enumerate(){
             if i>=MAX_ENTRIES{return Err(io::Error::new(io::ErrorKind::InvalidData,"learning folder limit reached"));}
             let e=e?;
             let Some(name)=e.file_name().to_str().map(str::to_owned) else{continue};
-            let Some(stamp)=name.strip_prefix(&prefix).and_then(|s|s.strip_suffix(".policy")) else{continue};
+            let Some(stamp)=name.strip_prefix(&prefix).and_then(|s|s.strip_suffix(".policy").or_else(||s.strip_suffix(".csv"))) else{continue};
             if stamp.len()!=32||!stamp.bytes().all(|b|b.is_ascii_hexdigit()){continue;}
-            if latest.as_ref().map_or(true,|old|name.as_str()>old.as_str()){latest=Some(name);}
+            if let Ok(number)=u128::from_str_radix(stamp,16){
+                files.insert(number,self.root.join(format!("{prefix}{stamp}.policy")));
+            }
         }
-        Ok(latest.map(|name|self.root.join(name)))
+        // Seeing either half of a snapshot counts. If the latest write was
+        // interrupted after CSV creation, no older decision may be revived.
+        Ok(files.into_iter().rev().collect())
     }
-    pub fn lookup(&self,id:u64)->io::Result<Option<LearnedRecord>>{
-        let Some(policy)=self.newest(id)? else{return Ok(None)};
+    fn newest(&self,id:u64)->io::Result<Option<PathBuf>>{
+        Ok(self.snapshots(id)?.into_iter().next().map(|(_,path)|path))
+    }
+    fn load(&self,id:u64,policy:PathBuf)->Option<LearnedRecord>{
         let evidence=policy.with_extension("csv");
         // Both files must be our complete regular files. Do not follow links
         // or fall back to older records if the latest snapshot is damaged.
-        if [&policy,&evidence].iter().any(|p|fs::symlink_metadata(p).map_or(true,|m|!m.file_type().is_file()||!plain(&m))){return Ok(None);}
-        let Some((fingerprint,enable))=adaptive::policy_identity(&policy) else{return Ok(None)};
-        if fingerprint!=id {return Ok(None);}
-        let pairs=match adaptive::read_pairs(&evidence){Ok(p)=>p,Err(_)=>return Ok(None)};
+        if [&policy,&evidence].iter().any(|p|fs::symlink_metadata(p).map_or(true,|m|!m.file_type().is_file()||!plain(&m))){return None;}
+        let (fingerprint,enable)=adaptive::policy_identity(&policy)?;
+        if fingerprint!=id {return None;}
+        let pairs=adaptive::read_pairs(&evidence).ok()?;
         if pairs.len()<8 || pairs.iter().any(|p| {
             let values=[p.baseline_launch,p.warm_launch,p.baseline_total,p.warm_total];
             values.into_iter().any(|v|!v.is_finite()||!(0.001..=3_600_000.0).contains(&v))
                 ||p.baseline_total<p.baseline_launch||p.warm_total<p.warm_launch
-        }){return Ok(None);}
+        }){return None;}
         let decision=adaptive::decide(&pairs);
-        if decision.enable!=enable{return Ok(None);}
-        Ok(Some(LearnedRecord{policy,decision}))
+        if decision.enable!=enable{return None;}
+        Some(record(policy,decision,&pairs))
+    }
+    pub fn lookup(&self,id:u64)->io::Result<Option<LearnedRecord>>{
+        Ok(self.newest(id)?.and_then(|p|self.load(id,p)))
+    }
+    /// At most ten historical snapshots for the exact current configuration.
+    /// Invalid or expired entries are explicit and never used for launch.
+    pub fn history(&self,id:u64)->io::Result<Vec<HistoryEntry>>{
+        Ok(self.snapshots(id)?.into_iter().take(10).map(|(stamp,path)|HistoryEntry{
+            recorded_unix_secs:(stamp/1_000_000_000).min(u128::from(u64::MAX)) as u64,
+            record:self.load(id,path)
+        }).collect())
     }
     pub fn learn(&self,cal:&GuidedCalibration,current:Option<u64>)->io::Result<LearnedRecord>{
         if cal.decision().is_none()||current!=Some(cal.identity()){
@@ -81,7 +108,7 @@ impl Bank {
             return Err(io::Error::new(io::ErrorKind::InvalidData,"learning clock did not advance"));
         }
         let decision=cal.save_profile(&policy.with_extension("csv"),&policy,current)?;
-        Ok(LearnedRecord{policy,decision})
+        Ok(record(policy,decision,cal.measured_pairs()))
     }
 }
 
@@ -99,7 +126,7 @@ mod tests{
         for _ in 0..16{
             let warm=cal.next_action()==Some(Action::PrepareAndLaunch);
             let total=if warm{prepared}else{500};
-            let r=LaunchReport{warm_requested:warm,warm_enabled:warm,adaptive:false,warm:WarmReport{bytes:if warm{4096}else{0},..WarmReport::default()},launch_elapsed:Some(Duration::from_millis(total-1)),total_elapsed:Duration::from_millis(total),status:LaunchStatus::ExitedOk};
+            let r=LaunchReport{warm_requested:warm,warm_enabled:warm,adaptive:false,warm:WarmReport{bytes:if warm{4096}else{0},..WarmReport::default()},launch_elapsed:Some(Duration::from_millis(total-1)),total_elapsed:Duration::from_millis(total),status:LaunchStatus::ExitedOk,metrics:None};
             cal.record(&r,Some(id)).unwrap();
         }
         cal
@@ -115,8 +142,14 @@ mod tests{
         assert_ne!(first.policy,second.policy);
         assert!(!bank.lookup(17).unwrap().unwrap().decision.enable);
         assert!(bank.lookup(18).unwrap().is_none());
-        fs::write(&second.policy,b"corrupt").unwrap();
+        assert_eq!(bank.history(17).unwrap().len(),2);
+        let recent=bank.history(17).unwrap().remove(0).record.unwrap();
+        assert_eq!(recent.baseline_total_ms,500.0);
+        assert_eq!(recent.prepared_total_ms,550.0);
+        fs::remove_file(&second.policy).unwrap(); // interrupted snapshot
         assert!(bank.lookup(17).unwrap().is_none());
+        let history=bank.history(17).unwrap();
+        assert!(history[0].record.is_none()&&history[1].record.is_some());
     }
     #[test] fn incomplete_and_changed_identity_write_nothing(){
         let t=Temp::new();let bank=Bank::new(t.0.clone()).unwrap();

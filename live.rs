@@ -89,7 +89,7 @@ fn born(h: Handle) -> Option<u64> {
     // SAFETY: four independent, initialized FILETIME outputs.
     (unsafe { GetProcessTimes(h,&mut a,&mut b,&mut c,&mut d) } != 0).then_some(a.ticks())
 }
-fn cpu_time(h: Handle) -> Option<u64> {
+pub(crate) fn cpu_time(h: Handle) -> Option<u64> {
     let [mut a,mut b,mut k,mut u] = [FileTime::default(); 4];
     (unsafe { GetProcessTimes(h,&mut a,&mut b,&mut k,&mut u) } != 0)
         .then(|| k.ticks().saturating_add(u.ticks()))
