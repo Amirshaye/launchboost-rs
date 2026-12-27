@@ -65,6 +65,56 @@ fn resource(version: [u16; 4], internal: &str, filename: &str, description: &str
     pad(&mut out);
     out
 }
+// Ordinal Win32 resource entry. The initial null header comes from resource().
+fn add_resource(out:&mut Vec<u8>,typ:u16,name:u16,data:&[u8]){
+    dword(out,data.len() as u32);dword(out,32);
+    word(out,0xffff);word(out,typ);word(out,0xffff);word(out,name);
+    dword(out,0);word(out,0x30);word(out,0);dword(out,0);dword(out,0);
+    out.extend(data);pad(out);
+}
+fn desktop_resources(version:[u16;4])->Vec<u8>{
+    let mut out=resource(version,"launchboost-gui","launchboost-gui.exe","LaunchBoost RS Desktop");
+    // Standard controls v6, system DPI awareness, and explicit non-elevated execution.
+    let manifest=br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="LaunchBoost.RS.Desktop" type="win32"/>
+  <description>LaunchBoost RS Desktop</description>
+  <dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware></windowsSettings></application>
+</assembly>"#;
+    add_resource(&mut out,24,1,manifest);
+    // Small original geometric launch mark, encoded as a 32-bit icon DIB.
+    let side=32u32;
+    let mut icon=Vec::new();
+    for n in [40,side,side*2]{dword(&mut icon,n);}
+    word(&mut icon,1);word(&mut icon,32);
+    for n in [0,side*side*4,0,0,0,0]{dword(&mut icon,n);}
+    let polygon=[(18.0,3.0),(7.0,18.0),(15.0,18.0),(12.0,29.0),(26.0,13.0),(18.0,13.0)];
+    let inside=|x:f32,y:f32|{
+        let mut hit=false;let mut j=polygon.len()-1;
+        for i in 0..polygon.len(){
+            let (xi,yi)=polygon[i];let (xj,yj)=polygon[j];
+            if (yi>y)!=(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi{hit=!hit;}j=i;
+        }
+        hit
+    };
+    for y in (0..side).rev(){for x in 0..side{
+        let mut b=0u32;let mut g=0u32;let mut r=0u32;
+        for sy in 0..4{for sx in 0..4{
+            let (px,py)=(x as f32+(sx as f32+0.5)/4.0,y as f32+(sy as f32+0.5)/4.0);
+            let color=if inside(px,py){(56,189,248)}else{(15,28,51)};
+            r+=color.0;g+=color.1;b+=color.2;
+        }}
+        icon.extend([(b/16) as u8,(g/16) as u8,(r/16) as u8,255]);
+    }}
+    icon.extend(vec![0u8;128]); // one 32-bit AND-mask row per pixel row
+    add_resource(&mut out,3,1,&icon);
+    let mut group=Vec::new();word(&mut group,0);word(&mut group,1);word(&mut group,1);
+    group.extend([32,32,0,0]);word(&mut group,1);word(&mut group,32);dword(&mut group,icon.len() as u32);word(&mut group,1);
+    add_resource(&mut out,14,1,&group);
+    out
+}
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
@@ -80,6 +130,8 @@ fn main() {
     fs::write(&path, resource(v,"launchboost","launchboost.exe","LaunchBoost RS CLI")).expect("write Windows version information");
     println!("cargo:rustc-link-arg-bin=launchboost={}", path.display());
     let gui_path=path.with_file_name("launchboost-gui-version.res");
-    fs::write(&gui_path,resource(v,"launchboost-gui","launchboost-gui.exe","LaunchBoost RS Desktop")).expect("write GUI version information");
+    fs::write(&gui_path,desktop_resources(v)).expect("write GUI version information");
     println!("cargo:rustc-link-arg-bin=launchboost-gui={}",gui_path.display());
+    // The explicit RT_MANIFEST above replaces the linker-generated default.
+    println!("cargo:rustc-link-arg-bin=launchboost-gui=/MANIFEST:NO");
 }
