@@ -92,3 +92,42 @@ mod tests{
         }
     }
 }
+
+/// Win32 non-client hit targets. Coordinates are relative to the outer
+/// rectangle, including on monitors with negative screen coordinates.
+pub fn frame_hit(x:i32,y:i32,w:i32,h:i32,maximized:bool)->isize {
+    if x<0 || y<0 || x>=w || y>=h { return 0; }
+    if !maximized {
+        let edge=(6*w/WIDTH).min(6*h/HEIGHT).clamp(4,12);
+        match (x<edge,x>=w-edge,y<edge,y>=h-edge) {
+            (true,_,true,_) => return 13,
+            (_,true,true,_) => return 14,
+            (true,_,_,true) => return 16,
+            (_,true,_,true) => return 17,
+            (true,_,_,_) => return 10,
+            (_,true,_,_) => return 11,
+            (_,_,true,_) => return 12,
+            (_,_,_,true) => return 15,
+            _ => {}
+        }
+    }
+    if y<82*h/HEIGHT {2} else {1}
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+    #[test]
+    fn all_edges_and_corners_resize_only_when_restored(){
+        for (w,h) in [(720,480),(1180,740),(1920,1080),(3840,2160)] {
+            for (x,y,target) in [(0,0,13),(w-1,0,14),(0,h-1,16),(w-1,h-1,17),
+                (w/2,0,12),(0,h/2,10),(w-1,h/2,11),(w/2,h-1,15)] {
+                assert_eq!(frame_hit(x,y,w,h,false),target);
+                assert!(frame_hit(x,y,w,h,true)<=2);
+            }
+            assert_eq!(frame_hit(20,h/20,w,h,false),2);
+            assert_eq!(frame_hit(w/2,h/2,w,h,false),1);
+            assert_eq!(frame_hit(-1,0,w,h,false),0);
+        }
+    }
+}

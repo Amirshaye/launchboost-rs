@@ -71,7 +71,6 @@ mod win {
         fn GetSysColorBrush(index:i32)->Handle;
         fn FillRect(dc:Handle,rect:*const Rect,brush:Handle)->i32;
         fn SystemParametersInfoW(action:u32,param:u32,pv:*mut c_void,flags:u32)->i32;
-        fn AdjustWindowRectEx(rect:*mut Rect,style:u32,menu:i32,exstyle:u32)->i32;
         fn GetClientRect(hwnd:Handle,rect:*mut Rect)->i32;
         fn GetWindowRect(hwnd:Handle,rect:*mut Rect)->i32;
         fn ClientToScreen(hwnd:Handle,point:*mut Point)->i32;
@@ -152,7 +151,7 @@ mod win {
     const WS_CHILD:u32=0x40000000;
     const WS_VISIBLE:u32=0x10000000;
     const WS_TABSTOP:u32=0x00010000;
-    const WS_CAPTION:u32=0x00c00000;
+    const WS_POPUP:u32=0x80000000;
     const WS_SYSMENU:u32=0x00080000;
     const WS_MINIMIZEBOX:u32=0x00020000;
     const WS_MAXIMIZEBOX:u32=0x00010000;
@@ -674,10 +673,100 @@ mod win {
         }
         unsafe{SelectObject(dc,old);}
     }
+    const ID_MIN:usize=120;
+    const ID_MAX:usize=121;
+    const ID_CLOSE:usize=122;
+    const WM_SYSCOMMAND:u32=0x0112;
+    const SC_MINIMIZE:usize=0xf020;
+    const SC_MAXIMIZE:usize=0xf030;
+    const SC_RESTORE:usize=0xf120;
+    const SC_CLOSE:usize=0xf060;
+
+    #[repr(C)]
+    struct MonitorInfo { size:u32, screen:Rect, work:Rect, flags:u32 }
+    #[link(name="user32")]
+    extern "system" {
+        fn IsZoomed(hwnd:Handle)->i32;
+        fn IsIconic(hwnd:Handle)->i32;
+        fn MonitorFromWindow(hwnd:Handle,flags:u32)->Handle;
+        fn GetMonitorInfoW(monitor:Handle,info:*mut MonitorInfo)->i32;
+        fn GetDlgItem(hwnd:Handle,id:i32)->Handle;
+        fn GetSystemMenu(hwnd:Handle,reset:i32)->Handle;
+        fn GetCursorPos(p:*mut Point)->i32;
+        fn WindowFromPoint(p:Point)->Handle;
+        fn PostMessageW(hwnd:Handle,msg:u32,wp:usize,lp:isize)->i32;
+    }
+    fn zoom_command(hwnd:Handle)->usize {
+        if unsafe{IsZoomed(hwnd)}!=0 {SC_RESTORE} else {SC_MAXIMIZE}
+    }
+    fn window_limits(hwnd:Handle,info:&mut MinMaxInfo) {
+        info.min_track=Point{x:720,y:480};
+        let mut area:MonitorInfo=unsafe{zeroed()};
+        area.size=size_of::<MonitorInfo>() as u32;
+        // Use the work area so the custom frame never covers the taskbar.
+        if unsafe{GetMonitorInfoW(MonitorFromWindow(hwnd,2),&mut area)}!=0 {
+            info.max_position=Point{x:area.work.left-area.screen.left,y:area.work.top-area.screen.top};
+            info.max_size=Point{x:area.work.right-area.work.left,y:area.work.bottom-area.work.top};
+        }
+    }
+    thread_local!{static HOT:std::cell::Cell<Handle>=const{std::cell::Cell::new(0)};}
+    fn caption_hover(hwnd:Handle) {
+        if unsafe{IsIconic(hwnd)}!=0 {return;}
+        let mut p=Point{x:0,y:0};
+        if unsafe{GetCursorPos(&mut p)}==0{return;}
+        let hit=unsafe{WindowFromPoint(p)};
+        let next=if (ID_MIN..=ID_CLOSE).any(|id|unsafe{GetDlgItem(hwnd,id as i32)}==hit){hit}else{0};
+        let prev=HOT.with(|h|h.replace(next));
+        if prev!=next {
+            for h in [prev,next] {if h!=0 {unsafe{InvalidateRect(h,null(),0);}}}
+        }
+    }
+    fn draw_caption_control(item:&DrawItem,branded:bool){
+        let id=item.ctl_id as usize;
+        let hot=HOT.with(|h|h.get()==item.hwnd);
+        let dc=item.dc;
+        let r=&item.rect;
+        let x=(r.left+r.right)/2;
+        let y=(r.top+r.bottom)/2;
+        let size=(r.right-r.left).min(r.bottom-r.top);
+        let d=(size/7).max(4);
+        let thickness=(size/28).max(1);
+        let pressed=item.state&1!=0;
+        let ink=if branded{INK}else{unsafe{GetSysColor(COLOR_WINDOWTEXT)}};
+        if (hot||pressed)&&branded{
+            let fill=match(id,pressed){
+                (ID_CLOSE,true)=>rgb(155,36,54),(ID_CLOSE,false)=>rgb(201,44,65),
+                (_,true)=>rgb(34,53,76),_=>rgb(52,73,98),
+            };
+            rounded(dc,r,fill,fill,(size/4).max(4));
+        }
+        let stroke=|a,b|line(dc,a,b,ink,thickness);
+        let square=|l,t,r,b|{
+            stroke((l,t),(r,t));stroke((r,t),(r,b));stroke((r,b),(l,b));stroke((l,b),(l,t));
+        };
+        match id {
+            ID_MIN=>stroke((x-d,y),(x+d+1,y)),
+            ID_MAX if unsafe{IsZoomed(GetParent(item.hwnd))}!=0=>{
+                let inset=(d/2).max(2);
+                square(x-d,y-d+inset,x+d-inset,y+d);
+                stroke((x-d+inset,y-d+inset),(x-d+inset,y-d));
+                stroke((x-d+inset,y-d),(x+d,y-d));
+                stroke((x+d,y-d),(x+d,y+d-inset));
+                stroke((x+d,y+d-inset),(x+d-inset,y+d-inset));
+            }
+            ID_MAX=>square(x-d,y-d,x+d,y+d),
+            _=>{stroke((x-d,y-d),(x+d+1,y+d+1));stroke((x+d,y-d),(x-d-1,y+d+1));}
+        }
+        if item.state&16!=0 {unsafe{DrawFocusRect(dc,r);}}
+    }
     fn draw_item(item:&DrawItem)->bool{
         let data=STATE.with(|s|s.borrow().as_ref().map(|st|(st.controls,st.branded,st.dpi,st.font,st.title_font,st.series.clone(),st.series_context.clone(),st.series_stale,st.calibration.is_some())));
         let Some((c,branded,dpi,font,title_font,series,context,stale,active))=data else{return false};
         paint_child_background(item);
+        if item.ctl_type==4 && (ID_MIN..=ID_CLOSE).contains(&(item.ctl_id as usize)) {
+            draw_caption_control(item,branded);
+            return true;
+        }
         if item.ctl_id==ID_CHART as u32 {draw_chart(item,&series,context.as_ref(),stale,active,branded,font,title_font);return true}
         if item.ctl_type==5 {
             let is_heading=item.hwnd==c.heading;
@@ -783,8 +872,40 @@ mod win {
     }
     fn dispatch(hwnd:Handle,msg:u32,wparam:usize,lparam:isize)->isize{
         match msg{
-            WM_GETMINMAXINFO=>{if lparam!=0{let info=unsafe{&mut *(lparam as *mut MinMaxInfo)};info.min_track.x=720;info.min_track.y=480;}0},
-            WM_SIZE=>{if wparam!=1{reflow(hwnd);}0},
+            // The whole window is client area. Keep native system commands,
+            // resizing, drag and keyboard behavior without a second title bar.
+            0x0083 | 0x0085 => 0, // WM_NCCALCSIZE, WM_NCPAINT
+            0x0086 => 1, // WM_NCACTIVATE
+            0x0084 => {
+                let mut r:Rect=unsafe{zeroed()};
+                if unsafe{GetWindowRect(hwnd,&mut r)}==0{return 1}
+                let x=lparam as i16 as i32-r.left;
+                let y=(lparam>>16) as i16 as i32-r.top;
+                glass::frame_hit(x,y,r.right-r.left,r.bottom-r.top,unsafe{IsZoomed(hwnd)}!=0)
+            }
+            0x00a3 if wparam==2 => {
+                unsafe{PostMessageW(hwnd,WM_SYSCOMMAND,zoom_command(hwnd),0);}0
+            }
+            0x00a5 if wparam==2 => {
+                let menu=unsafe{GetSystemMenu(hwnd,0)};
+                if menu!=0 {
+                    let cmd=unsafe{TrackPopupMenu(menu,0x102,lparam as i16 as i32,(lparam>>16) as i16 as i32,0,hwnd,null())};
+                    if cmd!=0 {unsafe{PostMessageW(hwnd,WM_SYSCOMMAND,cmd as usize,0);}}
+                }
+                0
+            }
+            WM_GETMINMAXINFO=>{
+                if lparam!=0{window_limits(hwnd,unsafe{&mut *(lparam as *mut MinMaxInfo)});}
+                0
+            }
+            WM_SIZE=>{
+                if wparam!=1 {
+                    reflow(hwnd);
+                    let maximize=unsafe{GetDlgItem(hwnd,ID_MAX as i32)};
+                    if maximize!=0 {text(maximize,if wparam==2{"Restore"}else{"Maximize"});}
+                }
+                0
+            }
             WM_ERASEBKGND=>{
                 let painted=STATE.with(|s| {
                     let guard=s.borrow();let Some(st)=guard.as_ref() else{return false};
@@ -831,6 +952,10 @@ mod win {
             },
             WM_COMMAND if (wparam>>16)&0xffff==0 => {
                 match wparam&0xffff {
+                    ID_MIN | ID_MAX | ID_CLOSE=>{
+                        let command=match wparam&0xffff {ID_MIN=>SC_MINIMIZE,ID_MAX=>zoom_command(hwnd),_=>SC_CLOSE};
+                        unsafe{PostMessageW(hwnd,WM_SYSCOMMAND,command,0);}
+                    }
                     119=>switch_live(),
                     id @ 115..=118=>{
                         // Navigate by focus only. No shortcut launches a target.
@@ -867,7 +992,7 @@ mod win {
                 }
                 0
             },
-            WM_TIMER=>{live_status();tick(hwnd);0},
+            WM_TIMER=>{caption_hover(hwnd);live_status();tick(hwnd);0},
             WM_DESTROY=>{unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
             _=>unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)},
         }
@@ -917,21 +1042,22 @@ mod win {
         }else{system_dpi};
         let inst=unsafe{GetModuleHandleW(null())};
         let class=wide("LaunchBoostNativeWindow");
-        let wc=WndClass{style:0,proc:Some(wndproc),cls_extra:0,wnd_extra:0,instance:inst,icon:unsafe{LoadIconW(inst,1usize as *const u16)},
+        let wc=WndClass{style:8,proc:Some(wndproc),cls_extra:0,wnd_extra:0,instance:inst,icon:unsafe{LoadIconW(inst,1usize as *const u16)},
             cursor:unsafe{LoadCursorW(0,32512usize as *const u16)},background:6,menu:null(),class:class.as_ptr()};
         if unsafe{RegisterClassW(&wc)}==0{return 1}
         let title=wide("LaunchBoost RS");
-        let style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_THICKFRAME|WS_CLIPCHILDREN;
-        let mut frame=Rect{left:0,top:0,right:glass::WIDTH*dpi/96,bottom:glass::HEIGHT*dpi/96};
-        if unsafe{AdjustWindowRectEx(&mut frame,style,0,0)}==0{return 1}
+        let style=WS_POPUP|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_THICKFRAME|WS_CLIPCHILDREN;
+        let (w,h)=(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96);
+        let left=area.left+((area.right-area.left-w)/2).max(0);
+        let top=area.top+((area.bottom-area.top-h)/2).max(0);
         let hwnd=unsafe{CreateWindowExW(0,class.as_ptr(),title.as_ptr(),style,
-            i32::MIN,i32::MIN,frame.right-frame.left,frame.bottom-frame.top,0,0,inst,null_mut())};
+            left,top,w,h,0,0,inst,null_mut())};
         if hwnd==0{return 1}
         let (font,title_font)=make_fonts(dpi);
         let l=Layout{hwnd,instance:inst,dpi,font,title_font,placements:RefCell::new(Vec::new())};
         let heading=l.child("STATIC","LaunchBoost RS",0,(94,11,232,36),0,true);
-        let subtitle=l.child("STATIC",concat!("v",env!("CARGO_PKG_VERSION"),"  •  WINDOWS LAUNCHER"),0,(96,49,275,22),0,false);
-        let live=l.child("BUTTON","Live Boost OFF   •   Enable",WS_TABSTOP|11,(376,21,303,40),119,false);
+        let subtitle=l.child("STATIC",concat!("v",env!("CARGO_PKG_VERSION"),"  •  WINDOWS LAUNCHER"),0,(96,49,239,22),0,false);
+        let live=l.child("BUTTON","Live Boost OFF   •   Enable",WS_TABSTOP|11,(342,21,264,40),119,false);
         let label=l.child("STATIC","01   TARGET & EXECUTION",0,(42,115,275,24),0,false);
         let cache_options=l.child("BUTTON","Cache options",WS_TABSTOP|11,(337,111,169,28),ID_CACHE_OPTIONS,false);
         let path=l.child("EDIT","Choose a trusted executable…",WS_BORDER|WS_TABSTOP|0x0800|0x0080,(42,151,347,33),0,false);
@@ -960,14 +1086,17 @@ mod win {
         let label_result=l.child("STATIC","04   MEASUREMENT RESULT",0,(42,544,600,24),0,false);
         let copy=l.child("BUTTON","Copy",WS_TABSTOP|11,(962,540,82,26),ID_COPY,false);
         let clear=l.child("BUTTON","Clear",WS_TABSTOP|11,(1055,540,83,26),ID_CLEAR,false);
-        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_BORDER|WS_TABSTOP|0x00200000|0x0800|0x0004|0x0040,(42,575,1096,116),0,false);
+        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_TABSTOP|0x0800|0x0004|0x0040,(42,575,1096,116),0,false);
         let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(28,716,870,20),0,false);
         let footer_status=l.child("STATIC","●  LOCAL ENGINE  /  NO INJECTION",0,(902,716,250,20),0,false);
-        let profiler=l.child("BUTTON","Profiler",WS_TABSTOP|11,(708,23,93,36),115,false);
-        let calibration=l.child("BUTTON","Calibration",WS_TABSTOP|11,(805,23,119,36),116,false);
-        let policies=l.child("BUTTON","Policies",WS_TABSTOP|11,(928,23,101,36),117,false);
-        let telemetry=l.child("BUTTON","Telemetry",WS_TABSTOP|11,(1033,23,123,36),118,false);
-        let children=[profiler,calibration,policies,telemetry,heading,subtitle,live,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
+        let profiler=l.child("BUTTON","Profiler",WS_TABSTOP|11,(624,23,80,36),115,false);
+        let calibration=l.child("BUTTON","Calibration",WS_TABSTOP|11,(708,23,102,36),116,false);
+        let policies=l.child("BUTTON","Policies",WS_TABSTOP|11,(814,23,82,36),117,false);
+        let telemetry=l.child("BUTTON","Telemetry",WS_TABSTOP|11,(900,23,100,36),118,false);
+        let minimize=l.child("BUTTON","Minimize",WS_TABSTOP|11,(1020,19,46,44),ID_MIN,false);
+        let maximize=l.child("BUTTON","Maximize",WS_TABSTOP|11,(1070,19,46,44),ID_MAX,false);
+        let close=l.child("BUTTON","Close",WS_TABSTOP|11,(1120,19,46,44),ID_CLOSE,false);
+        let children=[minimize,maximize,close,profiler,calibration,policies,telemetry,heading,subtitle,live,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
         if children.contains(&0)||((self_test.is_some()||guided_test||guided_full_test)&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
@@ -976,7 +1105,16 @@ mod win {
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
         STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
-        if !high_contrast{let dark:i32=1;unsafe{DwmSetWindowAttribute(hwnd,20,(&dark as *const i32).cast(),4);}}
+        if !high_contrast {
+            let dark:i32=1;
+            let no_border:u32=0xffff_fffe;
+            let rounded:i32=2;
+            unsafe {
+                DwmSetWindowAttribute(hwnd,20,(&dark as *const i32).cast(),4);
+                DwmSetWindowAttribute(hwnd,34,(&no_border as *const u32).cast(),4);
+                DwmSetWindowAttribute(hwnd,33,(&rounded as *const i32).cast(),4);
+            }
+        }
         refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         if args.is_empty() {

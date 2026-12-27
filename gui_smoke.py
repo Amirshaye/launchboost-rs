@@ -161,11 +161,58 @@ try:
     assert live_caption().startswith("Live Boost OFF"),live_caption()
     send(hwnd,0x111,119,button)
     assert live_caption().startswith("Live Boost ON"),live_caption()
+    get_child=proto(user,"GetDlgItem",H,H,C.c_int)
+    zoomed=proto(user,"IsZoomed",W.BOOL,H)
+    iconic=proto(user,"IsIconic",W.BOOL,H)
+    client=proto(user,"GetClientRect",W.BOOL,H,C.POINTER(W.RECT))
+    move=proto(user,"MoveWindow",W.BOOL,H,C.c_int,C.c_int,C.c_int,C.c_int,W.BOOL)
+    def wait_for(condition):
+        until=time.monotonic()+4
+        while time.monotonic()<until:
+            if condition():return
+            time.sleep(.03)
+        raise AssertionError("window state did not change")
+    def frame():
+        outer=W.RECT()
+        inside=W.RECT()
+        assert rect_of(hwnd,C.byref(outer)) and client(hwnd,C.byref(inside))
+        assert (outer.right-outer.left,outer.bottom-outer.top)==(inside.right,inside.bottom), "default frame is still present"
+        return outer.left,outer.top,inside.right,inside.bottom
+    def point(x,y):
+        return (x&65535)|((y&65535)<<16)
+    def click(identifier):
+        ctrl=get_child(hwnd,identifier)
+        assert ctrl
+        send(ctrl,0x00f5,0,0)
+    x,y,w,h=frame()
+    for u,v,expected in [(0,0,13),(w-1,0,14),(0,h-1,16),(w-1,h-1,17),
+                         (w//2,0,12),(0,h//2,10),(w-1,h//2,11),(w//2,h-1,15),
+                         (w//20,h//20,2),(w//2,h//2,1)]:
+        assert send(hwnd,0x0084,0,point(x+u,y+v))==expected,(u,v,expected)
     capture(hwnd,pathlib.Path("gui-preview.bmp"))
-    show(hwnd,3)
+    assert move(hwnd,x+5,y+5,w-10,h-10,True)
+    assert frame()==(x+5,y+5,w-10,h-10)
+    assert move(hwnd,x,y,w,h,True)
+    click(121)
+    wait_for(lambda:zoomed(hwnd))
     time.sleep(.2)
+    frame()
     capture(hwnd,pathlib.Path("gui-maximized-preview.bmp"))
+    click(121)
+    wait_for(lambda:not zoomed(hwnd))
+    send(hwnd,0xa3,2,point(x+w//20,y+h//20))
+    wait_for(lambda:zoomed(hwnd))
+    click(121)
+    wait_for(lambda:not zoomed(hwnd))
+    click(120)
+    wait_for(lambda:iconic(hwnd))
     show(hwnd,9)
+    wait_for(lambda:not iconic(hwnd))
+    assert live_caption().startswith("Live Boost ON")
+    click(122)
+    p.wait(timeout=10)
+    hwnd=None
+    print("Glass frame passed edge, corner, caption, move, resize, maximize, restore, minimize and close tests")
 finally:
     if hwnd:post(hwnd,0x10,0,0) # WM_CLOSE; close only this test-owned GUI.
     p.wait(timeout=15)
