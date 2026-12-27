@@ -84,24 +84,31 @@ fn effective_cwd(c: &Config) -> Result<PathBuf,String> {
     }
 }
 #[cfg(windows)]
-fn wait_exit(child:&mut std::process::Child, timeout:u32)->Result<Option<std::process::ExitStatus>,String>{
+fn wait_exit(child:&mut std::process::Child, started:Instant, timeout:Duration)->Result<Option<std::process::ExitStatus>,String>{
     use std::os::windows::io::AsRawHandle;
     #[link(name="kernel32")]
     extern "system"{fn WaitForSingleObject(handle:*mut std::ffi::c_void, milliseconds:u32)->u32;}
+    let remaining=timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero(){return Ok(None);}
+    // Win32 waits whole milliseconds; round up so a sub-millisecond remainder is not a zero wait.
+    let millis=((remaining.as_nanos()+999_999)/1_000_000).min(u32::MAX as u128) as u32;
     // SAFETY: live Child owns the process handle for the duration of the wait.
-    match unsafe{WaitForSingleObject(child.as_raw_handle(),timeout)}{
-        0=>child.try_wait().map_err(|e|e.to_string()),
+    match unsafe{WaitForSingleObject(child.as_raw_handle(),millis)}{
+        0 if started.elapsed() < timeout=>child.try_wait().map_err(|e|e.to_string()),
+        0=>Ok(None),
         258=>Ok(None),
         _=>Err(std::io::Error::last_os_error().to_string()),
     }
 }
 #[cfg(not(windows))]
-fn wait_exit(child:&mut std::process::Child, timeout:u32)->Result<Option<std::process::ExitStatus>,String>{
-    let start=Instant::now();
+fn wait_exit(child:&mut std::process::Child, started:Instant, timeout:Duration)->Result<Option<std::process::ExitStatus>,String>{
     loop{
-        if let Some(s)=child.try_wait().map_err(|e|e.to_string())?{return Ok(Some(s));}
-        if start.elapsed()>=Duration::from_millis(timeout as u64){return Ok(None);}
-        thread::sleep(Duration::from_millis(1));
+        let remaining=timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero(){return Ok(None);}
+        if let Some(s)=child.try_wait().map_err(|e|e.to_string())?{
+            return Ok(if started.elapsed()<timeout {Some(s)} else {None});
+        }
+        thread::sleep(Duration::from_millis(1).min(remaining));
     }
 }
 fn run(c: Config) -> Result<bool,String> {
@@ -133,20 +140,31 @@ fn run(c: Config) -> Result<bool,String> {
         let started = Instant::now();
         let mut child = command.spawn().map_err(|e| format!("launch failed: {e}"))?;
         let pid = child.id();
+        let timeout=Duration::from_millis(c.timeout_ms);
         if !c.window {
-            match wait_exit(&mut child,c.timeout_ms as u32)? {
-                Some(exit) if exit.success()=>{status="exited_ok";elapsed=Some(started.elapsed());},
-                Some(_)=>status="exited_before_ready",
+            match wait_exit(&mut child,started,timeout)? {
+                Some(exit)=>{
+                    let observed=started.elapsed();
+                    if observed<timeout {
+                        if exit.success(){status="exited_ok";elapsed=Some(observed);}
+                        else{status="exited_before_ready";}
+                    }
+                },
                 None=>{}
             }
         }else{loop {
+            if started.elapsed() >= timeout {break;}
             if child.try_wait().map_err(|e| e.to_string())?.is_some() {
                 status = "exited_before_ready";
                 break;
             }
-            if c.window && has_visible_window(pid) { status = "first_visible_window"; elapsed = Some(started.elapsed()); break; }
-            if started.elapsed() >= Duration::from_millis(c.timeout_ms) { break; }
-            thread::sleep(Duration::from_millis(5).min(Duration::from_millis(c.timeout_ms).saturating_sub(started.elapsed())));
+            if has_visible_window(pid) {
+                let observed=started.elapsed();
+                if observed<timeout {status = "first_visible_window"; elapsed=Some(observed);}
+                break;
+            }
+            if started.elapsed() >= timeout { break; }
+            thread::sleep(Duration::from_millis(5).min(timeout.saturating_sub(started.elapsed())));
         }
         }
         // Never kill a user's application, even after a timeout.

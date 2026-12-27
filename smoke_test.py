@@ -1,4 +1,4 @@
-import json, pathlib, subprocess, sys, tempfile
+import json, pathlib, subprocess, sys, tempfile, time
 tool=pathlib.Path(sys.argv[1]).resolve()
 exe=pathlib.Path(sys.executable).resolve()
 def invoke(args):
@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory() as tmp:
     if sys.platform == "win32":
         script=pathlib.Path(tmp)/"test.cmd";script.write_text("@exit /b 0\n")
         assert invoke(["--mode","exit","--",str(script)]).returncode==2
+        cal=subprocess.run([sys.executable,str(pathlib.Path(__file__).with_name("calibrate.py")),"--tool",str(tool),"--exe",str(script),"--mode","manual","--output",str(pathlib.Path(tmp)/"invalid-calibration")],input="",capture_output=True,text=True,timeout=15)
+        assert cal.returncode==2 and "actual .exe" in cal.stderr and not (pathlib.Path(tmp)/"invalid-calibration").exists()
     for warm in ([],["--warm"]):
         r=invoke([*warm,"--mode","exit","--",str(exe),"-c","pass"])
         assert r.returncode==0, r.stderr
@@ -54,7 +56,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert invoke(["--budget-mib","0","--",str(exe)]).returncode==2
     r=invoke(["--mode","exit","--",str(exe),"-c","raise SystemExit(3)"])
     assert r.returncode==1 and json.loads(r.stdout)["launch_ms"] is None
-    # No timeout-triggered kill: a test child exits naturally after 0.3s.
-    r=invoke(["--mode","exit","--timeout-ms","20","--",str(exe),"-c","import time; time.sleep(.3)"])
+    # A timed-out child must continue running and complete on its own.
+    marker=pathlib.Path(tmp)/"child-finished"
+    r=invoke(["--mode","exit","--timeout-ms","20","--",str(exe),"-c","import time,pathlib,sys; time.sleep(.3); pathlib.Path(sys.argv[1]).write_text('done')",str(marker)])
     assert r.returncode==1 and json.loads(r.stdout)["status"]=="timeout"
+    deadline=time.monotonic()+5
+    while not marker.exists() and time.monotonic()<deadline: time.sleep(.025)
+    assert marker.read_text()=="done"
+    for _ in range(4):
+        r=invoke(["--mode","exit","--timeout-ms","1","--",str(exe),"-c","pass"])
+        result=json.loads(r.stdout)
+        assert result["status"]=="timeout" or (result["status"]=="exited_ok" and result["launch_ms"]<=1.0)
 print("CLI preparation, limits, exit status, and timeout checks passed.")

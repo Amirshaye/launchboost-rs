@@ -1,6 +1,10 @@
 """Opt-in calibration on a real PC; no automatic game termination or cache flushing."""
 import argparse, csv, json, pathlib, random, subprocess, time, os
 
+def validate_windows_target(exe, windows):
+    if windows and exe.suffix.lower() not in {".exe", ".com"}:
+        raise ValueError("select the actual .exe or .com application, not a shortcut or script")
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tool",required=True,type=pathlib.Path)
@@ -23,6 +27,8 @@ def main():
     if a.output.exists(): p.error("output already exists; choose a new directory")
     tool=a.tool.resolve(); exe=a.exe.resolve()
     if not tool.is_file() or not exe.is_file(): p.error("tool and exe must exist")
+    try: validate_windows_target(exe, os.name=="nt")
+    except ValueError as e: p.error(str(e))
     args=a.app_args
     if args and args[0]=="--":args=args[1:]
     print("Only launch trusted programs you authorize. Exit mode repeats execution; use side-effect-free workloads only.")
@@ -53,7 +59,7 @@ def main():
                         prep=(time.perf_counter()-started)*1000
                     started=time.perf_counter()
                     subprocess.Popen([str(exe),*args],cwd=a.cwd.resolve() if a.cwd else None)
-                    input("When the agreed menu/working screen is ready, switch here and press Enter: ")
+                    if input("When the agreed menu/working screen is ready, switch here and press Enter (or q to stop): ").strip().lower()=="q": return
                     launch=(time.perf_counter()-started)*1000
                     results[warming]=(launch,launch+prep)
                 else:
