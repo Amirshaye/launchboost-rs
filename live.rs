@@ -183,7 +183,11 @@ impl RenderGuard {
                 let elapsed=now.saturating_duration_since(probe.sampled);
                 match cpu_time(probe.root.process.0) {
                     Some(cpu)=> {
-                        working|=render_policy::working(cpu.checked_sub(probe.cpu),elapsed);
+                        let delta=cpu.checked_sub(probe.cpu);
+                        // A reset or excessively delayed sampling window is
+                        // not evidence that an established renderer is idle.
+                        if delta.is_none()||elapsed>render_policy::SAMPLE*2{probation=true;}
+                        else{working|=render_policy::working(delta,elapsed);}
                         probe.cpu=cpu;
                         probe.sampled=now;
                     }
@@ -624,9 +628,13 @@ mod tests {
         guard.observe(&list,account,now,clock_after_age);
         assert!(guard.active(now));
         std::thread::sleep(render_policy::SAMPLE);
-        let later=Instant::now();
+        let later=now+render_policy::SAMPLE;
         guard.observe(&list,account,later,clock_after_age+5_000_000);
         assert!(!guard.active(later));
+        // A delayed sample cannot be treated as evidence of idle workload.
+        let stale=later+render_policy::SAMPLE*3;
+        guard.observe(&list,account,stale,clock_after_age+20_000_000);
+        assert!(guard.active(stale));
         drop(child.stdin.take()); child.wait().unwrap();
         guard.clear();
         assert!(guard.probes.is_empty());

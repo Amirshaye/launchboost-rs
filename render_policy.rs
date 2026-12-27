@@ -13,7 +13,8 @@ pub(crate) fn render_hint(name: &[u16]) -> bool {
     [
         "afterfx.exe","aerender.exe","aerendercore.exe",
         "adobe premiere pro.exe","adobe media encoder.exe",
-        "blender.exe","ffmpeg.exe","resolve.exe",
+        "photoshop.exe","adobe audition.exe","illustrator.exe","lightroom.exe",
+        "blender.exe","ffmpeg.exe","resolve.exe","handbrakecli.exe",
     ].iter().any(|target| n==target.len() && name[..n].iter().zip(target.bytes())
         .all(|(&c,b)| c<=127 && (c as u8).eq_ignore_ascii_case(&b)))
 }
@@ -32,6 +33,10 @@ mod tests {
         let w=|s:&str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
         assert!(render_hint(&w("AfterFX.exe")));
         assert!(render_hint(&w("Adobe Premiere Pro.exe")));
+        assert!(render_hint(&w("Photoshop.exe")));
+        assert!(render_hint(&w("Adobe Audition.exe")));
+        assert!(render_hint(&w("HandBrakeCLI.exe")));
+        assert!(!render_hint(&w("Photoshop helper.exe")));
         assert!(!render_hint(&w("not-afterfx.exe")));
         assert!(!render_hint(&w("Adobe Premiere Pro.exe.old")));
         assert!(!render_hint(&w("Première.exe")));
