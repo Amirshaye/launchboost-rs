@@ -13,6 +13,9 @@ user.GetDlgItem.restype = c_void_p
 user.SendMessageW.argtypes = [c_void_p, c_ulong, c_void_p, c_void_p]
 kernel.GetPriorityClass.argtypes = [c_void_p]
 ONE_SEC = 10_000_000
+# The CI task runner may use Below Normal. Keep every benchmark participant
+# at the same ordinary desktop starting priority in BOTH arms, including load.
+NORMAL = subprocess.NORMAL_PRIORITY_CLASS
 PAIRS = 8
 SEED = 2846
 
@@ -67,7 +70,7 @@ class Dashboard:
 
 @contextmanager
 def dashboard(path):
-    p = subprocess.Popen([str(path)])
+    p = subprocess.Popen([str(path)],creationflags=NORMAL)
     try:
         ui = Dashboard(p)
         try:
@@ -95,7 +98,7 @@ while not stop.exists() and time.monotonic()<limit:
     children=[]
     try:
         for _ in range(count):
-            children.append(subprocess.Popen([sys.executable,"-c",code,str(stop)]))
+            children.append(subprocess.Popen([sys.executable,"-c",code,str(stop)],creationflags=NORMAL))
         time.sleep(.6)
         yield children
     finally:
@@ -110,7 +113,7 @@ def verify_restore(ui):
         ui.enable(False)
         ui.enable(True)
         time.sleep(.4)
-        p = subprocess.Popen([sys.executable,"-c","import sys;sys.stdin.readline()"],stdin=subprocess.PIPE)
+        p = subprocess.Popen([sys.executable,"-c","import sys;sys.stdin.readline()"],stdin=subprocess.PIPE,creationflags=NORMAL)
         priority=lambda:kernel.GetPriorityClass(c_void_p(int(p._handle)))
         try:
             print("priority at creation",priority(),"dashboard",ui.caption(),flush=True)
@@ -132,7 +135,7 @@ def verify_restore(ui):
 
 def run(cmd, cwd):
     start=time.perf_counter_ns()
-    with subprocess.Popen(cmd,cwd=cwd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL) as app:
+    with subprocess.Popen(cmd,cwd=cwd,creationflags=NORMAL,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL) as app:
         try:
             code=app.wait(30)
         except subprocess.TimeoutExpired:
@@ -196,7 +199,7 @@ root.destroy()
            ("IDLE editor",[sys.executable,"-c",editor],root),
            ("OpenTTD JGR 0.74.0",game_command(game),game.parent)]
     rng=random.Random(SEED)
-    report=dict(cpus=os.cpu_count(),seed=SEED,results=[])
+    report=dict(cpus=os.cpu_count(),seed=SEED,initial_priority="NORMAL_PRIORITY_CLASS",results=[])
     for count in [min(os.cpu_count(),8),0]:
         with pressure(count,root) as workers, dashboard(gui) as (ui,process):
             if count:

@@ -274,9 +274,10 @@ mod tests {
     #[test]
     fn controlled_priority_roundtrip() {
         use std::process::{Command, Stdio};
+        use std::os::windows::process::CommandExt;
         let mut watch=Watch::new().unwrap();
         let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
-            .args(["/d","/q","/c","set /p gate="])
+            .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
             .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         let pid=child.id();
         let h=unsafe {OpenProcess(0x101200,0,pid)};
@@ -286,7 +287,8 @@ mod tests {
         assert!(logon(h)==Some(watch.account));
         let class=unsafe{GetPriorityClass(h)};
         eprintln!("test child class {class}, parent present {}, age {:?}",watch.parent!=0,clock().checked_sub(born(h).unwrap()));
-        if class==NORMAL {
+        assert_eq!(class,NORMAL);
+        {
             std::thread::sleep(Duration::from_millis(70));
             watch.boost(pid,Instant::now());
             assert_eq!(watch.stats.boosted,1,"{}",std::io::Error::last_os_error());
