@@ -40,7 +40,9 @@ class Dashboard:
                 return c_void_p(hwnd)
         self.window = poll(own_window)
         self.button = c_void_p(poll(lambda: user.GetDlgItem(self.window,119)))
-        poll(lambda: self.caption().startswith("Live Boost ON"))
+        poll(lambda: bool(user.IsWindowVisible(self.window)))
+        if not self.caption().startswith("Live Boost ON"):
+            raise RuntimeError(self.caption())
         user.ShowWindow(self.window, 6)  # SW_MINIMIZE
         if not user.IsIconic(self.window):
             raise RuntimeError("LaunchBoost was not minimized")

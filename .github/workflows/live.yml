@@ -20,7 +20,11 @@ jobs:
       - name: Check headless game
         run: python tools/get_game.py "${{ runner.temp }}/openttd"
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked
+      - name: Check runner context
+        run: |
+          Write-Output ([System.Security.Principal.WindowsIdentity]::GetCurrent().IsSystem)
+          Write-Output ([System.Diagnostics.Process]::GetCurrentProcess().SessionId)
+      - run: cargo test --locked -- --nocapture
       - run: cargo build --release --locked
       - name: Compare independent external launches
         run: python tools/benchmark_live.py target/release/launchboost-gui.exe "${{ runner.temp }}/openttd"

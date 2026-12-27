@@ -92,7 +92,7 @@ fn logon(h: Handle) -> Option<(u64,u32,u32)> {
         (ok != 0 && len >= min).then_some(out)
     };
     let auth = query(10,16)?[1]; // AuthenticationId follows TokenId.
-    if auth <= 0x3e7 { return None; } // exclude system/service logons
+    if matches!(auth, 0x3e4 | 0x3e5 | 0x3e7) { return None; } // exclude system/service logons
     Some((auth,query(12,4)?[0] as u32,query(20,4)?[0] as u32))
 }
 
@@ -267,6 +267,27 @@ mod tests {
         assert!(busy((100,200),(135,300)));
         assert!(!busy((100,200),(136,300)));
         assert!(!busy((100,200),(100,200)));
+    }
+    #[test]
+    fn current_token_is_queryable() {
+        let mut token = 0;
+        assert_ne!(unsafe { OpenProcessToken(-1, 8, &mut token) },0);
+        let token=Owned(token);
+        for class in [10,12,20] {
+            let mut buffer=[0u64;16];
+            let mut len=0;
+            let ok=unsafe {GetTokenInformation(token.0,class,buffer.as_mut_ptr().cast(),128,&mut len)};
+            assert_ne!(ok,0,"token class {class} failed: {}",std::io::Error::last_os_error());
+            if class==10 {
+                assert!(len>=16);
+                if matches!(buffer[1],0x3e4|0x3e5|0x3e7) {
+                    eprintln!("service token detected");
+                    assert!(logon(-1).is_none());
+                    return;
+                }
+            }
+        }
+        assert!(logon(-1).is_some());
     }
     #[test]
     fn snapshot_includes_this_process() {
