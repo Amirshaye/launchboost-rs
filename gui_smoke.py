@@ -5,43 +5,6 @@ import pathlib, struct, subprocess, sys, tempfile, time
 
 gui=pathlib.Path(sys.argv[1]).resolve()
 fixture_src=pathlib.Path(__file__).parent/"tests"/"fixtures"/"windows_window.rs"
-subprocess.run([str(gui),"--self-test"],check=True,timeout=30)
-subprocess.run([str(gui),"--self-test-guided-controls"],check=True,timeout=30)
-with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
-    fixture=pathlib.Path(temp)/"test-window.exe"
-    subprocess.run(["rustc","--edition=2021",str(fixture_src),"-o",str(fixture)],check=True,timeout=60)
-    marker=fixture.with_suffix(".done")
-    for mode in ("--self-test-measure","--self-test-warm"):
-        subprocess.run([str(gui),mode,str(fixture)],check=True,timeout=30)
-        deadline=time.monotonic()+10
-        while time.monotonic()<deadline:
-            if marker.exists() and marker.read_text().strip()=="done": break
-            time.sleep(.025)
-        assert marker.read_text().strip()=="done","target did not exit normally"
-        marker.unlink()
-    subprocess.run([str(gui),"--self-test-guided",str(fixture)],check=True,timeout=100)
-    assert marker.read_text().splitlines()==["done"]*16,"guided trials did not naturally finish"
-    evidence=fixture.with_suffix(".csv")
-    policy=fixture.with_suffix(".policy")
-    assert len(evidence.read_text().splitlines())==9 and policy.read_text().startswith("launchboost-policy-v1")
-    marker.unlink()
-    subprocess.run([str(gui),"--self-test-profile",str(fixture),str(policy)],check=True,timeout=30)
-    deadline=time.monotonic()+10
-    while time.monotonic()<deadline:
-        if marker.exists() and marker.read_text().strip()=="done":break
-        time.sleep(.025)
-    assert marker.read_text().strip()=="done","profile target did not exit normally"
-    evidence.unlink();policy.unlink();marker.unlink()
-    # The marker is written immediately before natural process exit.
-    deadline=time.monotonic()+5
-    while True:
-        try:
-            fixture.unlink()
-            break
-        except PermissionError:
-            if time.monotonic()>=deadline: raise
-            time.sleep(.05)
-
 # Capture only the test-owned GUI window with PrintWindow, never the desktop.
 # This is a CI visual-review artifact, not an application feature.
 user=C.WinDLL("user32",use_last_error=True)
@@ -59,6 +22,7 @@ get_dc=proto(user,"GetDC",H,W.HWND)
 release_dc=proto(user,"ReleaseDC",C.c_int,W.HWND,H)
 print_window=proto(user,"PrintWindow",W.BOOL,W.HWND,H,W.UINT)
 post=proto(user,"PostMessageW",W.BOOL,W.HWND,W.UINT,W.WPARAM,W.LPARAM)
+show=proto(user,"ShowWindow",W.BOOL,W.HWND,C.c_int)
 make_dc=proto(gdi,"CreateCompatibleDC",H,H)
 make_bitmap=proto(gdi,"CreateCompatibleBitmap",H,H,C.c_int,C.c_int)
 select=proto(gdi,"SelectObject",H,H,H)
@@ -109,6 +73,69 @@ def capture(hwnd,path):
         if mem:delete_dc(mem)
         release_dc(hwnd,dc)
 
+subprocess.run([str(gui),"--self-test"],check=True,timeout=30)
+subprocess.run([str(gui),"--self-test-layout"],check=True,timeout=30)
+subprocess.run([str(gui),"--self-test-guided-controls"],check=True,timeout=30)
+with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
+    fixture=pathlib.Path(temp)/"test-window.exe"
+    subprocess.run(["rustc","--edition=2021",str(fixture_src),"-o",str(fixture)],check=True,timeout=60)
+    marker=fixture.with_suffix(".done")
+    for mode in ("--self-test-measure","--self-test-warm"):
+        subprocess.run([str(gui),mode,str(fixture)],check=True,timeout=30)
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            if marker.exists() and marker.read_text().strip()=="done": break
+            time.sleep(.025)
+        assert marker.read_text().strip()=="done","target did not exit normally"
+        marker.unlink()
+    settings_dir=pathlib.Path(temp)/"working folder"
+    settings_dir.mkdir()
+    settings_marker=settings_dir/"marker file.done"
+    subprocess.run([str(gui),"--self-test-settings",str(fixture),str(settings_dir)],check=True,timeout=30)
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        if settings_marker.is_file() and settings_marker.read_text()=="done":break
+        time.sleep(.025)
+    assert settings_marker.read_text()=="done","quoted argument or working directory was not passed to target"
+    settings_marker.unlink()
+    guided=subprocess.Popen([str(gui),"--self-test-guided-preview",str(fixture)])
+    guided_hwnd=None
+    try:
+        deadline=time.monotonic()+100
+        while time.monotonic()<deadline:
+            if guided.poll() is not None:raise RuntimeError("guided GUI exited before preview")
+            guided_hwnd=own_window(guided.pid)
+            if guided_hwnd and fixture.with_suffix(".policy").is_file():break
+            time.sleep(.05)
+        assert guided_hwnd and fixture.with_suffix(".policy").is_file(),"guided chart did not complete"
+        time.sleep(.15)
+        capture(guided_hwnd,pathlib.Path("gui-measured-preview.bmp"))
+    finally:
+        if guided_hwnd:post(guided_hwnd,0x10,0,0)
+        guided.wait(timeout=15)
+    assert guided.returncode==0
+    assert marker.read_text().splitlines()==["done"]*16,"guided trials did not naturally finish"
+    evidence=fixture.with_suffix(".csv")
+    policy=fixture.with_suffix(".policy")
+    assert len(evidence.read_text().splitlines())==9 and policy.read_text().startswith("launchboost-policy-v1")
+    marker.unlink()
+    subprocess.run([str(gui),"--self-test-profile",str(fixture),str(policy)],check=True,timeout=30)
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        if marker.exists() and marker.read_text().strip()=="done":break
+        time.sleep(.025)
+    assert marker.read_text().strip()=="done","profile target did not exit normally"
+    evidence.unlink();policy.unlink();marker.unlink()
+    # The marker is written immediately before natural process exit.
+    deadline=time.monotonic()+5
+    while True:
+        try:
+            fixture.unlink()
+            break
+        except PermissionError:
+            if time.monotonic()>=deadline: raise
+            time.sleep(.05)
+
 p=subprocess.Popen([str(gui)])
 hwnd=None
 try:
@@ -119,6 +146,10 @@ try:
         time.sleep(.05)
     assert hwnd,"desktop window did not appear"
     capture(hwnd,pathlib.Path("gui-preview.bmp"))
+    show(hwnd,3)
+    time.sleep(.2)
+    capture(hwnd,pathlib.Path("gui-maximized-preview.bmp"))
+    show(hwnd,9)
 finally:
     if hwnd:post(hwnd,0x10,0,0) # WM_CLOSE; close only this test-owned GUI.
     p.wait(timeout=15)

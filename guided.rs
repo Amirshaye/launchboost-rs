@@ -28,6 +28,7 @@ impl GuidedCalibration {
         Some(if warm {Action::PrepareAndLaunch}else{Action::Measure})
     }
     pub fn completed_pairs(&self)->usize{self.pairs.len()}
+    pub fn measured_pairs(&self)->&[Pair]{&self.pairs}
     pub fn trial_count(&self)->usize{self.trial}
     pub fn target_pairs(&self)->usize{self.target_pairs}
     pub fn cancelled(&self)->bool{self.cancelled}
