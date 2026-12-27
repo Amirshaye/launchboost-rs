@@ -19,3 +19,6 @@ jobs:
           python-version: '3.12'
       - name: Check headless game
         run: python tools/get_game.py "${{ runner.temp }}/openttd"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
