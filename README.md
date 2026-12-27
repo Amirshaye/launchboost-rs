@@ -8,7 +8,7 @@
 
 ## Less waiting. More doing.
 
-**How fast do your Windows apps really open?** LaunchBoost RS is a free, open-source Rust command-line tool for Windows that measures application startup time and tests whether bounded file prefetching and cache preparation can improve launch performance on your own PC.
+**How fast do your Windows apps really open?** LaunchBoost RS is a free, open-source Rust desktop and command-line tool for Windows that measures application startup time and tests whether bounded file prefetching and cache preparation can improve launch performance on your own PC.
 
 **[⬇ Download for Windows — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
 
@@ -22,7 +22,7 @@
 | On-demand file prefetching | Prepare selected application files using the Windows file cache. |
 | Before-and-after benchmarks | Compare launch-only and total time on your own hardware. |
 | Adaptive launch mode | Use a locally calibrated profile to decide when preparation is worth trying. |
-| Lightweight Rust CLI | No permanent system tweaks, kernel driver or background service. |
+| Lightweight native Rust tools | No permanent system tweaks, kernel driver or background service. |
 
 ## Get started
 
@@ -58,9 +58,11 @@ If LaunchBoost sounds useful, **give it a Star ⭐** on GitHub. Try it, share yo
 
 **[⭐ Star on GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Report feedback](https://github.com/Amirshaye/launchboost-rs/issues/new) · [Contribute](CONTRIBUTING.md)
 
+**[Share an actual benchmark report](https://github.com/Amirshaye/launchboost-rs/issues/new?template=benchmark-report.md)** — faster, unchanged, and slower results are equally useful.
+
 ---
 
-Experimental command-line project. Results depend on the application and computer.
+Experimental desktop and command-line project. Results depend on the application and computer.
 
 [Technical guide & real benchmark results](TECHNICAL.md) · [MIT](LICENSE)
 

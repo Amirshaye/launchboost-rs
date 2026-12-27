@@ -29,7 +29,10 @@ class PackagingTest(unittest.TestCase):
                 self.assertIn('Start 8 pairs',quick)
                 self.assertIn('Launch profile',quick)
                 self.assertIn('working folder',quick)
+                self.assertIn('Cache options',quick)
                 self.assertIn('responsive glass-style dashboard',z.read('GUI.md').decode())
+                png='docs/launchboost-v0.2.5-window.png'
+                self.assertEqual(z.read(png),(pathlib.Path(__file__).parent/png).read_bytes())
                 for script in ('calibrate.py','benchmark.py'):
                     self.assertEqual(z.read(script),pathlib.Path(__file__).with_name(script).read_bytes())
                 m=json.loads(z.read('BUILD.json'))
