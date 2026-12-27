@@ -1,0 +1,41 @@
+# Native desktop interface (experimental)
+
+The Windows desktop executable `launchboost-gui.exe` is a native front end
+to the same launch-measurement engine used by the CLI. It does not require
+Python, admin elevation, a browser, or additional runtime packages.
+
+This feature is in development; the v0.2.2 portable download is CLI-only.
+
+## Build from source
+
+On Windows with Rust installed:
+
+```powershell
+cargo build --release --locked
+.\target\release\launchboost-gui.exe
+```
+
+Select a trusted installed executable. The graphical interface defaults to
+window-mode readiness, has a 60-second measurement deadline, and uses the
+selected executable's parent as its working directory.
+
+- **Measure normal launch** opens the app without warming.
+- **Prepare and launch** opts in to cache preparation before measuring.
+- **Prepare only** reads selected executable bytes without starting it.
+- **Measure process exit** is for appropriate repeatable command-line tools.
+
+The first visible window is not necessarily full application readiness. Close
+the target yourself between independent trials; the tool never kills your app.
+Compare total time, not only the launch segment. Cache preparation may be slower.
+The CLI remains available for assets, arguments, calibrated policies and
+advanced configuration; the desktop interface intentionally starts simple.
+
+## Test
+
+`cargo test --locked` verifies the shared engine and front-end request model.
+On Windows, `launchboost-gui.exe --self-test` opens a temporary actual window,
+exercises the prepare-only button with its own executable, validates reported
+result and enabled controls, then exits. It does not start a target application.
+
+The tests do not establish full accessibility, visual quality on every DPI,
+or a speed improvement. Those require further testing on actual PCs.

@@ -24,7 +24,7 @@ fn block(key: &str, kind: u16, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
     b
 }
 fn string(key: &str, value: &str) -> Vec<u8> { block(key, 1, &wide(value), &[]) }
-fn resource(version: [u16; 4]) -> Vec<u8> {
+fn resource(version: [u16; 4], internal: &str, filename: &str, description: &str) -> Vec<u8> {
     let v = format!("{}.{}.{}.{}", version[0], version[1], version[2], version[3]);
     let hi = (u32::from(version[0]) << 16) | u32::from(version[1]);
     let lo = (u32::from(version[2]) << 16) | u32::from(version[3]);
@@ -34,10 +34,10 @@ fn resource(version: [u16; 4]) -> Vec<u8> {
     }
     let strings = [
         string("CompanyName", "LaunchBoost RS contributors"),
-        string("FileDescription", "LaunchBoost RS"),
+        string("FileDescription", description),
         string("FileVersion", &v),
-        string("InternalName", "launchboost"),
-        string("OriginalFilename", "launchboost.exe"),
+        string("InternalName", internal),
+        string("OriginalFilename", filename),
         string("ProductName", "LaunchBoost RS"),
         string("ProductVersion", &v),
         string("LegalCopyright", "Copyright (c) 2026 LaunchBoost RS contributors"),
@@ -77,6 +77,9 @@ fn main() {
         0,
     ];
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("launchboost-version.res");
-    fs::write(&path, resource(v)).expect("write Windows version information");
+    fs::write(&path, resource(v,"launchboost","launchboost.exe","LaunchBoost RS CLI")).expect("write Windows version information");
     println!("cargo:rustc-link-arg-bin=launchboost={}", path.display());
+    let gui_path=path.with_file_name("launchboost-gui-version.res");
+    fs::write(&gui_path,resource(v,"launchboost-gui","launchboost-gui.exe","LaunchBoost RS Desktop")).expect("write GUI version information");
+    println!("cargo:rustc-link-arg-bin=launchboost-gui={}",gui_path.display());
 }

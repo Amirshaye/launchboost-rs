@@ -1,5 +1,6 @@
 [package]
 name = "launchboost"
+default-run = "launchboost"
 version = "0.2.2"
 edition = "2021"
 rust-version = "1.70"
@@ -17,3 +18,7 @@ path = "main.rs"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[[bin]]
+name = "launchboost-gui"
+path = "gui.rs"
