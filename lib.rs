@@ -205,3 +205,5 @@ mod render_policy;
 pub mod learning;
 
 pub mod standby;
+
+pub mod smart_cache;

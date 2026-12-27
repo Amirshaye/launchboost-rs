@@ -22,3 +22,7 @@ strip = true
 [[bin]]
 name = "launchboost-gui"
 path = "gui.rs"
+
+[[bin]]
+name = "launchboost-smart-cache"
+path = "tools/smart_cache_cli.rs"

@@ -1,0 +1,42 @@
+# Smart Cache (experimental, opt-in)
+
+Smart Cache only reads executable/module files that were observed mapped in an explicitly selected application's process, and only from a separately authorized local installation directory. It does **not** scan every app, user documents, network shares, junctions, reparse points, or recursively walk folders. It does not execute modules, inject code, alter settings, or enable a background service.
+
+This component provides a bounded read-only experiment. A module snapshot proves that the module was mapped at the observation time, **not** that it was loaded on the startup critical path, fetched from the disk, or that reading it later will accelerate startup. Capture early in a selected app's launch if startup rather than whole-session observations are desired. A legitimate startup trace is stronger evidence. There is no measured Adobe performance result yet; compare independently verified closed-to-ready launch times, and count preparation time and resource use separately.
+
+## Windows entry point
+
+The source is dependency-free, with Rust 1.70 compatibility. From the repository directory:
+
+```powershell
+cargo build --release --locked --bin launchboost-smart-cache
+.\target\release\launchboost-smart-cache.exe --help
+```
+
+A user explicitly selects one installed executable and the matching PID that they own, and provides an installation root; replace the sample PID and paths with the actual values. The executable must be the same image as the observed process, in the same logon session and elevation. If snapshot access or verification fails, the tool stops; it does not request admin rights.
+
+```powershell
+$root = 'C:\Program Files\Adobe\Adobe Photoshop 2025'
+.\target\release\launchboost-smart-cache.exe learn $root "$root\Photoshop.exe" 12345 "$env:TEMP\photoshop-local.lb-cache"
+```
+
+`learn` writes a new local profile, **never overwriting** an existing file. Installation paths are private and the profile is not intended for public upload. It records file sizes and last-write timestamps, not content hashes. A changed file or expired profile (14 days) requires a fresh observation. It is not a cryptographically authenticated trace; use only trusted locally generated profiles and supply the approved root independently.
+
+A separate explicit warm request can be issued **only when the user has opted in and the app is not being actively used**. The Windows host must be idle for at least 60 seconds, have <=20% aggregate CPU activity over a 250 ms sample, <=75% memory load and >=2 GiB available memory. Typing the command while active normally makes it skip. A future idle scheduler may call it after the threshold; this standalone tool does not create that scheduler. CPU/memory/activity are rechecked cooperatively while warming. Multi-processor-group hosts are skipped because this CPU sample cannot reliably cover the whole machine. GPU/disk contention is not measured by this component; do not treat it as a render-protection feature.
+
+```powershell
+.\target\release\launchboost-smart-cache.exe warm $root "$env:TEMP\photoshop-local.lb-cache" 32 5
+```
+
+Limits: max 64 files (selected exe first), 64 MiB total, 4 MiB per file, ~16 MiB/s cooperative pacing, <=5 s including the initial gate sample, and effective budget <=1/32 available physical RAM. It reads no file contents when a production guard is unavailable. Existing OS cache may already contain the data or evict it at any time. Synchronous local filesystem calls can overrun cooperative limits, and this tool does not force a process shutdown or flush the cache. Unsupported platforms do not warm files.
+
+## Integration API
+
+`smart_cache.rs` exports:
+
+- `observe_modules(root, exe, pid)` (Windows Toolhelp, matching live executable identity required)
+- `learn(root, exe, observed_paths)` (trusted observations, selected exe first, strict relative-module validation)
+- `Profile::encode()` and `Profile::decode(text, independently_approved_root)` (bounded, private, stale-profile checks)
+- `prepare(profile, independently_approved_root, budget_bytes, deadline)` (explicit request, Windows idle/CPU/memory gate, read report)
+
+The caller is responsible for explicit consent and scheduling. Do not invent observed paths or use arbitrary directory contents as a profile. No actual machine benchmark is claimed by this component. Unit tests cover bounds, invalid/expired/duplicate profiles, stale metadata, symlink rejection, exact byte limits, cancellation, and unsupported-platform denial. Windows native tests also check path-drive grammar and CPU guard boundaries.
