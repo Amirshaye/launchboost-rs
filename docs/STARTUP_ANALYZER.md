@@ -146,3 +146,40 @@ terminate. Close all Adobe editors and Media Encoder first. The pilot has no
 paired savings claim; the analyzer treats pilot results as diagnostic only.
 Separately recorded first-loaded transition probes are visible in sanitized
 output without being included in matched pairs.
+
+### Causal Adobe startup investigation on the actual PC (optional)
+
+When comparable launch-to-ready timings are established but startup remains
+slow, collect a separate short Windows Performance Recorder trace rather than
+assuming CPU or disk is the bottleneck. Tracing itself adds overhead: never
+pool traced measurements with untraced benchmark pairs.
+
+1. Choose a time with no open Adobe work. Use an explicitly selected
+   installed app, an isolated synthetic document where available, and a new
+   private trace output directory. No real project is used.
+2. Check local WPR availability and existing recordings with `wpr -profiles`
+   and `wpr -status`. If a recording or another trace tool is active, do not
+   stop it. If access is denied, stop rather than elevate automatically.
+3. For an explicitly authorized separate diagnostic, start only a short
+   memory-mode recording with a unique instance name, for example
+   `wpr -start GeneralProfile -instancename LaunchBoostTestUnique`, after
+   checking the profile is available. If Windows refuses, leave other
+   sessions alone. Record neutral markers around the launch request and the
+   verified readiness event; never use the obsolete marker-flush option.
+4. Save only the recording you started, with the same unique instance
+   identifier, for example
+   `wpr -stop "C:\PrivateTrace\startup.etl" -instancename LaunchBoostTestUnique`.
+   Confirm it stopped. Do not cancel another profile, flush caches, disable
+   paging/security or edit boot/registry configuration.
+5. In WPA, inspect CPU Usage (Precise), thread scheduling, Disk I/O and File
+   I/O across the marker interval and relevant process tree. Distinguish
+   CPU-ready scheduling delay from process waiting; distinguish physical
+   disk service from cached read bytes. Track helper/IPC waits where possible,
+   but do not infer an exact bottleneck from aggregate timings alone.
+
+WPR recordings can contain sensitive system-wide process and file paths.
+Keep the ETL and associated symbols local. Share only explicitly reviewed
+aggregate results. Use the measured critical path to choose the next
+optimization, rather than applying generic system tweaks.
+
+Official reference: [WPR command-line options](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/wpr-command-line-options).

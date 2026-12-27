@@ -5,6 +5,7 @@
 - Add explicit After Effects/Premiere responsive application-window pilots; retain Photoshop synthetic-document readiness. Native fixture verifies ordinary owned close, not Adobe readiness.
 - Preserve unpaired transition observations separately in sanitized reports and prevent single pilot comparisons from being presented as measured savings.
 - Display current monitor scan, timing, contention, guard and lease counts in Telemetry even without a selected application. No speed percentage inferred.
+- Reuse the process-snapshot vector and alternating PID tables instead of reallocating them on each contention scan; partial snapshots still fail closed. Native buffer-reuse regression test. Add isolated WPR diagnostic protocol for real-PC bottleneck investigation.
 
 ## 0.3.0 — feature preview
 

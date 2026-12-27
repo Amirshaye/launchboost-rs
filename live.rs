@@ -131,23 +131,27 @@ fn logon(h: Handle) -> Option<(u64,u32,u32)> {
 
 #[derive(Clone,Copy)]
 struct ProcessEntry { pid: u32, parent: u32, render_hint: bool }
-fn processes() -> Option<Vec<ProcessEntry>> {
+fn processes_into(out:&mut Vec<ProcessEntry>) -> bool {
+    out.clear();
     let raw = unsafe { CreateToolhelp32Snapshot(2,0) }; // TH32CS_SNAPPROCESS
-    if raw == -1 { return None; }
+    if raw == -1 { return false; }
     let snapshot = Owned(raw);
     // SAFETY: C layout consists solely of integers and an initialized WCHAR array.
     let mut e:Entry = unsafe { zeroed() };
     e.size = size_of::<Entry>() as u32;
-    if unsafe { Process32FirstW(snapshot.0,&mut e) } == 0 { return None; }
-    let mut out = Vec::with_capacity(256);
+    if unsafe { Process32FirstW(snapshot.0,&mut e) } == 0 { return false; }
     loop {
         out.push(ProcessEntry{pid:e.pid,parent:e.parent,render_hint:render_policy::render_hint(&e.name)});
         if unsafe { Process32NextW(snapshot.0,&mut e) } == 0 {
-            if std::io::Error::last_os_error().raw_os_error()!=Some(18){return None;}
+            if std::io::Error::last_os_error().raw_os_error()!=Some(18){out.clear();return false;}
             break;
         }
     }
-    Some(out)
+    true
+}
+fn processes() -> Option<Vec<ProcessEntry>> {
+    let mut out=Vec::with_capacity(256);
+    processes_into(&mut out).then_some(out)
 }
 
 /// Samples only exact-image-name, established, same-logon render candidates.
@@ -267,6 +271,8 @@ struct Watch {
     me: u32,
     parent: Option<(u32,Root)>,
     known: HashSet<u32>,
+    next_known: HashSet<u32>,
+    scan_buffer:Vec<ProcessEntry>,
     roots: HashMap<u32,Root>,
     leases: Vec<Lease>,
     max_active: usize,
@@ -282,9 +288,11 @@ impl Watch {
         let list = processes().ok_or("Windows process enumeration unavailable.")?;
         let parent = list.iter().find(|p|p.pid==me).and_then(|p|
             Root::capture(p.parent,account,Instant::now()).map(|r|(p.parent,r)));
+        let list_capacity=list.capacity();
         let known = list.into_iter().map(|p|p.pid).collect();
         let max_active=live_policy::lease_slots(thread::available_parallelism().map_or(1,|n|n.get()));
-        Ok(Self { account,start:clock(),me,parent,known,roots:HashMap::new(),
+        Ok(Self { account,start:clock(),me,parent,known,next_known:HashSet::with_capacity(list_capacity),
+            scan_buffer:Vec::with_capacity(list_capacity),roots:HashMap::new(),
             leases:Vec::with_capacity(max_active),max_active,render_guard:RenderGuard::default(),usage_history:UsageHistory::default(),usage_changed:false,stats:Stats{running:true,..Stats::default()} })
     }
     fn insert_root(&mut self, pid: u32, root: Root) {
@@ -350,14 +358,17 @@ impl Watch {
         let now = Instant::now();
         self.stats.busy=loaded;
         if loaded{self.stats.busy_ticks=self.stats.busy_ticks.saturating_add(1);}
+        // Reuse two buffers rather than allocate a new process vector and
+        // hash table on every 50ms contention scan.
+        let mut buffer=std::mem::take(&mut self.scan_buffer);
         let snapshot=if loaded {
             let start=Instant::now();
-            let result=processes();
+            let complete=processes_into(&mut buffer);
             self.stats.max_scan_ms=self.stats.max_scan_ms.max(start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
-            result
+            complete.then_some(buffer.as_slice())
         } else {None};
         if loaded {
-            if let Some(list)=snapshot.as_ref() {
+            if let Some(list)=snapshot {
                 self.stats.scans+=1;
                 self.render_guard.observe(list,self.account,now,clock());
             } else {
@@ -389,8 +400,9 @@ impl Watch {
         if loaded {
             let _=self.remember(unsafe{GetShellWindow()},now);
             if let Some(list)=snapshot {
-                let next:HashSet<u32> = list.iter().map(|e|e.pid).collect();
-                let candidates = list.into_iter().filter(|e|
+                self.next_known.clear();
+                self.next_known.extend(list.iter().map(|e|e.pid));
+                let candidates = list.iter().filter(|e|
                     !self.known.contains(&e.pid) && e.parent!=0 && e.parent!=self.me).map(|e|(e.pid,e.parent)).collect();
                 // Snapshot order is unspecified; resolve descendants even if
                 // the child is listed first, with a fixed generation limit.
@@ -403,9 +415,10 @@ impl Watch {
                         } else { false }
                     });
                 }
-                self.known=next;
+                std::mem::swap(&mut self.known,&mut self.next_known);
             }
         }
+        self.scan_buffer=buffer;
         self.stats.active=self.leases.len();
     }
 }
@@ -497,6 +510,16 @@ mod tests {
         assert!(busy((100,200),(135,300)));
         assert!(!busy((100,200),(136,300)));
         assert!(!busy((100,200),(100,200)));
+    }
+    #[test]
+    fn native_snapshot_reuses_the_caller_buffer() {
+        let mut buffer=Vec::with_capacity(16384);
+        assert!(processes_into(&mut buffer));
+        assert!(buffer.iter().any(|entry|entry.pid==std::process::id()));
+        let capacity=buffer.capacity();
+        assert!(processes_into(&mut buffer));
+        assert!(buffer.iter().any(|entry|entry.pid==std::process::id()));
+        assert_eq!(buffer.capacity(),capacity);
     }
     #[test]
     fn session_summary_reports_observed_counters_not_savings() {
