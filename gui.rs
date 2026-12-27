@@ -72,6 +72,8 @@ mod win {
         fn FillRect(dc:Handle,rect:*const Rect,brush:Handle)->i32;
         fn SystemParametersInfoW(action:u32,param:u32,pv:*mut c_void,flags:u32)->i32;
         fn GetClientRect(hwnd:Handle,rect:*mut Rect)->i32;
+        fn GetDlgCtrlID(hwnd:Handle)->i32;
+        fn ShowScrollBar(hwnd:Handle,bar:i32,show:i32)->i32;
         fn GetWindowRect(hwnd:Handle,rect:*mut Rect)->i32;
         fn ClientToScreen(hwnd:Handle,point:*mut Point)->i32;
         fn SetProcessDPIAware()->i32;
@@ -187,7 +189,29 @@ mod win {
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
     fn wide(s:&str)->Vec<u16>{ s.encode_utf16().chain(Some(0)).collect() }
-    fn text(hwnd:Handle,s:&str){let w=wide(s);unsafe{SetWindowTextW(hwnd,w.as_ptr());}}
+    const ID_RESULT:usize=124;
+    fn update_result_scroll(hwnd:Handle){
+        if unsafe{GetDlgCtrlID(hwnd)}!=ID_RESULT as i32{return;}
+        let mut rect=Rect{left:0,top:0,right:0,bottom:0};
+        unsafe{SendMessageW(hwnd,0x00b2,0,(&mut rect as *mut Rect) as isize);} // EM_GETRECT
+        let lines=unsafe{SendMessageW(hwnd,0x00ba,0,0)}.max(1) as i32;
+        let dc=unsafe{GetDC(hwnd)};
+        if dc==0{return;}
+        let font=unsafe{SendMessageW(hwnd,0x0031,0,0)}; // WM_GETFONT
+        let old=if font!=0{unsafe{SelectObject(dc,font)}}else{0};
+        let mut size=Size{cx:0,cy:0};
+        let ok=unsafe{GetTextExtentPoint32W(dc,[b'M' as u16].as_ptr(),1,&mut size)}!=0;
+        unsafe{if old!=0{SelectObject(dc,old);}ReleaseDC(hwnd,dc);}
+        let fits=ok&&size.cy>0&&rect.bottom>rect.top&&
+            i64::from(lines)*i64::from(size.cy)<=i64::from(rect.bottom-rect.top);
+        // Keep the native accessible scrollbar whenever history overflows,
+        // hide the light system scrollbar for compact messages.
+        unsafe{ShowScrollBar(hwnd,1,(!fits) as i32);}
+    }
+    fn text(hwnd:Handle,s:&str){
+        let w=wide(s);unsafe{SetWindowTextW(hwnd,w.as_ptr());}
+        update_result_scroll(hwnd);
+    }
     fn selected_text(hwnd:Handle,path:&PathBuf){
         let w:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
         unsafe{SetWindowTextW(hwnd,w.as_ptr());}
@@ -903,7 +927,11 @@ mod win {
                         let history_ok=if learning_test{
                             unsafe{SendMessageW(hwnd,WM_COMMAND,118,0);}
                             let shown=get_text(c.result);
-                            shown.contains("Performance Dashboard")&&shown.contains("Live monitor:")&&shown.contains("Normal ")&&shown.contains("Median paired saving")
+                            let report_ok=shown.contains("Performance Dashboard")&&shown.contains("Live monitor:")&&shown.contains("Normal ")&&shown.contains("Median paired saving");
+                            unsafe{SendMessageW(c.result,0x00b6,0,2);} // EM_LINESCROLL
+                            let can_scroll=unsafe{SendMessageW(c.result,0x00ce,0,0)}>0; // EM_GETFIRSTVISIBLELINE
+                            unsafe{SendMessageW(c.result,0x00b6,0,-1000);}
+                            report_ok&&can_scroll
                         }else{true};
                         if previous&&restored&&history_ok{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
                         else{unsafe{PostQuitMessage(1);}}
@@ -921,14 +949,24 @@ mod win {
             RestoreDC(dc,saved);}
     }
     fn paint_child_background(item:&DrawItem){
-        let parent=unsafe{GetParent(item.hwnd)};
-        let mut window=Rect{left:0,top:0,right:0,bottom:0};
-        let mut client=Rect{left:0,top:0,right:0,bottom:0};
-        let mut origin=Point{x:0,y:0};
-        if parent==0||unsafe{GetWindowRect(item.hwnd,&mut window)}==0||unsafe{ClientToScreen(parent,&mut origin)}==0||unsafe{GetClientRect(parent,&mut client)}==0{return}
-        STATE.with(|s|{let guard=s.borrow();let Some(st)=guard.as_ref()else{return};
-            if st.branded{paint_surface(item.dc,&st.texture,&item.rect,item.rect.left-(window.left-origin.x),item.rect.top-(window.top-origin.y),client.right,client.bottom)}
-            else{unsafe{FillRect(item.dc,&item.rect,GetSysColorBrush(COLOR_WINDOW));}}
+        STATE.with(|s|{
+            let guard=s.borrow();
+            let Some(st)=guard.as_ref()else{return};
+            // Fill a stable palette first. A failed geometry or DIB operation
+            // must not expose the white stock client background.
+            let fallback=if st.branded&&st.header_brush!=0{st.header_brush}
+                else{unsafe{GetSysColorBrush(COLOR_WINDOW)}};
+            unsafe{FillRect(item.dc,&item.rect,fallback);}
+            if !st.branded{return;}
+            let parent=unsafe{GetParent(item.hwnd)};
+            let mut window=Rect{left:0,top:0,right:0,bottom:0};
+            let mut client=Rect{left:0,top:0,right:0,bottom:0};
+            let mut origin=Point{x:0,y:0};
+            if parent==0||unsafe{GetWindowRect(item.hwnd,&mut window)}==0
+                ||unsafe{ClientToScreen(parent,&mut origin)}==0
+                ||unsafe{GetClientRect(parent,&mut client)}==0{return;}
+            paint_surface(item.dc,&st.texture,&item.rect,item.rect.left-(window.left-origin.x),
+                item.rect.top-(window.top-origin.y),client.right,client.bottom);
         });
     }
     fn draw_label(dc:Handle,rect:Rect,label:&str,color:u32,format:u32){
@@ -1121,14 +1159,22 @@ mod win {
         if item.state&16!=0 {unsafe{DrawFocusRect(dc,r);}}
     }
     fn draw_item(item:&DrawItem)->bool{
-        let data=STATE.with(|s|s.borrow().as_ref().map(|st|(st.controls,st.branded,st.dpi,st.font,st.title_font,st.series.clone(),st.series_context.clone(),st.series_stale,st.calibration.is_some())));
-        let Some((c,branded,dpi,font,title_font,series,context,stale,active))=data else{return false};
+        // Non-chart control paint must not allocate/clone calibration data
+        // or target paths, especially for frequently repainted live/caption
+        // controls. Borrow chart state exclusively in the chart branch.
+        let data=STATE.with(|s|s.borrow().as_ref().map(|st|(st.controls,st.branded,st.dpi,st.font,st.title_font)));
+        let Some((c,branded,dpi,font,title_font))=data else{return false};
         paint_child_background(item);
         if item.ctl_type==4 && (ID_MIN..=ID_CLOSE).contains(&(item.ctl_id as usize)) {
             draw_caption_control(item,branded);
             return true;
         }
-        if item.ctl_id==ID_CHART as u32 {draw_chart(item,&series,context.as_ref(),stale,active,branded,font,title_font);return true}
+        if item.ctl_id==ID_CHART as u32 {
+            STATE.with(|s|{if let Some(st)=s.borrow().as_ref(){
+                draw_chart(item,&st.series,st.series_context.as_ref(),st.series_stale,st.calibration.is_some(),branded,font,title_font);
+            }});
+            return true
+        }
         if item.ctl_type==5 {
             let is_heading=item.hwnd==c.heading;
             let old=unsafe{SelectObject(item.dc,if is_heading{title_font}else{font})};
@@ -1192,6 +1238,7 @@ mod win {
                 unsafe{SendMessageW(child.handle,WM_SETFONT,if child.heading{title}else{font} as usize,0);
                     MoveWindow(child.handle,x,y,cw,ch,0);InvalidateRect(child.handle,null(),1);}
             }
+            update_result_scroll(unsafe{GetDlgItem(hwnd,ID_RESULT as i32)});
             unsafe{if old_font!=0{DeleteObject(old_font);}if old_title!=0{DeleteObject(old_title);}InvalidateRect(hwnd,null(),1);}
         }
     }
@@ -1466,7 +1513,7 @@ mod win {
         let label_result=l.child("STATIC","04   MEASUREMENT RESULT",0,(42,544,600,24),0,false);
         let copy=l.child("BUTTON","Copy",WS_TABSTOP|11,(962,540,82,26),ID_COPY,false);
         let clear=l.child("BUTTON","Clear",WS_TABSTOP|11,(1055,540,83,26),ID_CLEAR,false);
-        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_TABSTOP|0x0800|0x0004|0x0040|0x00200000,(42,575,1096,116),0,false);
+        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_TABSTOP|0x0800|0x0004|0x0040|0x00200000,(42,575,1096,116),ID_RESULT,false);
         let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(28,716,870,20),0,false);
         let footer_status=l.child("STATIC","●  LOCAL ENGINE  /  NO INJECTION",0,(902,716,250,20),0,false);
         let profiler=l.child("BUTTON","Profiler",WS_TABSTOP|11,(624,23,80,36),115,false);
@@ -1502,6 +1549,7 @@ mod win {
             switch_live();
         }
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
+        update_result_scroll(result);
         if layout_test{
             let buttons=[live,profiler,calibration,policies,telemetry,browse,cache_options,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
             let normal_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);

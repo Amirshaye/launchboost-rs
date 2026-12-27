@@ -48,6 +48,10 @@ def own_window(pid):
     return found[0] if found else None
 
 def capture(hwnd,path):
+    # Flush pending paints for this owned window only before PrintWindow.
+    # This avoids racing a child caption's invalidated background.
+    redraw=proto(user,"RedrawWindow",W.BOOL,H,C.c_void_p,H,W.UINT)
+    assert redraw(hwnd,None,None,0x0001|0x0080|0x0100),"owned redraw failed"
     rc=W.RECT();assert rect_of(hwnd,C.byref(rc))
     w,h=rc.right-rc.left,rc.bottom-rc.top
     assert 200<=w<=5000 and 150<=h<=4000,(w,h)
@@ -64,6 +68,22 @@ def capture(hwnd,path):
         assert dib(mem,bitmap,0,h,buf,C.byref(hdr),0)==h
         raw=buf.raw
         assert len(set(raw[::4]))>1,"blank capture"
+        get_child=proto(user,"GetDlgItem",H,H,C.c_int)
+        def rgb_at(x,y):
+            i=(h-1-y)*w*4+x*4
+            return raw[i:i+3]
+        # The branded header is dark; a mostly white caption rectangle
+        # indicates a missed owner draw rather than a hovered close button.
+        # High-contrast/system-light rendering is intentionally exempt.
+        if max(rgb_at(min(8,w-1),min(8,h-1)))<100:
+            for ident in (120,121,122):
+                cr=W.RECT();child=get_child(hwnd,ident)
+                if child and rect_of(child,C.byref(cr)):
+                    pixels=[rgb_at(x,y)
+                            for y in range(max(0,cr.top-rc.top+2),min(h,cr.bottom-rc.top-2),2)
+                            for x in range(max(0,cr.left-rc.left+2),min(w,cr.right-rc.left-2),2)]
+                    if pixels:
+                        assert sum(min(px)>230 for px in pixels)<len(pixels)*.8,"unpainted caption control"
         with path.open("xb") as f:
             f.write(struct.pack("<2sIHHI",b"BM",14+C.sizeof(Header)+len(raw),0,0,14+C.sizeof(Header)))
             f.write(bytes(hdr));f.write(raw)
@@ -233,12 +253,11 @@ try:
             value=C.create_unicode_buffer(8192)
             send(child,13,len(value),C.addressof(value))
             if "Performance Dashboard" in value.value:
-                style=proto(user,"GetWindowLongW",W.LONG,H,C.c_int)(child,-16)
-                result.append((value.value,bool(style&0x00200000)))
+                result.append(value.value)
         return True
     enum_child(hwnd,read_result,0)
-    assert len(result)==1 and "Live monitor: running" in result[0][0] and "Maximum sample gap" in result[0][0]
-    assert "Choose an application" in result[0][0] and result[0][1]
+    assert len(result)==1 and "Live monitor: running" in result[0] and "Maximum sample gap" in result[0]
+    assert "Choose an application" in result[0]
     capture(hwnd,pathlib.Path("gui-telemetry-preview.bmp"))
 
     assert move(hwnd,x+5,y+5,w-10,h-10,True)
