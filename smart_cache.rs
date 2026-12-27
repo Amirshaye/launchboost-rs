@@ -250,6 +250,12 @@ pub enum Stop { Complete, Budget, Deadline, Busy, Unsupported, NoBudget, Stale, 
 pub struct Report { pub files:usize, pub bytes:u64, pub elapsed:Duration, pub budget:u64, pub stop:Stop }
 impl Report { fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete}} }
 
+/// Read only the bounded Windows idle/CPU/memory gate. Used by explicit
+/// one-shot scheduling; no files are read and no application is started.
+pub fn idle_ready()->bool{
+    #[cfg(windows)] { platform::Gate::acquire().is_some() }
+    #[cfg(not(windows))] { false }
+}
 /// Windows production entry. No worker starts implicitly; the caller must
 /// explicitly request preparation. CPU/idle/memory gates are fail-closed and
 /// checked throughout. Budgets/time limits are cooperative, synchronous local

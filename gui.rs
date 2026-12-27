@@ -181,7 +181,7 @@ mod win {
     struct State {
         controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
         calibration:Option<GuidedCalibration>,calibration_window:bool,learning:bool,worker_learning:Option<String>,
-        standby:Arc<Mutex<launchboost::standby::Standby>>,standby_worker:Option<Receiver<Result<launchboost::standby::StandbyStatus,String>>>,standby_estimate:u64,
+        standby:Arc<Mutex<launchboost::standby::Standby>>,standby_worker:Option<Receiver<Result<launchboost::standby::StandbyStatus,String>>>,standby_estimate:u64,standby_armed:bool,standby_cancel:Option<Arc<AtomicBool>>,
         smart_profile:Option<(PathBuf,PathBuf,launchboost::smart_cache::Profile)>,cache_worker:Option<Receiver<Result<CacheWork,String>>>,cache_cancel:Option<Arc<AtomicBool>>,guided_test_marker:Option<PathBuf>,guided_preview:bool,
         self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
     }
@@ -240,10 +240,10 @@ mod win {
             let guard=s.borrow();let state=guard.as_ref()?;
             let active=state.calibration.is_some();
             let next=state.calibration.as_ref().and_then(GuidedCalibration::next_action);
-            Some((state.controls,state.worker.is_some()||state.standby_worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone(),state.learning))
+            Some((state.controls,state.worker.is_some()||(state.standby_worker.is_some()&&!state.standby_armed),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone(),state.learning,state.standby_armed))
         });
-        if let Some((c,busy,has_path,active,next,complete,profile,preparation,learning))=data {
-            text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else{"●  ENGINE READY"});
+        if let Some((c,busy,has_path,active,next,complete,profile,preparation,learning,standby_armed))=data {
+            text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else if standby_armed{"●  STANDBY ARMED"}else{"●  ENGINE READY"});
             enable(c.browse,!busy&&!active);enable(c.exit,!busy&&!active);
             for h in [c.cwd,c.arguments,c.timeout]{enable(h,!busy&&!active);}
             for h in [c.measure,c.warm,c.prepare,c.calibrate] {enable(h,!busy&&has_path&&!active);}
@@ -299,6 +299,7 @@ mod win {
         }
     }
     fn begin_calibration() {
+        if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; start calibration again after cancellation is acknowledged.");}return}
         cancel_smart_cache();
         let data=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
@@ -395,9 +396,9 @@ mod win {
         assert_eq!(selected_assets_buffer(&input).unwrap(),vec![PathBuf::from(r"C:\Folder with spaces\asset one.bin"),PathBuf::from(r"C:\Folder with spaces\asset two.dll")]);
     }
     fn cache_options_menu(hwnd:Handle){
-        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.standby_worker.is_none()&&st.calibration.is_none())
-            .map(|st|(st.controls,st.preparation.clone(),st.learning,st.standby_estimate,st.smart_profile.is_some(),st.cache_worker.is_some(),st.selected.is_some())));
-        let Some((c,p,learning,standby_estimate,has_smart,cache_running,has_path))=state else{return};
+        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&(st.standby_worker.is_none()||st.standby_armed)&&st.calibration.is_none())
+            .map(|st|(st.controls,st.preparation.clone(),st.learning,st.standby_estimate,st.smart_profile.is_some(),st.cache_worker.is_some(),st.selected.is_some(),st.standby_armed)));
+        let Some((c,p,learning,standby_estimate,has_smart,cache_running,has_path,standby_armed))=state else{return};
         let menu=unsafe{CreatePopupMenu()};if menu==0{return}
         let item=|target:Handle,label:&str,id:usize,checked:bool,disabled:bool|unsafe{
             AppendMenuW(target,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())
@@ -432,18 +433,20 @@ mod win {
             item(cache,"Reset cache options",230,false,!has_path);
         }
         if let Some(standby)=section("Smart Standby"){
-            item(standby,"Start selected app now…",240,false,!has_path||cache_running);
-            item(standby,"Check tracked process",241,false,false);
-            item(standby,"Detach tracking (leave app open)",242,false,false);
+            item(standby,"Start selected app now…",240,false,!has_path||cache_running||standby_armed);
+            item(standby,"Start once at next safe idle window…",243,false,!has_path||cache_running||standby_armed);
+            item(standby,"Cancel armed standby",248,false,!standby_armed);
+            item(standby,"Check tracked process",241,false,standby_armed);
+            item(standby,"Detach tracking (leave app open)",242,false,standby_armed);
             for (i,v) in [2,4,8,16].into_iter().enumerate(){item(standby,&format!("Peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
         }
         if let Some(cache)=section("Smart Cache"){
-            item(cache,"Learn mapped modules from standby…",250,false,!has_path||cache_running);
-            item(cache,"Warm once when idle (up to 5 min)",251,false,cache_running||!has_smart);
+            item(cache,"Learn mapped modules from standby…",250,false,!has_path||cache_running||standby_armed);
+            item(cache,"Warm once when idle (up to 5 min)",251,false,cache_running||!has_smart||standby_armed);
             item(cache,"Cancel armed warm",252,false,!cache_running);
             item(cache,"Forget this local session profile",253,false,!has_smart||cache_running);
             item(cache,"Save private profile to new file…",254,false,!has_smart||cache_running);
-            item(cache,"Load matching local profile…",255,false,!has_path||cache_running);
+            item(cache,"Load matching local profile…",255,false,!has_path||cache_running||standby_armed);
         }
         let mut rect=Rect{left:0,top:0,right:0,bottom:0};
         if unsafe{GetWindowRect(c.cache_options,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
@@ -454,6 +457,7 @@ mod win {
         if (300..=307).contains(&choice){
             let Some(suggestion)=suggestions.get((choice-300) as usize) else{return};
             let path=suggestion.executable.clone();
+            if cancel_standby_arm(){text(c.result,"Pending standby cancelled; select the app again after cancellation is acknowledged.");return}
             if !path.is_file(){text(c.result,"The observed executable is no longer available.");return}
             cancel_smart_cache();
             selected_text(c.path,&path);
@@ -463,7 +467,7 @@ mod win {
             return
         }
         if (250..=255).contains(&choice){smart_cache_action(hwnd,choice as usize);return}
-        if (240..=247).contains(&choice) {
+        if (240..=248).contains(&choice) {
             standby_menu_action(hwnd,choice as usize);return
         }
         if choice==231{
@@ -506,7 +510,20 @@ mod win {
             Exited{pid,code}=>format!("Smart Standby: PID {pid} exited ({code:?}). No automatic restart."),
         }
     }
+    fn cancel_standby_arm()->bool{
+        STATE.with(|s|s.borrow().as_ref().is_some_and(|st|{
+            if !st.standby_armed{return false;}
+            if let Some(flag)=&st.standby_cancel{flag.store(true,Ordering::Relaxed);}
+            true
+        }))
+    }
     fn standby_menu_action(hwnd:Handle,choice:usize){
+        if choice==248 {
+            if cancel_standby_arm(){
+                if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Standby cancellation requested; no start after cooperative cancellation.");}
+            }
+            return;
+        }
         let data=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;
             if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None;}
             Some((st.controls,st.selected.clone(),Arc::clone(&st.standby),st.standby_estimate))});
@@ -533,20 +550,40 @@ mod win {
             if let Ok(mut standby)=controller.lock(){standby.detach_tracking();text(c.result,"Smart Standby tracking detached. No application was closed.");}
             else{text(c.result,"Standby controller unavailable.");}return
         }
-        if choice!=240{return}
+        if choice!=240&&choice!=243{return}
+        let armed=choice==243;
         let Some(path)=path else{text(c.result,"Select a trusted application first.");return};
-        let prompt=format!("Start this trusted application normally now, without the launch arguments?\r\n\r\n{}\r\n\r\nEstimated peak RAM: {estimate} GiB. It stays open until you close it. This is earlier preparation, not faster closed-to-ready launch.",path.display());
+        let prompt=format!("{}\r\n\r\n{}\r\n\r\nEstimated peak RAM: {estimate} GiB. It stays open until you close it. This is earlier preparation, not faster closed-to-ready launch.",
+            if armed{"Arm one ordinary start within five minutes, once Windows is idle for at least 60 seconds with low CPU and memory load? You may cancel it."}
+            else{"Start this trusted application normally now, without the launch arguments?"},path.display());
         if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Start Smart Standby now?").as_ptr(),0x124)}!=6{return;}
         let (tx,rx)=mpsc::channel();
-        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=Some(rx);});
-        refresh_controls();text(c.result,"Smart Standby: verifying memory and existing process before ordinary start…");
+        let cancel=Arc::new(AtomicBool::new(false));let flag=Arc::clone(&cancel);
+        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=Some(rx);st.standby_armed=armed;st.standby_cancel=Some(cancel);});
+        refresh_controls();text(c.result,if armed{"Smart Standby armed once. It expires in five minutes; cancel from Cache options."}
+            else{"Smart Standby: verifying memory and existing process before ordinary start…"});
         let spawned=thread::Builder::new().name("launchboost-standby".into()).spawn(move||{
-            let result=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
-                .and_then(|mut standby|standby.start(&path,launchboost::standby::MemoryPolicy{estimated_peak_bytes:estimate*1024*1024*1024}).map_err(|e|e.to_string()));
+            let result=(||->Result<launchboost::standby::StandbyStatus,String>{
+                if armed {
+                    let started=Instant::now();
+                    loop {
+                        if flag.load(Ordering::Relaxed){return Err("Standby cancelled before starting.".into());}
+                        if started.elapsed()>=Duration::from_secs(300){return Err("Standby expired without a suitable idle window; nothing started.".into());}
+                        if launchboost::smart_cache::idle_ready(){break;}
+                        for _ in 0..40 {
+                            if flag.load(Ordering::Relaxed)||started.elapsed()>=Duration::from_secs(300){break;}
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                    }
+                    if started.elapsed()>=Duration::from_secs(300){return Err("Standby expired; nothing started.".into());}
+                }
+                controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())?
+                    .start_cancellable(&path,launchboost::standby::MemoryPolicy{estimated_peak_bytes:estimate*1024*1024*1024},||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())
+            })();
             let _=tx.send(result);
         });
         if let Err(e)=spawned{
-            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=None;});
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=None;st.standby_armed=false;st.standby_cancel=None;});
             refresh_controls();text(c.result,&format!("Could not start standby worker: {e}"));
         }
     }
@@ -557,7 +594,7 @@ mod win {
                 Ok(v)=>v,Err(TryRecvError::Empty)=>return None,
                 Err(TryRecvError::Disconnected)=>Err("Standby worker ended without reporting.".into())
             };
-            st.standby_worker=None;
+            st.standby_worker=None;st.standby_armed=false;st.standby_cancel=None;
             Some((st.controls,result))
         });
         if let Some((c,result))=done {text(c.result,&result.map(standby_text).unwrap_or_else(|e|e));refresh_controls();}
@@ -726,6 +763,7 @@ mod win {
         }
     }
     fn launch(action:Action,guided:bool) {
+        if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; launch again after cancellation is acknowledged.");}return}
         cancel_smart_cache();
         let info=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
@@ -1293,6 +1331,7 @@ mod win {
                         if let Some(h)=target{unsafe{SetFocus(h);}}
                     }
                     ID_BROWSE=>{
+                        if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; browse again after cancellation is acknowledged.");}return 0}
                         let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));
                         if let Some(c)=c {
                             match pick(hwnd,false,false) {
@@ -1318,7 +1357,7 @@ mod win {
                 0
             },
             WM_TIMER=>{caption_hover(hwnd);live_status();poll_standby();poll_smart_cache();tick(hwnd);0},
-            WM_DESTROY=>{cancel_smart_cache();unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
+            WM_DESTROY=>{cancel_smart_cache();cancel_standby_arm();unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
             _=>unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)},
         }
     }
@@ -1432,7 +1471,7 @@ mod win {
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:guided_learning,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,smart_profile:None,cache_worker:None,cache_cancel:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:guided_learning,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,standby_armed:false,standby_cancel:None,smart_profile:None,cache_worker:None,cache_cancel:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
         if !high_contrast {
             let dark:i32=1;
             let no_border:u32=0xffff_fffe;

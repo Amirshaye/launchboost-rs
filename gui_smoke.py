@@ -235,3 +235,11 @@ finally:
     p.wait(timeout=15)
 assert p.returncode==0
 print("All three GUI actions, natural completion, and own-window preview passed.")
+
+# Compare observed live-boost behavior under ordinary and contended synthetic
+# CPU workloads on the disposable hosted Windows machine only.
+if os.getenv("GITHUB_ACTIONS")=="true":
+    runner=pathlib.Path(__file__).parent/"tools"/"benchmark_synthetic.py"
+    bench_root=pathlib.Path("benchmarks")/"synthetic-live"
+    bench_root.parent.mkdir(exist_ok=True)
+    subprocess.run([sys.executable,str(runner),"--gui",str(gui),"--output",str(bench_root)],check=True,timeout=140)

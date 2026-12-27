@@ -1,5 +1,10 @@
 # LaunchBoost RS development changelog
 
+## 0.3.0-rc.3 (candidate)
+
+- Explicit one-shot Smart Standby arm: starts an approved selected app only in a low-load idle window within five minutes, with cancellation and no persistent autostart.
+- Dedicated hosted Windows synthetic external CPU comparison records actual target priority, background CPU share and wall-to-exit time; real Adobe launch tests remain separate.
+
 ## 0.3.0-rc.2 (candidate)
 
 - Auto Learn now offers opt-in, memory-only observed foreground launch suggestions, deduplicated and bounded; no automatic start or collection of command lines and documents.

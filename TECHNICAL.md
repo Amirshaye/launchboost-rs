@@ -169,3 +169,10 @@ multi-group Windows systems. Incomplete process snapshots and inaccessible
 matching render hints fail conservatively rather than granting boosts.
 Optional Auto Learn foreground suggestions remain memory-only and use
 same-logon verified process handles. They never start an observed app.
+
+The separate `benchmark_synthetic.py` tool uses a fixed synthetic CPU task
+from ordinary process start to successful exit, with paired OFF versus live
+boost, no added load and bounded competing workers. It records actual sampled
+target priority and competing-process CPU time; it does not measure GUI or
+Adobe readiness and must not be used to market real-PC acceleration. The
+disposable Windows CI runs it; local CPU-load runs require explicit opt-in.

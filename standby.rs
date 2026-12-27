@@ -103,6 +103,7 @@ pub enum StandbyStatus {
 #[derive(Debug)]
 pub enum StandbyError {
     UnsupportedPlatform,
+    Cancelled,
     InvalidSelection(&'static str),
     /// A live tracked process must be closed normally by the user or
     /// explicitly detached before preparing another selected executable.
@@ -117,6 +118,7 @@ impl fmt::Display for StandbyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedPlatform => write!(f, "Smart Standby is supported only on Windows."),
+            Self::Cancelled=>write!(f,"Smart Standby was cancelled before starting the application."),
             Self::InvalidSelection(why) => write!(f, "Smart Standby selection rejected: {why}"),
             Self::Busy { pid } => write!(f, "Standby is tracking PID {pid}; close it normally or explicitly detach tracking first."),
             Self::Admission(reason) => write!(f, "Smart Standby admission refused: {reason:?}"),
@@ -141,14 +143,17 @@ impl Standby {
     /// No arguments or launch redirection are applied to the application.
     pub fn start(&mut self, executable: &Path, policy: MemoryPolicy)
         -> Result<StandbyStatus, StandbyError>
+    { self.start_cancellable(executable,policy,||false) }
+
+    /// Check cancellation before all probing and immediately before the
+    /// ordinary spawn. As with all OS starts, a concurrent request arriving
+    /// inside the spawn call itself cannot undo a process already created.
+    pub fn start_cancellable(&mut self,executable:&Path,policy:MemoryPolicy,mut cancelled:impl FnMut()->bool)
+        -> Result<StandbyStatus,StandbyError>
     {
-        #[cfg(windows)]
-        { native::start(&mut self.tracked, executable, policy) }
-        #[cfg(not(windows))]
-        {
-            let _ = (executable, policy);
-            Err(StandbyError::UnsupportedPlatform)
-        }
+        if cancelled(){return Err(StandbyError::Cancelled);}
+        #[cfg(windows)] {native::start(&mut self.tracked,executable,policy,cancelled)}
+        #[cfg(not(windows))] {let _=(executable,policy);Err(StandbyError::UnsupportedPlatform)}
     }
 
     /// Check only a previously tracked process. Does not launch/restart it
@@ -425,7 +430,7 @@ mod native {
         }
     }
 
-    pub(super) fn start(tracked: &mut Option<Tracked>, executable: &Path, policy: MemoryPolicy)
+    pub(super) fn start(tracked: &mut Option<Tracked>, executable: &Path, policy: MemoryPolicy, mut cancelled:impl FnMut()->bool)
         -> Result<StandbyStatus, StandbyError>
     {
         let exe = selected_exe(executable)?;
@@ -461,6 +466,7 @@ mod native {
         }
         // Ordinary launch; no shell, injection, arguments, or hide/minimize
         // flags. Application starts visibly according to its own behavior.
+        if cancelled(){return Err(StandbyError::Cancelled);}
         let child = Command::new(&exe)
             .current_dir(exe.parent().expect("validated executable parent"))
             .spawn().map_err(StandbyError::Spawn)?;
@@ -553,6 +559,12 @@ mod tests {
         assert!(matches!(admit(huge, MemoryPolicy::default()), Admission::Allowed{..}));
     }
 
+    #[test]
+    fn cancellation_precedes_executable_and_os_probe(){
+        let mut standby=Standby::default();
+        assert!(matches!(standby.start_cancellable(Path::new("not-a-real-executable"),MemoryPolicy::default(),||true),Err(StandbyError::Cancelled)));
+        assert_eq!(standby.observe().unwrap(),StandbyStatus::Idle);
+    }
     #[test]
     fn idle_and_detach_have_no_launch_side_effect() {
         let mut standby = Standby::default();

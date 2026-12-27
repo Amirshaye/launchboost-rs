@@ -89,3 +89,11 @@ The component uses documented Win32 process image, drive and memory APIs:
 [ProcessIdToSessionId](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-processidtosessionid),
 [GetDriveTypeW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getdrivetypew), and
 [GlobalMemoryStatusEx](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex).
+
+An opt-in **Start once at next safe idle window** action arms a single normal
+start for up to five minutes. It waits for the same fail-closed idle, CPU and
+memory gate used by Smart Cache, then repeats the RAM admission check. Explicit
+cancellation, closing the dashboard, or changing the selected target stops the
+pending request cooperatively. A concurrent cancellation inside the ordinary
+OS spawn call cannot undo an application already created. There is no
+persistent autostart, automatic relaunch, or automatic eviction.
