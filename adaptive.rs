@@ -110,6 +110,7 @@ fn read_policy(path:&Path)->Option<(u64,bool)> {
     };
     read()
 }
+pub(crate) fn policy_identity(path:&Path)->Option<(u64,bool)> {read_policy(path)}
 pub fn enabled_fingerprint(path:&Path)->Option<u64> {
     read_policy(path).and_then(|(id,enabled)| enabled.then_some(id))
 }

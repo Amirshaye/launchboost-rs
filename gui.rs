@@ -175,7 +175,7 @@ mod win {
     struct Placement { handle:Handle,rect:(i32,i32,i32,i32),heading:bool }
     struct State {
         controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
-        calibration:Option<GuidedCalibration>,calibration_window:bool,guided_test_marker:Option<PathBuf>,guided_preview:bool,
+        calibration:Option<GuidedCalibration>,calibration_window:bool,learning:bool,worker_learning:Option<String>,guided_test_marker:Option<PathBuf>,guided_preview:bool,
         self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
@@ -233,9 +233,9 @@ mod win {
             let guard=s.borrow();let state=guard.as_ref()?;
             let active=state.calibration.is_some();
             let next=state.calibration.as_ref().and_then(GuidedCalibration::next_action);
-            Some((state.controls,state.worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone()))
+            Some((state.controls,state.worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone(),state.learning))
         });
-        if let Some((c,busy,has_path,active,next,complete,profile,preparation))=data {
+        if let Some((c,busy,has_path,active,next,complete,profile,preparation,learning))=data {
             text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else{"●  ENGINE READY"});
             enable(c.browse,!busy&&!active);enable(c.exit,!busy&&!active);
             for h in [c.cwd,c.arguments,c.timeout]{enable(h,!busy&&!active);}
@@ -243,8 +243,8 @@ mod win {
             enable(c.next,!busy&&next.is_some());
             enable(c.finish,!busy&&active);enable(c.save,!busy&&complete);
             enable(c.clear,!busy&&!active);enable(c.cache_options,!busy&&has_path&&!active);
-            let cache_label=if preparation.assets.is_empty()&&!preparation.neighbors&&preparation.budget_mib==64&&preparation.warm_ms==1500{"Cache options".to_owned()}else{format!("Cache: {} files",preparation.assets.len())};text(c.cache_options,&cache_label);enable(c.profile_pick,!busy&&has_path&&!active);enable(c.adaptive,!busy&&has_path&&!active&&profile.is_some());
-            if let Some(path)=profile{selected_text(c.profile_path,&path);}else{text(c.profile_path,"No saved profile selected");}
+            let cache_label=if preparation.assets.is_empty()&&!preparation.neighbors&&preparation.budget_mib==64&&preparation.warm_ms==1500{"Cache options".to_owned()}else{format!("Cache: {} files",preparation.assets.len())};text(c.cache_options,&cache_label);enable(c.profile_pick,!busy&&has_path&&!active);enable(c.adaptive,!busy&&has_path&&!active&&(profile.is_some()||learning));
+            if let Some(path)=profile{selected_text(c.profile_path,&path);}else{text(c.profile_path,if learning{"Auto Learn: enabled"}else{"No saved profile selected"});}
             text(c.finish,if active&&next.is_none(){"Finish"}else{"Cancel"});
             unsafe{InvalidateRect(c.chart,null(),0);}
             refresh_series_context();
@@ -362,8 +362,8 @@ mod win {
         assert_eq!(selected_assets_buffer(&input).unwrap(),vec![PathBuf::from(r"C:\Folder with spaces\asset one.bin"),PathBuf::from(r"C:\Folder with spaces\asset two.dll")]);
     }
     fn cache_options_menu(hwnd:Handle){
-        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()&&st.selected.is_some()).map(|st|(st.controls,st.preparation.clone())));
-        let Some((c,p))=state else{return};
+        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()&&st.selected.is_some()).map(|st|(st.controls,st.preparation.clone(),st.learning)));
+        let Some((c,p,learning))=state else{return};
         let menu=unsafe{CreatePopupMenu()};if menu==0{return}
         let item=|label:&str,id:usize,checked:bool,disabled:bool|unsafe{AppendMenuW(menu,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())};
         item("Add selected application files…",201,false,false);
@@ -375,11 +375,19 @@ mod win {
         unsafe{AppendMenuW(menu,0x800,0,null());}
         for (i,v) in [500,1500,5000].into_iter().enumerate(){item(&format!("Preparation time limit: {v} ms"),220+i,p.warm_ms==v,false);}
         item("Reset cache options",230,false,false);
+        unsafe{AppendMenuW(menu,0x800,0,null());}
+        item("Auto Learn: save and reuse verified local profiles",231,learning,false);
         let mut rect=Rect{left:0,top:0,right:0,bottom:0};
         if unsafe{GetWindowRect(c.cache_options,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
         let choice=unsafe{TrackPopupMenu(menu,0x0100|0x0080,rect.left,rect.bottom,0,hwnd,null())};
         unsafe{DestroyMenu(menu);}
         if choice==0{return}
+        if choice==231{
+            let enabled=STATE.with(|s|{let mut guard=s.borrow_mut();let st=guard.as_mut().unwrap();st.learning=!st.learning;st.learning});
+            text(c.result,if enabled{"Auto Learn enabled for this session. Completed matching calibration will be saved locally. Launch profile reuses verified evidence. No applications start automatically."}
+                else{"Auto Learn disabled. Saved evidence stays on this computer; no automatic lookup."});
+            refresh_controls();return
+        }
         if choice==202{
             let summary=p.assets.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\r\n");
             unsafe{MessageBoxW(hwnd,wide(&summary).as_ptr(),wide("Selected application files").as_ptr(),0);}
@@ -448,25 +456,39 @@ mod win {
             if guided {
                 if st.calibration.as_ref().and_then(GuidedCalibration::next_action)!=Some(action){return None}
             } else if st.calibration.is_some(){return None}
-            Some((st.controls,st.selected.clone()?,if guided{Some(st.calibration_window)}else{None},st.profile.clone()))
+            Some((st.controls,st.selected.clone()?,if guided{Some(st.calibration_window)}else{None},st.profile.clone(),st.learning))
         });
-        let Some((c,path,frozen_window,profile))=info else{return};
+        let Some((c,path,frozen_window,mut profile,learning))=info else{return};
         let window_mode=frozen_window.unwrap_or_else(||STATE.with(|s|!s.borrow().as_ref().unwrap().exit_mode));
-        let config=match request(c,path,action,window_mode,profile).and_then(Request::config){Ok(v)=>v,Err(e)=>{text(c.result,&e);return;}};
+        let mut actual_action=action;
+        let mut learning_note=None;
+        if action==Action::Adaptive && profile.is_none() && learning {
+            let identity=request(c,path.clone(),Action::Measure,window_mode,None).and_then(|r|r.calibration_identity());
+            let found=identity.ok().and_then(|id|launchboost::learning::Bank::local().ok()?.lookup(id).ok().flatten());
+            if let Some(record)=found {
+                profile=Some(record.policy);
+                learning_note=Some(if record.decision.enable{"Auto Learn: matching completed trials support preparation."}
+                    else{"Auto Learn: matching trials select normal launch."}.to_owned());
+            } else {
+                actual_action=Action::Measure;
+                learning_note=Some("Auto Learn: no complete recent matching evidence; normal launch.".to_owned());
+            }
+        }
+        let config=match request(c,path,actual_action,window_mode,profile).and_then(Request::config){Ok(v)=>v,Err(e)=>{text(c.result,&e);return;}};
         if guided {
             let current=current_calibration_identity();
             let verified=STATE.with(|s|s.borrow_mut().as_mut().unwrap().calibration.as_mut().unwrap().verify_identity(current));
             if let Err(e)=verified{refresh_controls();text(c.result,e);return;}
         }
         let (tx,rx)=mpsc::channel();
-        STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=Some(rx);}});
+        STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=Some(rx);st.worker_learning=learning_note;}});
         refresh_controls();
         text(c.result,match action{Action::Measure=>"Measuring normal launch…",Action::PrepareAndLaunch=>"Preparing cache and measuring launch…",Action::PrepareOnly=>"Preparing selected file without launching…",Action::Adaptive=>"Checking profile and measuring launch…"});
         // The UI never waits on target processes; the engine never terminates them.
         match thread::Builder::new().name("launchboost-worker".into()).spawn(move||{let _=tx.send(engine::execute(config));}){
             Ok(_)=>{},
             Err(e)=>{
-                STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=None;}});
+                STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=None;st.worker_learning=None;}});
                 text(c.result,&format!("Could not start worker: {e}"));refresh_controls();
             }
         }
@@ -480,9 +502,9 @@ mod win {
                 Err(TryRecvError::Disconnected)=>Err("Worker ended without reporting.".into()),
             };
             st.worker=None;
-            Some((st.controls,st.self_test,st.asset_test,result))
+            Some((st.controls,st.self_test,st.asset_test,result,st.worker_learning.take()))
         });
-        if let Some((c,self_test,asset_test,result))=completed {
+        if let Some((c,self_test,asset_test,result,learning_note))=completed {
             let test_pass=result.as_ref().map(|r|match self_test {
                 Some(Action::PrepareOnly)=>r.launch_elapsed.is_none()&&r.warm_requested&&matches!(r.status,engine::LaunchStatus::Prepared|engine::LaunchStatus::NoFilesPrepared)&&(!asset_test||(r.warm.files>=2&&r.warm.bytes>=1024*1024)),
                 Some(Action::Measure)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&!r.warm_requested,
@@ -491,6 +513,7 @@ mod win {
                 None=>false,
             }).unwrap_or(false);
             let mut message=result.as_ref().map(gui_model::summary).unwrap_or_else(|e|e.clone());
+            if let Some(note)=learning_note {message.push_str(&format!("\r\n{note}"));}
             let current_identity=current_calibration_identity();
             let calibrated=STATE.with(|s|{
                 let mut guard=s.borrow_mut();let st=guard.as_mut()?;
@@ -500,14 +523,21 @@ mod win {
                     Err(e)=>Some(e.clone()),
                 };
                 st.series=cal.measured_pairs().to_vec();
-                Some((format!("{} / {} pairs",cal.completed_pairs(),cal.target_pairs()),calibration_summary(cal),feedback))
+                let learned=if st.learning && feedback.is_none() && cal.decision().is_some() {
+                    Some(match launchboost::learning::Bank::local().and_then(|bank|bank.learn(cal,current_identity)) {
+                        Ok(record)=>format!("Auto Learn: saved local evidence; {}.",if record.decision.enable{"preparation recommended"}else{"normal launch recommended"}),
+                        Err(e)=>format!("Auto Learn: could not safely save evidence ({e})."),
+                    })
+                }else{None};
+                Some((format!("{} / {} pairs",cal.completed_pairs(),cal.target_pairs()),calibration_summary(cal),feedback,learned))
             });
             let guided_failed=STATE.with(|s|s.borrow().as_ref().map(|st|st.guided_test_marker.is_some()).unwrap_or(false))&&
-                calibrated.as_ref().map(|(_,_,feedback)|feedback.is_some()).unwrap_or(true);
+                calibrated.as_ref().map(|(_,_,feedback,_)|feedback.is_some()).unwrap_or(true);
             if guided_failed{unsafe{PostQuitMessage(1);}}
-            if let Some((progress,summary,feedback))=calibrated{
+            if let Some((progress,summary,feedback,learned))=calibrated{
                 if let Some(error)=feedback{message.push_str(&format!("\r\n{error}"));}
                 message.push_str(&format!("\r\n\r\n{summary}"));
+                if let Some(note)=learned{message.push_str(&format!("\r\n{note}"));}
                 text(c.progress,&progress);
             }
             text(c.result,&message);refresh_controls();
@@ -1114,7 +1144,7 @@ mod win {
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:false,worker_learning:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
         if !high_contrast {
             let dark:i32=1;
             let no_border:u32=0xffff_fffe;

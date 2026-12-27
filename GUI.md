@@ -64,3 +64,14 @@ The Windows CI tests all three actions using an isolated native fixture, checks 
 
 The tests do not establish full accessibility, visual quality on every DPI,
 or a speed improvement. Those require further testing on actual PCs.
+
+### Auto Learn (experimental)
+
+In Cache options, enable **Auto Learn** for this session. Complete all eight
+paired calibration rounds. The dashboard automatically saves a local evidence
+pair and policy snapshot keyed to this exact app configuration. **Launch
+profile** selects the latest complete, recent matching evidence if no explicit
+policy was chosen. A missing, damaged, expired, disabled or changed profile
+falls back to normal launch; a newer disabled result never resurrects an older
+enabled result. Learning uses only explicit measured trials, not browsing
+history or guessed performance. No applications start automatically.

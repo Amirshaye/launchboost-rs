@@ -142,3 +142,13 @@ Windows Server 2025, eight paired trials per workload; uncontrolled mixed/warm c
 [Raw benchmark logs & artifacts](https://github.com/Amirshaye/launchboost-rs/actions/runs/51998473139) · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md)
 
 Exit and window-mode deadlines include process creation time. Readiness must be observed before the deadline; OS scheduling and process creation can delay return, so this is a cooperative timeout rather than an interruption guarantee. Timed-out applications continue to run.
+
+## Local automatic learning (opt-in)
+
+The Windows dashboard's Auto Learn option stores paired calibration CSVs and
+matching fingerprint decisions in a bounded local folder under LOCALAPPDATA.
+Only complete matching measurement sets are learned. No app paths or launch
+arguments appear in the evidence files, no telemetry leaves the machine, and
+a latest invalid or disabled record never revives older evidence. The option
+is off at each dashboard start. Opt in again to select saved local profiles;
+the explicit profile picker still takes precedence.

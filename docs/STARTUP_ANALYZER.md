@@ -1,0 +1,103 @@
+# Startup Analyzer
+
+LaunchBoost's offline analyzer turns existing raw launch-benchmark JSON into
+an evidence report without executing applications or modifying Windows. It
+runs on any platform with Python 3.8+ and no third-party packages.
+
+## Run
+
+From the repository or a portable package that includes the analyzer:
+
+```powershell
+python tools/startup_analyzer.py adobe-standby-report.json --output startup-analysis.json
+python tools/startup_analyzer.py docs/live-v028.json
+```
+
+Without `--output`, the result is printed to stdout. An output file must be
+new; existing files are never overwritten. The CLI accepts at most 16 MiB,
+10,000 rows and 256 measurement groups. Malformed JSON, duplicate object keys,
+invalid file arguments or failed output writes return exit code 2.
+
+This report deliberately does not copy filenames, private paths, application
+arguments, executable hashes, or arbitrary workload labels from the raw
+source. Workloads receive ordinal group numbers. Known pressure categories
+or bounded explicit worker counts are retained when available. Timings and
+aggregate process measurements are still derived from your experiment;
+check whether you want to share them before sharing the result. Raw reports
+and Windows performance traces should remain local.
+
+## Supported inputs
+
+- Adobe standby benchmark: `rows` with `pair`, `mode` (`normal` or
+  `standby`), `ready_ms`, `prepare_ms`, cumulative `process_counters`,
+  and `prepare_counters` for standby. Counter keys are `cpu_ms`,
+  `read_mib` and `write_mib`.
+- Adobe three-arm comparison: `rows` with modes `off`, `original`
+  (released v0.2.9), or `candidate`, `ready_ms`, and `pair`. Optional
+  measurements include `process_counters`, `system_cpu_pct`,
+  `priority_samples`, and `target_above_normal_samples`.
+- Previous live comparisons: a flat `rows`/`samples` array or
+  `results`/`cases`/`conditions` blocks with a raw `rows`,
+  `samples` or `trials` array; boolean `enabled` (or `on` or
+  `live_boost`), paired `ready_ms`/`wall_ms`/`launch_ms`/
+  `elapsed_ms`, and optional flat cumulative `cpu_ms`, `read_mib`,
+  and `write_mib`.
+- Cache preparation benchmark: `samples` with `variant` set to
+  `baseline` or `warm`, `launch_ms`, `total_ms` and optional
+  `warm_ms`.
+
+The analyzer does not treat an input's precomputed summary as raw evidence.
+It separates different timing fields, explicit workload/pressure groups and
+source blocks. Pressure can be declared on individual rows or at block/report
+level through `pressure`, `pressure_level`, `load_level`, `condition`,
+`load`, `workers` or `pressure_workers`. Arbitrary labels are used
+only to separate groups, not copied into the exported report. A field that was
+not recorded is unknown, not zero.
+
+## Read the result
+
+- `phases` shows sample count, valid/missing-or-invalid count, median,
+  minimum, and maximum of wall timing and observed process activity.
+- `comparisons` contains descriptive paired timings only when both compared
+  arms have complete, unique matching pair IDs and positive finite timing
+  values. A declared pair count must match. Incomplete source runs and
+  unclassified/conflicting arm records suppress comparisons. A comparison's
+  reported percentage includes all valid matched pairs, not only winners.
+- For standby, click-to-ready, prior preparation and their sum are shown
+  separately. A short click-to-ready time from a resident process is not
+  evidence of faster closed-to-ready launch. Counter differences use
+  cumulative samples from the same process, omit missing/reset counters, and
+  can include the small gap between the preparation sample and request plus
+  the post-readiness counter sampling delay.
+- `observations_by_arm` reports available observed system CPU and sampled
+  target-priority data. A ratio of sampled priority observations is not the
+  percentage of elapsed launch time, and absent observations do not prove
+  that boost was inactive.
+- `causal_bottleneck` deliberately stays `unknown`: aggregate process
+  counters alone cannot isolate a CPU, storage, network, GPU, licensing, or
+  internal wait bottleneck. CPU time may exceed wall time when several
+  threads run concurrently. I/O transfer counters include cached/non-file
+  traffic and do not establish physical SSD activity. First visible window,
+  responsive requested document and process exit are different readiness
+  definitions. Mixed/warm-cache trials are not reboot-cold trials.
+
+For causal diagnosis, collect a bounded trace around the same readiness
+marker using the Windows Performance Recorder at an agreed time when the
+system is suitable for testing. Use Windows Performance Analyzer's CPU
+Usage (Precise), thread scheduling, Disk I/O and File I/O views to inspect
+critical-path activity and wait reasons. Do not upload private ETL traces.
+No automatic OS changes are performed by this feature.
+
+## Test
+
+```sh
+python -m unittest discover -s tests -p test_startup_analyzer.py -v
+python tools/startup_analyzer.py docs/live-v028.json
+```
+
+The repository's historical runner sample has 96 rows in six groups. It
+tests legacy compatibility, not real-PC Adobe acceleration. Synthetic tests
+also exercise invalid/missing timing and counters, standby all-in costs,
+paired comparison methods, pressure isolation, sampled priority observations,
+and sanitized output. Run the Adobe benchmark on an equipped Windows machine
+for actual Photoshop data.
