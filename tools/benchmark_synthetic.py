@@ -119,6 +119,8 @@ def main():
     parser.add_argument("--first-loaded-arm",choices=("off","on"),default="off",
                         help="vary which arm comes first to investigate a repeatable first-run tail")
     parser.add_argument("--seed",type=int,default=4809)
+    parser.add_argument("--resident",action="store_true",
+                        help="diagnostic: keep one dashboard and switch only the monitor on/off")
     args=parser.parse_args()
     if os.name!="nt" or (os.getenv("GITHUB_ACTIONS")!="true" and not args.allow_cpu_load):
         parser.error("Windows CI or explicitly authorized idle local machine only")
@@ -131,7 +133,9 @@ def main():
     probe=Probe()
     probe.normalize_controller()
     report=dict(method="fixed zlib CPU work from external process start to successful exit, no app/window readiness",
-                gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=8,seed=args.seed,first_loaded_arm=args.first_loaded_arm,status="in_progress",rows=[])
+                gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=8,seed=args.seed,first_loaded_arm=args.first_loaded_arm,
+                comparison="resident dashboard (monitor on vs off)" if args.resident else "fresh dashboard vs no dashboard",
+                status="in_progress",rows=[])
     try:
         # Calibrate once on this runner, then freeze the CPU workload for all
         # compared arms. The calibration is not part of the performance result.
@@ -141,19 +145,27 @@ def main():
         duration=max(.05,time.perf_counter()-start)
         loops=min(480,max(60,round(60*.65/duration)))
         report["loops"]=loops
-        for count in (0,min(os.cpu_count() or 1,4)):
-            order=balanced_order(8,args.seed+count, args.first_loaded_arm=="on" if count else True)
-            root=args.output/f"pressure-{count}";root.mkdir()
-            with pressure(count,root) as workers:
-                for pair,first in enumerate(order):
-                    for enabled in (first,not first):
-                        with (dashboard(probe,gui) if enabled else nullcontext(None)) as active:
-                            row=trial(probe,loops,active,workers)
-                        row.update(pair=pair,enabled=enabled,workers=count)
-                        report["rows"].append(row)
-                        report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
-                        print(json.dumps(row),flush=True)
-                        time.sleep(.15)
+        with (dashboard(probe,gui) if args.resident else nullcontext(None)) as resident:
+            for count in (0,min(os.cpu_count() or 1,4)):
+                # For this separate comparison the dashboard exists before
+                # contention. Start the pressure workers with monitor off.
+                if resident:probe.set_dashboard_live(resident,False)
+                order=balanced_order(8,args.seed+count, args.first_loaded_arm=="on" if count else True)
+                root=args.output/f"pressure-{count}";root.mkdir()
+                with pressure(count,root) as workers:
+                    for pair,first in enumerate(order):
+                        for enabled in (first,not first):
+                            if resident:
+                                probe.set_dashboard_live(resident,enabled)
+                                row=trial(probe,loops,resident,workers)
+                            else:
+                                with (dashboard(probe,gui) if enabled else nullcontext(None)) as active:
+                                    row=trial(probe,loops,active,workers)
+                            row.update(pair=pair,enabled=enabled,workers=count)
+                            report["rows"].append(row)
+                            report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+                            print(json.dumps(row),flush=True)
+                            time.sleep(.15)
         if sha256_file(gui)!=hashes:raise RuntimeError("Dashboard binary changed during measurement")
         report["summary"]=paired_summary(report["rows"])
         print(json.dumps(report["summary"]),flush=True)

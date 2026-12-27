@@ -243,3 +243,8 @@ if os.getenv("GITHUB_ACTIONS")=="true":
     bench_root=pathlib.Path("benchmarks")/"synthetic-live"
     bench_root.parent.mkdir(exist_ok=True)
     subprocess.run([sys.executable,str(runner),"--gui",str(gui),"--output",str(bench_root)],check=True,timeout=140)
+    # Separate diagnostic: no repeated dashboard creation under CPU pressure.
+    # Preserve both reports without treating either timing as proof of speedup.
+    subprocess.run([sys.executable,str(runner),"--gui",str(gui),"--output",
+                    str(bench_root.with_name("synthetic-resident")),
+                    "--resident","--first-loaded-arm","on"],check=True,timeout=140)

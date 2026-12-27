@@ -89,6 +89,27 @@ class Probe(Windows):
             raise RuntimeError("Owned dashboard label is not responsive")
         return buf.value
 
+    def set_dashboard_live(self,p,enabled):
+        """Toggle only the test-owned dashboard; verify the displayed state."""
+        hwnd=wait_for(lambda:next((h for h,c,_ in self.windows(p.pid) if c=="LaunchBoostNativeWindow"),None))
+        owner=W.DWORD()
+        self.u.GetWindowThreadProcessId(hwnd,C.byref(owner))
+        if owner.value!=p.pid:raise RuntimeError("Owned dashboard identity changed")
+        button=self.u.GetDlgItem(hwnd,119)
+        if not button:raise RuntimeError("Live Boost control unavailable")
+        target="Live Boost ON" if enabled else "Live Boost OFF"
+        def valid():
+            label=self.caption(button)
+            if "error" in label.casefold():raise RuntimeError("Live Boost reports a Windows error")
+            if not (label.startswith("Live Boost ON") or label.startswith("Live Boost OFF")):
+                raise RuntimeError("Unexpected Live Boost state")
+            return label.startswith(target)
+        if valid():return
+        if not self.u.PostMessageW(hwnd,0x111,119,button):raise RuntimeError("Could not toggle owned dashboard")
+        wait_for(valid,seconds=15)
+        time.sleep(.7)
+
+
 @contextmanager
 def dashboard(probe,path):
     if running(path):

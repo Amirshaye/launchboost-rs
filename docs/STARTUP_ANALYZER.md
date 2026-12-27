@@ -118,3 +118,9 @@ median is faster.
 Repeat with `--first-loaded-arm off` and `--first-loaded-arm on` to investigate
 a first-loaded-trial effect without excluding it. The seed and start arm are
 recorded in each report, with equal order counts. Use a fresh output folder.
+
+For a separate diagnostic, `--resident` creates one dashboard before the
+load and switches its monitor on/off for each arm. The baseline then contains
+a disabled dashboard rather than no dashboard; do not pool this measurement
+with the ordinary comparison. It isolates the effect of repeatedly starting
+the entire dashboard under load. It still cannot prove a causal bottleneck.
