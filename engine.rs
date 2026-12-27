@@ -78,6 +78,11 @@ fn settings(c:&Config, files:Vec<PathBuf>) -> Result<Settings,String>{
     Ok(Settings{exe:c.exe.clone(),args:c.args.clone(),cwd:effective_cwd(c)?,
         files,budget:c.budget,warm_ms:c.warm_ms,timeout_ms:c.timeout_ms,window:c.window,neighbors:c.neighbors})
 }
+/// Capture the same application/configuration identity used by an adaptive profile.
+/// This is a metadata fingerprint, not a security or signature check.
+pub fn profile_fingerprint(c:&Config)->Result<u64,String>{
+    adaptive::fingerprint(&settings(c,candidates(&c.exe,&c.assets,c.neighbors))?).map_err(|e|e.to_string())
+}
 fn effective_cwd(c: &Config) -> Result<PathBuf,String> {
     match &c.cwd {
         Some(p) => p.canonicalize().map_err(|e|e.to_string()),

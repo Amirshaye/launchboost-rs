@@ -4,7 +4,7 @@ The Windows desktop executable `launchboost-gui.exe` is a native front end
 to the same launch-measurement engine used by the CLI. It does not require
 Python, admin elevation, a browser, or additional runtime packages.
 
-The v0.2.2 portable download is CLI-only. The v0.2.3 pre-release package includes both executables. Extract the ZIP and double-click `launchboost-gui.exe` to begin.
+The v0.2.2 portable download is CLI-only. The v0.2.3 pre-release package includes both executables; the v0.2.4 candidate additionally includes guided calibration and profile controls. Extract the ZIP and double-click `launchboost-gui.exe` to begin.
 
 ## Build from source
 
@@ -27,7 +27,7 @@ selected executable's parent as its working directory.
 The first visible window is not necessarily full application readiness. Close
 the target yourself between independent trials; the tool never kills your app.
 Compare total time, not only the launch segment. Cache preparation may be slower.
-The guided benchmark performs eight alternating pairs only after each explicit Next click. Close the target fully before the next trial; the tool reports the median **total** improvement and recommends normal launch when benefit is not established. Cancel never creates a profile.
+The guided benchmark performs eight alternating pairs only after each explicit Next click. Close the target fully before the next trial; the tool reports the median **total** improvement and recommends normal launch when benefit is not established. Cancel never creates a profile. On completion, **Save CSV + policy** writes fresh evidence and an app-bound policy to the chosen location. Choose that policy and click **Launch with profile** for the measured decision. Missing, disabled, expired or configuration-mismatched policies always fall back to normal launch. If the target or configuration changes during calibration, start over.
 
 The CLI remains available for assets, arguments, calibrated policies and
 advanced configuration; the desktop interface intentionally starts simple.

@@ -7,6 +7,7 @@ pub enum Action {
     Measure,
     PrepareAndLaunch,
     PrepareOnly,
+    Adaptive,
 }
 #[derive(Debug)]
 pub struct Request {
@@ -15,6 +16,7 @@ pub struct Request {
     pub working_directory: Option<PathBuf>,
     pub window_mode: bool,
     pub timeout_ms: u64,
+    pub policy: Option<PathBuf>,
 }
 impl Request {
     pub fn config(self) -> Result<Config,String> {
@@ -26,6 +28,11 @@ impl Request {
             Action::Measure => {},
             Action::PrepareAndLaunch => args.push("--warm".into()),
             Action::PrepareOnly => args.push("--prepare-only".into()),
+            Action::Adaptive => {
+                let policy=self.policy.ok_or("Select a saved policy first.")?;
+                if !policy.is_absolute(){return Err("Choose an absolute policy path.".into());}
+                args.extend(["--auto".into(),policy.into_os_string()]);
+            },
         }
         if let Some(dir)=self.working_directory {
             args.extend(["--cwd".into(),dir.into_os_string()]);
@@ -34,6 +41,14 @@ impl Request {
         args.extend(["--".into(),self.executable.into_os_string()]);
         engine::parse(args)
     }
+}
+/// Compact the fixed native layout when system scaling would exceed the work area.
+/// The user retains system text scaling unless it would make controls inaccessible.
+pub fn fit_dpi(desired:i32,work_width:i32,work_height:i32)->i32{
+    let desired=desired.clamp(96,480);
+    if work_width<=0||work_height<=0{return desired;}
+    let limit=((work_width as i64*96/710).min(work_height as i64*96/710)).clamp(72,480) as i32;
+    desired.min(limit)
 }
 pub fn status_text(status: LaunchStatus) -> &'static str {
     match status {
@@ -47,9 +62,10 @@ pub fn status_text(status: LaunchStatus) -> &'static str {
 }
 pub fn summary(report: &LaunchReport) -> String {
     let timing=report.launch_elapsed.map(|d|format!("{:.1} ms",d.as_secs_f64()*1000.0)).unwrap_or_else(||"Not measured".into());
-    format!("{}\r\nLaunch: {}\r\nPreparation: {:.1} ms\r\nTotal: {:.1} ms\r\nPrepared: {:.2} MiB ({:} files)",
+    let decision=if report.adaptive{if report.warm_enabled{"\r\nProfile: preparation enabled."}else{"\r\nProfile: normal launch (disabled, missing, expired or mismatched)."}}else{""};
+    format!("{}\r\nLaunch: {}\r\nPreparation: {:.1} ms\r\nTotal: {:.1} ms\r\nPrepared: {:.2} MiB ({:} files){}",
         status_text(report.status), timing,report.warm.elapsed.as_secs_f64()*1000.0,
-        report.total_elapsed.as_secs_f64()*1000.0,report.warm.bytes as f64/crate::MIB as f64,report.warm.files)
+        report.total_elapsed.as_secs_f64()*1000.0,report.warm.bytes as f64/crate::MIB as f64,report.warm.files,decision)
 }
 #[cfg(test)]
 mod tests {
@@ -57,7 +73,7 @@ mod tests {
     #[test]
     fn invalid_deadline_is_rejected() {
         let exe=std::env::current_exe().unwrap();
-        let req=Request{executable:exe,action:Action::Measure,working_directory:None,window_mode:false,timeout_ms:0};
+        let req=Request{executable:exe,action:Action::Measure,working_directory:None,window_mode:false,timeout_ms:0,policy:None};
         assert!(req.config().is_err());
     }
     #[cfg(unix)]
@@ -65,7 +81,7 @@ mod tests {
     fn baseline_request_does_not_warm() {
         let exe=std::path::Path::new("/usr/bin/true");
         if !exe.is_file() { return; }
-        let req=Request{executable:exe.into(),action:Action::Measure,working_directory:None,window_mode:false,timeout_ms:10000};
+        let req=Request{executable:exe.into(),action:Action::Measure,working_directory:None,window_mode:false,timeout_ms:10000,policy:None};
         let report=engine::execute(req.config().unwrap()).unwrap();
         assert_eq!(report.status,LaunchStatus::ExitedOk);
         assert!(!report.warm_requested && !report.warm_enabled);
@@ -74,7 +90,7 @@ mod tests {
     #[test]
     fn prepare_only_returns_typed_result() {
         let exe=std::env::current_exe().unwrap();
-        let req=Request{executable:exe,action:Action::PrepareOnly,working_directory:None,window_mode:false,timeout_ms:10000};
+        let req=Request{executable:exe,action:Action::PrepareOnly,working_directory:None,window_mode:false,timeout_ms:10000,policy:None};
         let report=engine::execute(req.config().unwrap()).unwrap();
         // Low physical memory may legitimately disable preparation.
         assert!(matches!(report.status,LaunchStatus::Prepared|LaunchStatus::NoFilesPrepared));
@@ -87,4 +103,22 @@ mod tests {
         assert!(status_text(LaunchStatus::Timeout).contains("not closed"));
         assert!(status_text(LaunchStatus::FirstVisibleWindow).contains("not necessarily"));
     }
+    #[test] fn compact_scaling_keeps_layout_accessible(){
+        assert_eq!(fit_dpi(96,1920,1040),96);
+        assert!(fit_dpi(192,1920,1040)<192);
+        assert_eq!(fit_dpi(144,0,0),144);
+        assert!(fit_dpi(96,800,600)>=72);
+    }
+    #[cfg(unix)]
+    #[test] fn adaptive_missing_profile_is_normal_launch(){
+        let exe=std::path::Path::new("/usr/bin/true");
+        if !exe.is_file(){return}
+        let path=std::env::temp_dir().join(format!("lb-absent-policy-{}",std::process::id()));
+        assert!(!path.exists());
+        let req=Request{executable:exe.into(),action:Action::Adaptive,working_directory:None,window_mode:false,timeout_ms:10000,policy:Some(path)};
+        let report=engine::execute(req.config().unwrap()).unwrap();
+        assert!(report.adaptive&&!report.warm_enabled&&report.status.success());
+        assert!(summary(&report).contains("Profile: normal launch"));
+    }
+
 }
