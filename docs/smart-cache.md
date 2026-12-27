@@ -74,3 +74,13 @@ apply. Actual reads may stop early. Wider file coverage is not evidence that
 more critical pages were loaded. Compare separately with
 `benchmark_smart_cache_adobe.py --strategy coverage` versus the default;
 avoid treating mixed OS cache as cold and never drop skipped trials.
+
+For applications that load modules gradually, the new explicit
+`learn-series` command (or Learn a short module series from standby) captures
+2–8 bounded snapshots 250 ms apart from one verified, same-logon live process
+handle. Modules are deduplicated and ordered by first observation, with the
+same approved local installation and count limits. The sample series expires
+after four seconds (cooperative OS calls), fails on process exit or incomplete
+enumeration, and does not launch/close an app. This is observation of mapped
+modules during the sampled interval, not proof of startup-critical I/O.
+Profile remains private and existing profile files are never overwritten.

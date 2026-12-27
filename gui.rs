@@ -445,6 +445,7 @@ mod win {
         }
         if let Some(cache)=section("Smart Cache"){
             item(cache,"Learn mapped modules from standby…",250,false,!has_path||cache_running||standby_armed);
+            item(cache,"Learn a short module series from standby…",258,false,!has_path||cache_running||standby_armed);
             item(cache,"Warm once when idle (up to 5 min)",251,false,cache_running||!has_smart||standby_armed);
             item(cache,"Warm broader module coverage once (experimental)",257,false,cache_running||!has_smart||standby_armed);
             item(cache,"Cancel armed warm",252,false,!cache_running);
@@ -470,7 +471,7 @@ mod win {
             text(c.result,"Selected from observed foreground launches. Choose a measurement or explicit standby action; no application started.");
             return
         }
-        if (250..=255).contains(&choice)||choice==257{smart_cache_action(hwnd,choice as usize);return}
+        if (250..=255).contains(&choice)||choice==257||choice==258{smart_cache_action(hwnd,choice as usize);return}
         if (240..=248).contains(&choice) {
             standby_menu_action(hwnd,choice as usize);return
         }
@@ -651,16 +652,19 @@ mod win {
         let (tx,rx)=mpsc::channel();
         let cancel=Arc::new(AtomicBool::new(false));
         let flag=Arc::clone(&cancel);
-        let work:Box<dyn FnOnce()->Result<CacheWork,String>+Send>=if choice==250{
+        let work:Box<dyn FnOnce()->Result<CacheWork,String>+Send>=if choice==250||choice==258{
+            let series=choice==258;
             let Some(root)=exe.parent().map(PathBuf::from)else{return};
-            let prompt=format!("Observe currently mapped application modules from the exact selected standby process, only inside this installation folder?\r\n\r\n{}\r\n\r\nThis is a private in-memory profile, not a startup critical-path trace. No files or processes will be modified.",root.display());
+            let prompt=format!("Observe currently mapped application modules from the exact selected standby process, only inside this installation folder?\r\n\r\n{}\r\n\r\n{} This is a private in-memory profile, not a startup critical-path trace. No files or processes will be modified.",root.display(),if series{"Four bounded snapshots, first-observed order."}else{"Single module snapshot."});
             if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Learn Smart Cache?").as_ptr(),0x124)}!=6{return;}
             Box::new(move||{
                 use launchboost::standby::StandbyStatus::*;
                 let status=standby.lock().map_err(|_|"Standby unavailable.".to_owned())?.observe().map_err(|e|e.to_string())?;
                 let pid=match status {Started{pid}|AlreadyRunning{pid}=>pid,_=>return Err("Start the selected app with Smart Standby and wait until it is ready, then learn.".into())};
                 if flag.load(Ordering::Relaxed){return Ok(CacheWork::Stopped("Smart Cache learning cancelled.".into()));}
-                let observed=launchboost::smart_cache::observe_modules(&root,&exe,pid).map_err(|e|e.to_string())?;
+                let observed=if series{
+                    launchboost::smart_cache::observe_module_series(&root,&exe,pid,4,||flag.load(Ordering::Relaxed))
+                }else{launchboost::smart_cache::observe_modules(&root,&exe,pid)}.map_err(|e|e.to_string())?;
                 let profile=launchboost::smart_cache::learn(&root,&exe,&observed).map_err(|e|e.to_string())?;
                 Ok(CacheWork::Learned{exe,root,profile})
             })
@@ -701,7 +705,7 @@ mod win {
             })
         }else{return};
         STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=Some(rx);st.cache_cancel=Some(cancel);});
-        text(c.result,if choice==250{"Smart Cache: observing selected installation modules…"}else if choice==255{"Smart Cache: verifying the selected local profile…"}else{"Smart Cache armed once. You can continue working; it waits for an idle/low-load window, or cancel from Cache options."});
+        text(c.result,if choice==250||choice==258{"Smart Cache: observing selected installation modules…"}else if choice==255{"Smart Cache: verifying the selected local profile…"}else{"Smart Cache armed once. You can continue working; it waits for an idle/low-load window, or cancel from Cache options."});
         if let Err(e)=thread::Builder::new().name("launchboost-smart-cache".into()).spawn(move||{let _=tx.send(work());}){
             STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=None;st.cache_cancel=None;});
             text(c.result,&format!("Smart Cache worker could not start: {e}"));
@@ -1530,6 +1534,9 @@ mod win {
                 };
                 thread::sleep(Duration::from_millis(100));
                 let observed=smart_cache::observe_modules(root,exe,pid).map_err(|e|e.to_string())?;
+                let series=smart_cache::observe_module_series(root,exe,pid,3,||false).map_err(|e|e.to_string())?;
+                if series.is_empty(){return Err("empty module series".into());}
+                if smart_cache::observe_module_series(root,exe,pid,3,||true).is_ok(){return Err("cancelled series was accepted".into());}
                 let profile=smart_cache::learn(root,exe,&observed).map_err(|e|e.to_string())?;
                 if profile.file_count()==0{return Err("empty module profile".into());}
                 let cancel=smart_cache::prepare_cancellable(&profile,root,1024,Duration::from_secs(1),||true).map_err(|e|e.to_string())?;

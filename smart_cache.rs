@@ -388,9 +388,13 @@ fn checked_open(root:&Path,path:&Path,stamp:Stamp)->io::Result<File> {
 }
 
 #[cfg(windows)]
-pub use platform::observe_modules;
+pub use platform::{observe_modules,observe_module_series};
 #[cfg(not(windows))]
 pub fn observe_modules(_approved_root:&Path,_exe:&Path,_pid:u32)->io::Result<Vec<PathBuf>> { Err(io::Error::new(io::ErrorKind::Unsupported,"module observation is Windows-only")) }
+#[cfg(not(windows))]
+pub fn observe_module_series(_approved_root:&Path,_exe:&Path,_pid:u32,_samples:usize,_cancelled:impl FnMut()->bool)->io::Result<Vec<PathBuf>> {
+    Err(io::Error::new(io::ErrorKind::Unsupported,"module observation is Windows-only"))
+}
 
 #[cfg(windows)]
 mod platform {
@@ -563,7 +567,7 @@ mod platform {
     /// PID. No process memory reads or hooks; Toolhelp returns mapped paths.
     /// Call during startup if the caller wants startup rather than full-session
     /// observations. Else describe the result as a module snapshot only.
-    pub fn observe_modules(approved_root:&Path,exe:&Path,pid:u32)->io::Result<Vec<PathBuf>> {
+    fn verified_observation(approved_root:&Path,exe:&Path,pid:u32)->io::Result<(PathBuf,Owned)> {
         let root=authorized_root(approved_root)?;
         let expected=eligible(&root,approved_root,exe)?;
         if !has_extension(&expected.relative,"exe") || pid==0 {return Err(invalid("invalid selected executable / PID"));}
@@ -580,6 +584,10 @@ mod platform {
         let actual=PathBuf::from(OsString::from_wide(&buf[..len as usize]));
         let actual=eligible(&root,approved_root,&actual)?;
         if relative_key(&actual.relative)?!=relative_key(&expected.relative)? || actual.stamp!=expected.stamp{return Err(invalid("PID does not belong to selected executable"));}
+        Ok((root,process))
+    }
+    fn snapshot_modules(root:&Path,approved_root:&Path,pid:u32,process:&Owned)->io::Result<Vec<PathBuf>> {
+        if unsafe{WaitForSingleObject(process.0 as *mut std::ffi::c_void,0)}!=WAIT_TIMEOUT{return Err(invalid("process unavailable"));}
         let mut snapshot=None;
         for _ in 0..3 {
             let h=unsafe{CreateToolhelp32Snapshot(0x18,pid)}; // SNAPMODULE | SNAPMODULE32
@@ -595,7 +603,7 @@ mod platform {
                 if let Some(n)=entry.exe_path.iter().position(|&x|x==0) {
                     if n>0 && n<entry.exe_path.len()-1 {
                         let path=PathBuf::from(OsString::from_wide(&entry.exe_path[..n]));
-                        if let Ok(module)=eligible(&root,approved_root,&path) {out.push(root.join(module.relative));}
+                        if let Ok(module)=eligible(root,approved_root,&path) {out.push(root.join(module.relative));}
                     }
                 }
             }
@@ -605,6 +613,38 @@ mod platform {
             }
         }
         if unsafe{WaitForSingleObject(process.0 as *mut std::ffi::c_void,0)}!=WAIT_TIMEOUT{return Err(invalid("process exited during observation"));}
+        Ok(out)
+    }
+    pub fn observe_modules(approved_root:&Path,exe:&Path,pid:u32)->io::Result<Vec<PathBuf>> {
+        let (root,process)=verified_observation(approved_root,exe,pid)?;
+        snapshot_modules(&root,approved_root,pid,&process)
+    }
+    /// Bounded series of module snapshots from the *same* owned process
+    /// handle, ordered by first observation, not an ETW I/O trace. Stop if
+    /// the selected process exits, enumeration fails or user cancels.
+    pub fn observe_module_series(approved_root:&Path,exe:&Path,pid:u32,samples:usize,mut cancelled:impl FnMut()->bool)->io::Result<Vec<PathBuf>> {
+        if !(2..=8).contains(&samples){return Err(invalid("module series requires two to eight samples"));}
+        if cancelled(){return Err(invalid("module observation cancelled"));}
+        let (root,process)=verified_observation(approved_root,exe,pid)?;
+        let started=Instant::now();
+        let mut out=Vec::new();let mut seen=HashSet::new();
+        for index in 0..samples {
+            if index>0 {
+                for _ in 0..10 {
+                    if cancelled(){return Err(invalid("module observation cancelled"));}
+                    if started.elapsed()>Duration::from_secs(4){return Err(invalid("module observation deadline"));}
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+            if cancelled(){return Err(invalid("module observation cancelled"));}
+            if started.elapsed()>Duration::from_secs(4){return Err(invalid("module observation deadline"));}
+            for path in snapshot_modules(&root,approved_root,pid,&process)? {
+                let relative=path.strip_prefix(&root).map_err(|_|invalid("observed module outside root"))?;
+                if seen.insert(relative_key(relative)?) && out.len()<MAX_OBSERVED {out.push(path);}
+            }
+        }
+        if cancelled(){return Err(invalid("module observation cancelled"));}
+        if started.elapsed()>Duration::from_secs(4){return Err(invalid("module observation deadline"));}
         Ok(out)
     }
     #[cfg(test)]

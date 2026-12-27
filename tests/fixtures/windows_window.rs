@@ -50,7 +50,7 @@ fn main() {
                 unsafe{while PeekMessageW(&mut msg,0,0,0,1)!=0{TranslateMessage(&msg);DispatchMessageW(&msg);}}
                 thread::sleep(Duration::from_millis(5));
             }
-        }else{thread::sleep(Duration::from_millis(if standby_fixture{2500}else{750}));}
+        }else{thread::sleep(Duration::from_millis(if standby_fixture{5000}else{750}));}
     } else {
         thread::sleep(Duration::from_millis(300));
     }
