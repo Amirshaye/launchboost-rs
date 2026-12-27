@@ -1,6 +1,6 @@
 # LaunchBoost RS — Optimizador de inicio de aplicaciones para Windows
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -8,11 +8,13 @@
 
 ## Menos espera. Más tiempo para ti.
 
-¿Quieres abrir tus aplicaciones de Windows más rápido? Mide el tiempo de inicio y descubre si preparar sus archivos ayuda en tu propio equipo.
+**Abre LaunchBoost y minimízalo.** Inicia tus aplicaciones y juegos como siempre. Cuando la CPU está ocupada, Live Boost da prioridad temporal a los nuevos procesos compatibles. No tienes que añadir cada programa.
 
-**[⬇ Descargar para Windows — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guía técnica y pruebas reales](TECHNICAL.md)
+**[⬇ Descargar para Windows — v0.2.9 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guía técnica y pruebas reales](TECHNICAL.md)
 
 **Inicia la aplicación gráfica:** extrae el ZIP y haz doble clic en `launchboost-gui.exe`. No necesitas Python ni la terminal. [Guía de escritorio](GUI.md). · [Ver la interfaz de Windows](GUI.md#actual-windows-interface)
+
+![LaunchBoost RS v0.2.9 — Live Boost](docs/launchboost-v0.2.9-window.png)
 
 ## ¿Por qué probarlo?
 

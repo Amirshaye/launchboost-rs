@@ -1,6 +1,6 @@
 # LaunchBoost RS — ابزار بهینه‌سازی اجرای برنامه‌های ویندوز
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -8,11 +8,13 @@
 
 ## کمتر منتظر بمان، بیشتر به کارهایت برس.
 
-دوست داری برنامه‌های ویندوز سریع‌تر باز شوند؟ لانچ‌بوست زمان اجرا را اندازه می‌گیرد و کمک می‌کند بفهمی آماده‌سازی فایل‌های برنامه روی سیستم خودت چقدر مؤثر است.
+**LaunchBoost را باز و مینیمایز کن.** برنامه‌ها و بازی‌هایت را مثل همیشه اجرا کن. وقتی پردازنده شلوغ است، Live Boost برای چند ثانیه به اجراهای جدیدی که شرایط لازم را دارند اولویت بیشتری می‌دهد. لازم نیست برنامه یا بازی اضافه کنی. برای خاموش‌کردنش روی Live Boost بزن.
 
-**[⬇ دانلود برای ویندوز — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [راهنمای فنی و بنچمارک واقعی](TECHNICAL.md)
+**[⬇ دانلود برای ویندوز — v0.2.9 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [راهنمای فنی و بنچمارک واقعی](TECHNICAL.md)
 
 **شروع با برنامه گرافیکی:** فایل ZIP را استخراج کنید و روی `launchboost-gui.exe` دوبار کلیک کنید. به پایتون یا ترمینال نیازی نیست. [راهنمای برنامه گرافیکی](GUI.md). · [نمای واقعی برنامه در ویندوز](GUI.md#actual-windows-interface)
+
+![LaunchBoost RS v0.2.9 — Live Boost](docs/launchboost-v0.2.9-window.png)
 
 ## چرا امتحانش کنی؟
 
@@ -21,7 +23,7 @@
 - مقایسه سرعت قبل و بعد روی سیستم خودت.
 - رایگان، متن‌باز و ساخته‌شده با Rust؛ بدون تغییر دائمی سیستم یا سرویس پس‌زمینه.
 
-## شروع کار
+## تست اختیاری با خط فرمان
 
 فایل ZIP ویندوز ۶۴ بیتی را از لینک بالا دانلود و استخراج کن. PowerShell را در همان پوشه باز کن و مسیر نمونه را با فایل اجرایی برنامه جایگزین کن؛ بین تست‌ها برنامه را ببند.
 

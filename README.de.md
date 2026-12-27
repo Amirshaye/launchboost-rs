@@ -1,6 +1,6 @@
 # LaunchBoost RS — Windows-Startoptimierer für Anwendungen
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -8,11 +8,13 @@
 
 ## Weniger warten. Mehr erledigen.
 
-Möchten Sie Windows-Programme schneller öffnen? Messen Sie den Start und finden Sie heraus, ob das Vorbereiten der Dateien auf Ihrem PC hilft.
+**LaunchBoost öffnen und minimieren.** Starten Sie Programme und Spiele wie gewohnt. Bei hoher CPU-Auslastung gibt Live Boost geeigneten neuen Prozessen kurzzeitig mehr Priorität. Eine Liste der Anwendungen ist nicht nötig.
 
-**[⬇ Für Windows herunterladen — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technischer Leitfaden und echte Benchmarks](TECHNICAL.md)
+**[⬇ Für Windows herunterladen — v0.2.9 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technischer Leitfaden und echte Benchmarks](TECHNICAL.md)
 
 **Desktop-App starten:** ZIP-Datei entpacken und `launchboost-gui.exe` doppelklicken. Python oder ein Terminal sind nicht erforderlich. [Desktop-Anleitung](GUI.md). · [Windows-Oberfläche ansehen](GUI.md#actual-windows-interface)
+
+![LaunchBoost RS v0.2.9 — Live Boost](docs/launchboost-v0.2.9-window.png)
 
 ## Warum ausprobieren?
 

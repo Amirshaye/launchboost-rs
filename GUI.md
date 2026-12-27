@@ -15,11 +15,15 @@ The v0.2.5 and later desktop interface provides a responsive glass-style dashboa
 
 When the CPU is busy, Live Boost gives eligible new processes up to five seconds of Above Normal scheduling priority. Other CPU-heavy work may slow down briefly. Windows can deny a change. Very short launches and launches through detached helpers can be missed. Use the manual panels below only when you want to measure an app or experiment with file preparation.
 
+## Integrated window controls
+
+The glass header in v0.2.9 replaces the standard Windows title bar. Drag the logo or a blank part of the header to move the window. Double-click there to maximize or restore. Use the three controls at the right to minimize, maximize or restore, and close. Drag a window edge or corner to resize. Minimize to leave Live Boost running, or close to stop it. Right-click the header for the system menu.
+
 ## Actual Windows interface
 
-![LaunchBoost RS v0.2.8 on Windows with Live Boost enabled](docs/launchboost-v0.2.8-window.png)
+![LaunchBoost RS v0.2.9 on Windows with Live Boost enabled](docs/launchboost-v0.2.9-window.png)
 
-Native Windows v0.2.8 capture at the tested DPI. The empty chart is intentional until measurements are available.
+Native Windows v0.2.9 capture at the tested DPI. The empty chart is intentional until measurements are available.
 
 The [v0.2.4 Windows capture](https://github.com/Amirshaye/launchboost-rs/blob/371f12a7dd5a48d87f95ae8530b75126af1bc18e/docs/launchboost-v0.2.4-window.png) is historical. The new dashboard retains the same functional controls and adds live measurements. Once no pairs have been measured, the chart is empty, not simulated.
 
