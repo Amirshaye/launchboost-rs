@@ -899,6 +899,15 @@ mod win {
                 0
             }
             WM_SIZE=>{
+                // Only change the timer after UI initialization. A minimized
+                // launcher doesn't need a 20Hz UI poll; the live monitor has
+                // its own worker, independent of dashboard painting.
+                if STATE.with(|s|s.borrow().is_some()) {
+                    let interval=if wparam==1 {250}else{50};
+                    // On failure the original timer (if still present) is
+                    // sufficient; retry when the window changes state again.
+                    let _=unsafe{SetTimer(hwnd,1,interval,0)};
+                }
                 if wparam!=1 {
                     reflow(hwnd);
                     let maximize=unsafe{GetDlgItem(hwnd,ID_MAX as i32)};

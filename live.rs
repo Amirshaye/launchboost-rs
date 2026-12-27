@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 type Handle = isize;
 const NORMAL: u32 = 0x20;
 const ABOVE: u32 = 0x8000;
-const MAX_ACTIVE: usize = 4;
 const RECENT: Duration = Duration::from_secs(3);
+const MAX_ROOTS: usize = 64;
+const WAIT_TIMEOUT: u32 = 258;
+const QUERY_SYNC: u32 = 0x101000;
 const TICKS_PER_SEC: u64 = 10_000_000;
 
 #[repr(C)]
@@ -56,6 +58,26 @@ struct Owned(Handle);
 impl Drop for Owned {
     fn drop(&mut self) { unsafe { CloseHandle(self.0); } }
 }
+impl Owned {
+    fn alive(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0 as *mut _,0) == WAIT_TIMEOUT }
+    }
+}
+
+/// A root is the actual process object, not just a reusable PID. Keep a
+/// query-only handle to the shell/foreground/launcher and verify its birth.
+struct Root { process: Arc<Owned>, created: u64, seen: Instant }
+impl Root {
+    fn capture(pid: u32, account: (u64,u32,u32), now: Instant) -> Option<Self> {
+        if pid == 0 { return None; }
+        let h = unsafe { OpenProcess(QUERY_SYNC,0,pid) };
+        if h == 0 { return None; }
+        let process = Arc::new(Owned(h));
+        if !process.alive() || logon(h) != Some(account) { return None; }
+        let created = born(h)?;
+        Some(Self { process, created, seen: now })
+    }
+}
 
 fn clock() -> u64 {
     let mut t = FileTime::default();
@@ -78,9 +100,7 @@ fn usage() -> Option<(u64,u64)> {
 }
 fn busy(previous:(u64,u64), current:(u64,u64)) -> bool {
     // GetSystemTimes includes idle time in kernel time.
-    let total = current.1.saturating_sub(previous.1);
-    let idle = current.0.saturating_sub(previous.0);
-    total > 0 && idle <= total * 35 / 100
+    live_policy::cpu_busy(previous,current)
 }
 
 fn logon(h: Handle) -> Option<(u64,u32,u32)> {
@@ -120,13 +140,17 @@ fn processes() -> Option<Vec<(u32,u32)>> {
     Some(out)
 }
 
-struct Lease { process: Owned, started: Instant, sampled: Instant, cpu: u64, pending: bool, restoring: bool }
+struct Lease { process: Arc<Owned>, started: Instant, sampled: Instant, cpu: u64, pending: bool, restoring: bool }
 impl Lease {
     fn should_retain(&mut self, now: Instant, loaded: bool) -> bool {
         let age = now.saturating_duration_since(self.started);
         let elapsed = now.saturating_duration_since(self.sampled);
         if !loaded || age >= live_policy::MAX_LEASE { return false; }
         if elapsed < live_policy::SAMPLE { return true; }
+        // If another app or the user has since changed the priority, give up
+        // ownership. Don't hold a slot or later overwrite their choice.
+        let class=unsafe { GetPriorityClass(self.process.0) };
+        if class!=0 && class!=ABOVE { self.pending=false; return false; }
         // During probation, refresh the sample too, so continuation is
         // based on current activity and not a burst at process start.
         let Some(cpu) = cpu_time(self.process.0) else { return false; };
@@ -161,10 +185,11 @@ struct Watch {
     account: (u64,u32,u32),
     start: u64,
     me: u32,
-    parent: u32,
+    parent: Option<(u32,Root)>,
     known: HashSet<u32>,
-    roots: HashMap<u32,Instant>,
+    roots: HashMap<u32,Root>,
     leases: Vec<Lease>,
+    max_active: usize,
     stats: Stats,
 }
 impl Watch {
@@ -172,28 +197,52 @@ impl Watch {
         let me = std::process::id();
         let account = logon(-1).ok_or("Unable to verify interactive logon.")?;
         let list = processes().ok_or("Windows process enumeration unavailable.")?;
-        let parent = list.iter().find(|p|p.0==me).map_or(0,|p|p.1);
+        let parent = list.iter().find(|p|p.0==me).and_then(|p|
+            Root::capture(p.1,account,Instant::now()).map(|r|(p.1,r)));
         let known = list.into_iter().map(|p|p.0).collect();
+        let max_active=live_policy::lease_slots(thread::available_parallelism().map_or(1,|n|n.get()));
         Ok(Self { account,start:clock(),me,parent,known,roots:HashMap::new(),
-            leases:Vec::with_capacity(MAX_ACTIVE),stats:Stats{running:true,..Stats::default()} })
+            leases:Vec::with_capacity(max_active),max_active,stats:Stats{running:true,..Stats::default()} })
+    }
+    fn insert_root(&mut self, pid: u32, root: Root) {
+        if self.roots.len() >= MAX_ROOTS && !self.roots.contains_key(&pid) {
+            if let Some(oldest) = self.roots.iter().min_by_key(|(_,r)|r.seen).map(|(p,_)|*p) {
+                self.roots.remove(&oldest);
+            }
+        }
+        self.roots.insert(pid,root);
     }
     fn remember(&mut self, window: Handle, now:Instant) {
         let mut pid = 0;
-        if window != 0 && unsafe { GetWindowThreadProcessId(window,&mut pid) } != 0 && pid != self.me {
-            self.roots.insert(pid, now);
+        if window == 0 || unsafe { GetWindowThreadProcessId(window,&mut pid) } == 0
+            || pid == 0 || pid == self.me { return; }
+        if let Some(root) = self.roots.get_mut(&pid) {
+            if root.process.alive() { root.seen = now; return; }
         }
+        if let Some(root) = Root::capture(pid,self.account,now) { self.insert_root(pid,root); }
     }
-    fn boost(&mut self, pid:u32, now:Instant) {
-        if self.leases.len() >= MAX_ACTIVE || pid==0 || pid==self.me {return;}
+    fn root_birth(&self, pid: u32) -> Option<u64> {
+        if let Some((id,parent)) = &self.parent {
+            if *id == pid && parent.process.alive() { return Some(parent.created); }
+        }
+        self.roots.get(&pid).filter(|r|r.process.alive()).map(|r|r.created)
+    }
+    fn boost(&mut self, pid:u32, now:Instant, parent_birth:Option<u64>) {
+        if pid==0 || pid==self.me {return;}
         // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION.
         // No memory access, debug privilege or escalation if access is denied.
         let h = unsafe { OpenProcess(0x101200,0,pid) };
         if h==0 { return; }
-        let process = Owned(h);
+        let process = Arc::new(Owned(h));
         let Some(created) = born(h) else { return };
-        if created < self.start || !matches!(clock().checked_sub(created),Some(age) if age <= TICKS_PER_SEC)
+        if !process.alive() || created < self.start
+            || parent_birth.is_some_and(|parent|created<parent)
+            || !matches!(clock().checked_sub(created),Some(age) if age <= TICKS_PER_SEC)
             || logon(h) != Some(self.account) {return;}
-        self.roots.insert(pid,now);
+        // Register eligible descendants even when the lease cap is reached.
+        // Later children may still be useful, but they never exceed the CPU-scaled cap.
+        self.insert_root(pid,Root{process:Arc::clone(&process),created,seen:now});
+        if self.leases.len() >= self.max_active {return;}
         // SAFETY: only touch new, same-logon, normal-class children.
         let Some(cpu) = cpu_time(h) else { return; };
         if unsafe { GetPriorityClass(h) == NORMAL && SetPriorityClass(h,ABOVE) != 0 } {
@@ -212,22 +261,24 @@ impl Watch {
             self.stats.errors+=1;
             true
         });
-        self.roots.retain(|_,t|now.duration_since(*t)<RECENT);
+        self.roots.retain(|_,r|now.saturating_duration_since(r.seen)<RECENT && r.process.alive());
+        if self.parent.as_ref().is_some_and(|(_,r)|!r.process.alive()) { self.parent=None; }
         self.remember(unsafe{GetForegroundWindow()},now);
         if loaded {
             self.remember(unsafe{GetShellWindow()},now);
             if let Some(list)=processes() {
                 self.stats.scans+=1;
-                let mut next=HashSet::with_capacity(list.len());
-                for &(pid,parent) in &list {
-                    next.insert(pid);
-                    if !self.known.contains(&pid) && parent!=0 && parent!=self.me
-                        && (parent==self.parent || self.roots.contains_key(&parent)) {
-                        self.boost(pid,now);
-                    }
-                }
-                // Do not keep trusting the PID of a parent that exited.
-                if !next.contains(&self.parent) {self.parent=0;}
+                let next:HashSet<u32> = list.iter().map(|(pid,_)|*pid).collect();
+                let candidates = list.into_iter().filter(|(pid,parent)|
+                    !self.known.contains(pid) && *parent!=0 && *parent!=self.me).collect();
+                // Snapshot order is unspecified; resolve descendants even if
+                // the child is listed first, with a fixed generation limit.
+                live_policy::visit_launch_tree(candidates, |pid,parent| {
+                    if let Some(created)=self.root_birth(parent) {
+                        self.boost(pid,now,Some(created));
+                        true
+                    } else { false }
+                });
                 self.known=next;
             } else {self.stats.errors+=1;}
         }
@@ -259,10 +310,15 @@ impl Monitor {
                 watch.tick(last_busy.is_some_and(|t|t.elapsed()<Duration::from_millis(600)));
                 if let Ok(mut out)=state.lock(){*out=watch.stats;}
             }
-            for lease in &mut watch.leases {
-                if !lease.restore() {watch.stats.errors+=1;}
+            // A transient Windows API error at shutdown should not leak a
+            // priority lease. Retry boundedly; never block the UI indefinitely.
+            for attempt in 0..5 {
+                watch.leases.retain_mut(|lease| !lease.restore());
+                if watch.leases.is_empty() { break; }
+                if attempt<4 { thread::sleep(Duration::from_millis(20)); }
             }
-            watch.stats.active=0;
+            watch.stats.active=watch.leases.len();
+            watch.stats.errors=watch.stats.errors.saturating_add(watch.stats.active as u64);
             watch.stats.running=false;
             watch.stats
         }).map_err(|_|"Could not start Live Boost.")?;
@@ -306,11 +362,11 @@ mod tests {
         assert!(processes().unwrap().contains(&(pid,watch.me)));
         assert!(logon(h)==Some(watch.account));
         let class=unsafe{GetPriorityClass(h)};
-        eprintln!("test child class {class}, parent present {}, age {:?}",watch.parent!=0,clock().checked_sub(born(h).unwrap()));
+        eprintln!("test child class {class}, parent present {}, age {:?}",watch.parent.is_some(),clock().checked_sub(born(h).unwrap()));
         assert_eq!(class,NORMAL);
         {
             std::thread::sleep(Duration::from_millis(70));
-            watch.boost(pid,Instant::now());
+            watch.boost(pid,Instant::now(),None);
             assert_eq!(watch.stats.boosted,1,"{}",std::io::Error::last_os_error());
             assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
             // A load drop must release the lease without waiting 12 seconds.
@@ -318,7 +374,7 @@ mod tests {
             assert_eq!(watch.stats.active,0);
             assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
             // Explicit shutdown also restores a CPU-contended lease.
-            watch.boost(pid,Instant::now());
+            watch.boost(pid,Instant::now(),None);
             assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
             drop(watch);
             assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
@@ -326,6 +382,19 @@ mod tests {
         drop(process);
         drop(child.stdin.take());
         child.wait().unwrap();
+    }
+    #[test]
+    fn captured_root_stops_authorizing_on_process_exit() {
+        use std::{process::{Command, Stdio},os::windows::process::CommandExt};
+        let account=logon(-1).unwrap();
+        let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
+            .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let root=Root::capture(child.id(),account,Instant::now()).unwrap();
+        assert!(root.process.alive());
+        assert_eq!(born(root.process.0),Some(root.created));
+        drop(child.stdin.take()); child.wait().unwrap();
+        assert!(!root.process.alive());
     }
     #[test]
     fn current_token_is_queryable() {
