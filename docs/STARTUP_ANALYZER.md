@@ -124,3 +124,9 @@ load and switches its monitor on/off for each arm. The baseline then contains
 a disabled dashboard rather than no dashboard; do not pool this measurement
 with the ordinary comparison. It isolates the effect of repeatedly starting
 the entire dashboard under load. It still cannot prove a causal bottleneck.
+
+Use `--settled` for an explicitly preconditioned-pressure diagnostic. The
+first loaded **OFF** workload is recorded in `transition_probes` before the
+balanced comparison begins. It is not discarded or reported as a paired
+result. This measurement is different from the normal comparison, which
+includes the first loaded trial; retain both results and label them separately.

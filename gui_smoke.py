@@ -248,3 +248,6 @@ if os.getenv("GITHUB_ACTIONS")=="true":
     subprocess.run([sys.executable,str(runner),"--gui",str(gui),"--output",
                     str(bench_root.with_name("synthetic-resident")),
                     "--resident","--first-loaded-arm","on"],check=True,timeout=140)
+    subprocess.run([sys.executable,str(runner),"--gui",str(gui),"--output",
+                    str(bench_root.with_name("synthetic-settled")),
+                    "--settled","--first-loaded-arm","on"],check=True,timeout=140)

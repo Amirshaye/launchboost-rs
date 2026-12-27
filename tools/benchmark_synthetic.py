@@ -133,6 +133,8 @@ def main():
     parser.add_argument("--seed",type=int,default=4809)
     parser.add_argument("--resident",action="store_true",
                         help="diagnostic: keep one dashboard and switch only the monitor on/off")
+    parser.add_argument("--settled",action="store_true",
+                        help="separate diagnostic: record the first loaded OFF probe before steady-state pairs")
     args=parser.parse_args()
     if os.name!="nt" or (os.getenv("GITHUB_ACTIONS")!="true" and not args.allow_cpu_load):
         parser.error("Windows CI or explicitly authorized idle local machine only")
@@ -147,7 +149,8 @@ def main():
     report=dict(method="fixed zlib CPU work from external process start to successful exit, no app/window readiness",
                 gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=8,seed=args.seed,first_loaded_arm=args.first_loaded_arm,
                 comparison="resident dashboard (monitor on vs off)" if args.resident else "fresh dashboard vs no dashboard",
-                status="in_progress",rows=[])
+                pressure_state="preconditioned by separate first-loaded probe" if args.settled else "includes first loaded trial",
+                status="in_progress",transition_probes=[],rows=[])
     try:
         # Calibrate once on this runner, then freeze the CPU workload for all
         # compared arms. The calibration is not part of the performance result.
@@ -165,6 +168,15 @@ def main():
                 order=balanced_order(8,args.seed+count, args.first_loaded_arm=="on" if count else True)
                 root=args.output/f"pressure-{count}";root.mkdir()
                 with pressure(count,root) as workers:
+                    if count and args.settled:
+                        # Predeclared, separate transition measurement. Keep
+                        # its full result; never silently drop a slow sample.
+                        row=trial(probe,loops,resident,workers)
+                        row.update(workers=count,enabled=False,kind="first-loaded-transition")
+                        report["transition_probes"].append(row)
+                        report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+                        print(json.dumps({k:v for k,v in row.items() if k!="priority_cpu_timeline"}),flush=True)
+                        time.sleep(.15)
                     for pair,first in enumerate(order):
                         for enabled in (first,not first):
                             if resident:
