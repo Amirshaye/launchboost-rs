@@ -249,7 +249,7 @@ mod win {
             for h in [c.measure,c.warm,c.prepare,c.calibrate] {enable(h,!busy&&has_path&&!active);}
             enable(c.next,!busy&&next.is_some());
             enable(c.finish,!busy&&active);enable(c.save,!busy&&complete);
-            enable(c.clear,!busy&&!active);enable(c.cache_options,!busy&&has_path&&!active);
+            enable(c.clear,!busy&&!active);enable(c.cache_options,!busy&&!active);
             let cache_label=if preparation.assets.is_empty()&&!preparation.neighbors&&preparation.budget_mib==64&&preparation.warm_ms==1500{"Cache options".to_owned()}else{format!("Cache: {} files",preparation.assets.len())};text(c.cache_options,&cache_label);enable(c.profile_pick,!busy&&has_path&&!active);enable(c.adaptive,!busy&&has_path&&!active&&(profile.is_some()||learning));
             if let Some(path)=profile{selected_text(c.profile_path,&path);}else{text(c.profile_path,if learning{"Auto Learn: enabled"}else{"No saved profile selected"});}
             text(c.finish,if active&&next.is_none(){"Finish"}else{"Cancel"});
@@ -395,48 +395,85 @@ mod win {
         assert_eq!(selected_assets_buffer(&input).unwrap(),vec![PathBuf::from(r"C:\Folder with spaces\asset one.bin"),PathBuf::from(r"C:\Folder with spaces\asset two.dll")]);
     }
     fn cache_options_menu(hwnd:Handle){
-        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.standby_worker.is_none()&&st.calibration.is_none()&&st.selected.is_some()).map(|st|(st.controls,st.preparation.clone(),st.learning,st.standby_estimate,st.smart_profile.is_some(),st.cache_worker.is_some())));
-        let Some((c,p,learning,standby_estimate,has_smart,cache_running))=state else{return};
+        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.standby_worker.is_none()&&st.calibration.is_none())
+            .map(|st|(st.controls,st.preparation.clone(),st.learning,st.standby_estimate,st.smart_profile.is_some(),st.cache_worker.is_some(),st.selected.is_some())));
+        let Some((c,p,learning,standby_estimate,has_smart,cache_running,has_path))=state else{return};
         let menu=unsafe{CreatePopupMenu()};if menu==0{return}
-        let item=|label:&str,id:usize,checked:bool,disabled:bool|unsafe{AppendMenuW(menu,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())};
-        item("Add selected application files…",201,false,false);
-        item("Review selected files…",202,false,p.assets.is_empty());
-        item("Clear selected files (not from disk)",203,false,p.assets.is_empty());
-        item("Include adjacent DLLs",204,p.neighbors,false);
-        unsafe{AppendMenuW(menu,0x800,0,null());}
-        for (i,v) in [16,32,64,128,256,512].into_iter().enumerate(){item(&format!("Cache budget: {v} MiB"),210+i,p.budget_mib==v,false);}
-        unsafe{AppendMenuW(menu,0x800,0,null());}
-        for (i,v) in [500,1500,5000].into_iter().enumerate(){item(&format!("Preparation time limit: {v} ms"),220+i,p.warm_ms==v,false);}
-        item("Reset cache options",230,false,false);
-        unsafe{AppendMenuW(menu,0x800,0,null());}
-        item("Auto Learn: save and reuse verified local profiles",231,learning,false);
-        unsafe{AppendMenuW(menu,0x800,0,null());}
-        item("Smart Standby: start selected app now…",240,false,cache_running);
-        item("Smart Standby: check tracked process",241,false,false);
-        item("Smart Standby: detach tracking (leave app open)",242,false,false);
-        for (i,v) in [2,4,8,16].into_iter().enumerate(){item(&format!("Standby peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
-        unsafe{AppendMenuW(menu,0x800,0,null());}
-        item("Smart Cache: learn mapped modules from standby…",250,false,cache_running);
-        item("Smart Cache: warm once when idle (up to 5 min)",251,false,cache_running||!has_smart);
-        item("Smart Cache: cancel armed warm",252,false,!cache_running);
-        item("Smart Cache: forget this local session profile",253,false,!has_smart||cache_running);
-        item("Smart Cache: save private profile to new file…",254,false,!has_smart||cache_running);
-        item("Smart Cache: load matching local profile…",255,false,cache_running);
+        let item=|target:Handle,label:&str,id:usize,checked:bool,disabled:bool|unsafe{
+            AppendMenuW(target,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())
+        };
+        let section=|label:&str|->Option<Handle>{
+            let child=unsafe{CreatePopupMenu()};if child==0{return None}
+            if unsafe{AppendMenuW(menu,0x10,child as usize,wide(label).as_ptr())}==0 {
+                unsafe{DestroyMenu(child);}return None;
+            }
+            Some(child)
+        };
+        item(menu,"Auto Learn: local evidence + session launch suggestions",231,learning,false);
+        item(menu,"Performance history for selected app",256,false,!has_path);
+        let suggestions=if learning{LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.suggestions()).unwrap_or_default())}else{vec![]};
+        if let Some(recent)=section("Observed foreground launches (session only)"){
+            if suggestions.is_empty(){item(recent,if learning{"No new foreground launches observed"}else{"Enable Auto Learn first"},299,false,true);}
+            for (i,suggestion) in suggestions.iter().enumerate(){
+                let name=suggestion.executable.file_name().map(|n|n.to_string_lossy()).unwrap_or_default();
+                let label:String=name.chars().take(48).collect();
+                item(recent,&format!("{} · {} observed",label.replace('&',"&&"),suggestion.observed_launches),300+i,false,false);
+            }
+        }
+        if let Some(cache)=section("Cache preparation settings"){
+            item(cache,"Add selected application files…",201,false,!has_path);
+            item(cache,"Review selected files…",202,false,!has_path||p.assets.is_empty());
+            item(cache,"Clear selected files (not from disk)",203,false,!has_path||p.assets.is_empty());
+            item(cache,"Include adjacent DLLs",204,p.neighbors,!has_path);
+            unsafe{AppendMenuW(cache,0x800,0,null());}
+            for (i,v) in [16,32,64,128,256,512].into_iter().enumerate(){item(cache,&format!("Cache budget: {v} MiB"),210+i,p.budget_mib==v,!has_path);}
+            unsafe{AppendMenuW(cache,0x800,0,null());}
+            for (i,v) in [500,1500,5000].into_iter().enumerate(){item(cache,&format!("Preparation time limit: {v} ms"),220+i,p.warm_ms==v,!has_path);}
+            item(cache,"Reset cache options",230,false,!has_path);
+        }
+        if let Some(standby)=section("Smart Standby"){
+            item(standby,"Start selected app now…",240,false,!has_path||cache_running);
+            item(standby,"Check tracked process",241,false,false);
+            item(standby,"Detach tracking (leave app open)",242,false,false);
+            for (i,v) in [2,4,8,16].into_iter().enumerate(){item(standby,&format!("Peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
+        }
+        if let Some(cache)=section("Smart Cache"){
+            item(cache,"Learn mapped modules from standby…",250,false,!has_path||cache_running);
+            item(cache,"Warm once when idle (up to 5 min)",251,false,cache_running||!has_smart);
+            item(cache,"Cancel armed warm",252,false,!cache_running);
+            item(cache,"Forget this local session profile",253,false,!has_smart||cache_running);
+            item(cache,"Save private profile to new file…",254,false,!has_smart||cache_running);
+            item(cache,"Load matching local profile…",255,false,!has_path||cache_running);
+        }
         let mut rect=Rect{left:0,top:0,right:0,bottom:0};
         if unsafe{GetWindowRect(c.cache_options,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
         let choice=unsafe{TrackPopupMenu(menu,0x0100|0x0080,rect.left,rect.bottom,0,hwnd,null())};
         unsafe{DestroyMenu(menu);}
         if choice==0{return}
+        if choice==256{performance_history();return}
+        if (300..=307).contains(&choice){
+            let Some(suggestion)=suggestions.get((choice-300) as usize) else{return};
+            let path=suggestion.executable.clone();
+            if !path.is_file(){text(c.result,"The observed executable is no longer available.");return}
+            cancel_smart_cache();
+            selected_text(c.path,&path);
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);st.profile=None;st.preparation=PreparationOptions::default();st.smart_profile=None;});
+            text(c.cwd,"");text(c.arguments,"");refresh_controls();
+            text(c.result,"Selected from observed foreground launches. Choose a measurement or explicit standby action; no application started.");
+            return
+        }
         if (250..=255).contains(&choice){smart_cache_action(hwnd,choice as usize);return}
         if (240..=247).contains(&choice) {
             standby_menu_action(hwnd,choice as usize);return
         }
         if choice==231{
             let enabled=STATE.with(|s|{let mut guard=s.borrow_mut();let st=guard.as_mut().unwrap();st.learning=!st.learning;st.learning});
-            text(c.result,if enabled{"Auto Learn enabled for this session. Completed matching calibration will be saved locally. Launch profile reuses verified evidence. No applications start automatically."}
-                else{"Auto Learn disabled. Saved evidence stays on this computer; no automatic lookup."});
+            LIVE.with(|slot|if let Some(m)=slot.borrow().as_ref(){m.set_learning(enabled);});
+            text(c.result,if enabled{"Auto Learn enabled for this session. Completed matching calibration will be saved locally. New sampled foreground launches produce in-memory suggestions only (no command lines or uploads). No applications start automatically."}
+                else{"Auto Learn disabled. Saved evidence stays local; session suggestions are cleared, no automatic lookup."});
             refresh_controls();return
         }
+        if !has_path{return}
         if choice==202{
             let summary=p.assets.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\r\n");
             unsafe{MessageBoxW(hwnd,wide(&summary).as_ptr(),wide("Selected application files").as_ptr(),0);}
@@ -472,7 +509,7 @@ mod win {
     fn standby_menu_action(hwnd:Handle,choice:usize){
         let data=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;
             if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None;}
-            Some((st.controls,st.selected.clone()?,Arc::clone(&st.standby),st.standby_estimate))});
+            Some((st.controls,st.selected.clone(),Arc::clone(&st.standby),st.standby_estimate))});
         let Some((c,path,controller,estimate))=data else{return};
         if (244..=247).contains(&choice){
             let v=[2,4,8,16][choice-244];
@@ -497,6 +534,7 @@ mod win {
             else{text(c.result,"Standby controller unavailable.");}return
         }
         if choice!=240{return}
+        let Some(path)=path else{text(c.result,"Select a trusted application first.");return};
         let prompt=format!("Start this trusted application normally now, without the launch arguments?\r\n\r\n{}\r\n\r\nEstimated peak RAM: {estimate} GiB. It stays open until you close it. This is earlier preparation, not faster closed-to-ready launch.",path.display());
         if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Start Smart Standby now?").as_ptr(),0x124)}!=6{return;}
         let (tx,rx)=mpsc::channel();
@@ -913,7 +951,7 @@ mod win {
 
         }
         let middle=(left+right)/2;
-        let status=if stale{"Settings changed"}else if series.len()==8{"Complete"}else if active{"In progress"}else{"Standby"};
+        let status=if stale{"Settings changed"}else if series.len()==8{"Complete"}else if active{"In progress"}else{"Not measured"};
         draw_label(dc,Rect{left:r.left,top:bottom+3,right:left,bottom:r.bottom-2},status,
             if branded {if active || series.len()==8 {CYAN}else{rgb(255,210,129)}}else{ink},0x25);
         draw_label(dc,Rect{left,top:r.top+8,right:middle,bottom:top},"● Normal total (ms)",c1,0x25);
@@ -1142,7 +1180,7 @@ mod win {
             }
         }
         match launchboost::live::Monitor::start() {
-            Ok(m)=>{LIVE.with(|slot|slot.replace(Some(m)));live_status();}
+            Ok(m)=>{m.set_learning(STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.learning)));LIVE.with(|slot|slot.replace(Some(m)));live_status();}
             Err(e)=>{text(c.live,"Live Boost unavailable · Retry");text(c.result,e);}
         }
     }
@@ -1408,7 +1446,7 @@ mod win {
         refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         if args.is_empty() {
-            text(c.result,"Live Boost works while this window is open or minimized. Start apps and games as usual.\r\nWhen the CPU is busy, eligible new launches get temporary Above Normal priority, up to 12 seconds only under sustained CPU activity.\r\nClick Live Boost to switch it off. The file picker is only for manual tests.");
+            text(c.result,"Live Boost works while this window is open or minimized. Start apps and games as usual.\r\nWhen the CPU is busy, eligible new launches get temporary Above Normal priority, up to 12 seconds only under sustained CPU activity.\r\nClick Live Boost to switch it off. Cache options contains opt-in standby, learning and module cache tools.");
             switch_live();
         }
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}

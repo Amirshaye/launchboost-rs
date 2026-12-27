@@ -2,9 +2,10 @@
 //! Observe new interactive children during contention. Own each priority change
 //! through a process HANDLE, never through a PID that could later be recycled.
 use std::collections::{HashMap, HashSet};
-use crate::{live_policy,render_policy};
+use crate::{live_policy,render_policy,usage_learning::UsageHistory};
+pub use crate::usage_learning::Suggestion;
 use std::mem::{size_of, zeroed};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex,atomic::{AtomicBool,Ordering}};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,10 +36,12 @@ extern "system" {
     fn Process32FirstW(snapshot: Handle, entry: *mut Entry) -> i32;
     fn Process32NextW(snapshot: Handle, entry: *mut Entry) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn QueryFullProcessImageNameW(process:Handle,flags:u32,path:*mut u16,size:*mut u32)->i32;
     fn GetProcessTimes(h: Handle, born: *mut FileTime, end: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
     fn GetPriorityClass(h: Handle) -> u32;
     fn SetPriorityClass(h: Handle, class: u32) -> i32;
     fn CloseHandle(h: Handle) -> i32;
+    fn GetActiveProcessorGroupCount()->u16;
     fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
     fn GetSystemTimePreciseAsFileTime(t: *mut FileTime);
     fn WaitForSingleObject(h: *mut std::ffi::c_void, ms: u32) -> u32;
@@ -96,7 +99,8 @@ pub(crate) fn cpu_time(h: Handle) -> Option<u64> {
 }
 fn usage() -> Option<(u64,u64)> {
     let [mut i,mut k,mut u] = [FileTime::default(); 3];
-    (unsafe { GetSystemTimes(&mut i,&mut k,&mut u) } != 0).then_some((i.ticks(), k.ticks()+u.ticks()))
+    if unsafe { GetSystemTimes(&mut i,&mut k,&mut u) } == 0 {return None;}
+    Some((i.ticks(),k.ticks().checked_add(u.ticks())?))
 }
 fn busy(previous:(u64,u64), current:(u64,u64)) -> bool {
     // GetSystemTimes includes idle time in kernel time.
@@ -137,7 +141,10 @@ fn processes() -> Option<Vec<ProcessEntry>> {
     let mut out = Vec::with_capacity(256);
     loop {
         out.push(ProcessEntry{pid:e.pid,parent:e.parent,render_hint:render_policy::render_hint(&e.name)});
-        if unsafe { Process32NextW(snapshot.0,&mut e) } == 0 { break; }
+        if unsafe { Process32NextW(snapshot.0,&mut e) } == 0 {
+            if std::io::Error::last_os_error().raw_os_error()!=Some(18){return None;}
+            break;
+        }
     }
     Some(out)
 }
@@ -184,7 +191,10 @@ impl RenderGuard {
                     // Wait for one sample, rather than take CPU time from a
                     // possibly active renderer during our initial observation.
                     probation=true;
-                }
+                }else{probation=true;}
+            }else{
+                // An inaccessible matching renderer is not proof of idle.
+                probation=true;
             }
         }
         let delay=if working {Some(render_policy::HOLD)} else if probation {Some(render_policy::SAMPLE)} else {None};
@@ -249,6 +259,8 @@ struct Watch {
     leases: Vec<Lease>,
     max_active: usize,
     render_guard: RenderGuard,
+    usage_history:UsageHistory,
+    usage_changed:bool,
     stats: Stats,
 }
 impl Watch {
@@ -261,7 +273,7 @@ impl Watch {
         let known = list.into_iter().map(|p|p.pid).collect();
         let max_active=live_policy::lease_slots(thread::available_parallelism().map_or(1,|n|n.get()));
         Ok(Self { account,start:clock(),me,parent,known,roots:HashMap::new(),
-            leases:Vec::with_capacity(max_active),max_active,render_guard:RenderGuard::default(),stats:Stats{running:true,..Stats::default()} })
+            leases:Vec::with_capacity(max_active),max_active,render_guard:RenderGuard::default(),usage_history:UsageHistory::default(),usage_changed:false,stats:Stats{running:true,..Stats::default()} })
     }
     fn insert_root(&mut self, pid: u32, root: Root) {
         if self.roots.len() >= MAX_ROOTS && !self.roots.contains_key(&pid) {
@@ -271,14 +283,27 @@ impl Watch {
         }
         self.roots.insert(pid,root);
     }
-    fn remember(&mut self, window: Handle, now:Instant) {
+    fn remember(&mut self, window: Handle, now:Instant)->Option<u32> {
         let mut pid = 0;
         if window == 0 || unsafe { GetWindowThreadProcessId(window,&mut pid) } == 0
-            || pid == 0 || pid == self.me { return; }
+            || pid == 0 || pid == self.me { return None; }
         if let Some(root) = self.roots.get_mut(&pid) {
-            if root.process.alive() { root.seen = now; return; }
+            if root.process.alive() { root.seen = now; return Some(pid); }
         }
-        if let Some(root) = Root::capture(pid,self.account,now) { self.insert_root(pid,root); }
+        if let Some(root) = Root::capture(pid,self.account,now) { self.insert_root(pid,root);Some(pid) }else{None}
+    }
+    fn observe_foreground_launch(&mut self,pid:u32,now:u64){
+        use std::os::windows::ffi::OsStringExt;
+        let Some(root)=self.roots.get(&pid) else{return};
+        if !root.process.alive()||!self.usage_history.should_query(pid,root.created,now){return;}
+        let mut buffer=vec![0u16;32768];let mut len=buffer.len() as u32;
+        // Query the already same-logon verified live process object, never
+        // read its command line, memory, or any of its documents.
+        let exe=if unsafe{QueryFullProcessImageNameW(root.process.0,0,buffer.as_mut_ptr(),&mut len)}!=0
+            &&len>0&&(len as usize)<buffer.len(){
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len as usize]))
+        }else{std::path::PathBuf::new()};
+        self.usage_changed|=self.usage_history.record(pid,root.created,now,exe);
     }
     fn root_birth(&self, pid: u32) -> Option<u64> {
         if let Some((id,parent)) = &self.parent {
@@ -309,7 +334,7 @@ impl Watch {
             self.stats.boosted+=1;
         }
     }
-    fn tick(&mut self, loaded:bool) {
+    fn tick(&mut self, loaded:bool, learning:bool) {
         let now = Instant::now();
         self.stats.busy=loaded;
         let snapshot=if loaded {processes()} else {None};
@@ -337,9 +362,13 @@ impl Watch {
         });
         self.roots.retain(|_,r|now.saturating_duration_since(r.seen)<RECENT && r.process.alive());
         if self.parent.as_ref().is_some_and(|(_,r)|!r.process.alive()) { self.parent=None; }
-        self.remember(unsafe{GetForegroundWindow()},now);
+        let current=clock();
+        self.usage_changed|=self.usage_history.set_enabled(learning,current);
+        if let Some(pid)=self.remember(unsafe{GetForegroundWindow()},now) {
+            if learning{self.observe_foreground_launch(pid,current);}
+        }
         if loaded {
-            self.remember(unsafe{GetShellWindow()},now);
+            let _=self.remember(unsafe{GetShellWindow()},now);
             if let Some(list)=snapshot {
                 let next:HashSet<u32> = list.iter().map(|e|e.pid).collect();
                 let candidates = list.into_iter().filter(|e|
@@ -365,13 +394,19 @@ pub struct Monitor {
     stats: Arc<Mutex<Stats>>,
     stop: mpsc::Sender<()>,
     thread: Option<thread::JoinHandle<Stats>>,
+    learning:Arc<AtomicBool>,suggestions:Arc<Mutex<Vec<Suggestion>>>,
 }
 impl Monitor {
     pub fn start() -> Result<Self,&'static str> {
+        // GetSystemTimes may be scoped to one processor group on machines
+        // above 64 logical CPUs. Do not act on a partial load estimate.
+        if unsafe{GetActiveProcessorGroupCount()}!=1{return Err("Live Boost cannot verify whole-system CPU load on this processor-group configuration.");}
         let mut watch=Watch::new()?;
         let stats=Arc::new(Mutex::new(watch.stats));
         let state=Arc::clone(&stats);
         let (stop,rx)=mpsc::channel();
+        let learning=Arc::new(AtomicBool::new(false));let learn=Arc::clone(&learning);
+        let suggestions=Arc::new(Mutex::new(Vec::new()));let observed=Arc::clone(&suggestions);
         let mut previous=usage().ok_or("CPU sampling unavailable.")?;
         let worker=thread::Builder::new().name("launchboost-live".into()).spawn(move || {
             let mut last_busy=None::<Instant>;
@@ -382,7 +417,10 @@ impl Monitor {
                     if busy(previous,current) { last_busy=Some(Instant::now()); }
                     previous=current;
                 }
-                watch.tick(last_busy.is_some_and(|t|t.elapsed()<Duration::from_millis(600)));
+                watch.tick(last_busy.is_some_and(|t|t.elapsed()<Duration::from_millis(600)),learn.load(Ordering::Relaxed));
+                if std::mem::take(&mut watch.usage_changed) {
+                    if let Ok(mut list)=observed.lock(){*list=watch.usage_history.summary();}
+                }
                 if let Ok(mut out)=state.lock(){*out=watch.stats;}
             }
             // A transient Windows API error at shutdown should not leak a
@@ -397,7 +435,15 @@ impl Monitor {
             watch.stats.running=false;
             watch.stats
         }).map_err(|_|"Could not start Live Boost.")?;
-        Ok(Self{stats,stop,thread:Some(worker)})
+        Ok(Self{stats,stop,thread:Some(worker),learning,suggestions})
+    }
+    pub fn set_learning(&self,enabled:bool){
+        self.learning.store(enabled,Ordering::Relaxed);
+        if !enabled{if let Ok(mut rows)=self.suggestions.lock(){rows.clear();}}
+    }
+    pub fn suggestions(&self)->Vec<Suggestion>{
+        if !self.learning.load(Ordering::Relaxed){return Vec::new();}
+        self.suggestions.lock().map(|rows|rows.clone()).unwrap_or_default()
     }
     pub fn status(&self) -> Stats {
         let mut s=self.stats.lock().map(|v|*v).unwrap_or_default();
@@ -445,7 +491,7 @@ mod tests {
             assert_eq!(watch.stats.boosted,1,"{}",std::io::Error::last_os_error());
             assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
             // A load drop must release the lease without waiting 12 seconds.
-            watch.tick(false);
+            watch.tick(false,false);
             assert_eq!(watch.stats.active,0);
             assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
             // Explicit shutdown also restores a CPU-contended lease.
@@ -494,6 +540,29 @@ mod tests {
         drop(child.stdin.take()); child.wait().unwrap();
         guard.clear();
         assert!(guard.probes.is_empty());
+    }
+    #[test]
+    fn learning_queries_owned_process_once_and_clears_on_optout() {
+        use std::{process::{Command, Stdio},os::windows::process::CommandExt};
+        let mut watch=Watch::new().unwrap();
+        watch.usage_history.set_enabled(true,clock().saturating_sub(TICKS_PER_SEC));
+        let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
+            .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let pid=child.id();
+        let root=Root::capture(pid,watch.account,Instant::now()).unwrap();
+        watch.insert_root(pid,root);
+        // Owned process observation through the same query function used by
+        // foreground sampling; no user launch and no focus stealing.
+        watch.observe_foreground_launch(pid,clock());
+        watch.observe_foreground_launch(pid,clock());
+        let rows=watch.usage_history.summary();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].observed_launches,1);
+        assert!(rows[0].executable.extension().and_then(|ext|ext.to_str()).is_some_and(|ext|ext.eq_ignore_ascii_case("exe")));
+        watch.usage_history.set_enabled(false,clock());
+        assert!(watch.usage_history.summary().is_empty());
+        drop(child.stdin.take());child.wait().unwrap();
     }
     #[test]
     fn current_token_is_queryable() {

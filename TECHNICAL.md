@@ -163,3 +163,9 @@ calibration snapshots. The bundled offline Startup Analyzer sanitizes paths
 and labels and separates all-in and launch-only evidence. Adobe comparison
 tools use synthetic documents and do not claim a cold-start or standby benefit
 until tested.
+
+Live Boost also refuses to use a partial processor-group CPU sample on
+multi-group Windows systems. Incomplete process snapshots and inaccessible
+matching render hints fail conservatively rather than granting boosts.
+Optional Auto Learn foreground suggestions remain memory-only and use
+same-logon verified process handles. They never start an observed app.

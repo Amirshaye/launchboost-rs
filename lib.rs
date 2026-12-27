@@ -209,3 +209,6 @@ pub mod standby;
 pub mod smart_cache;
 
 pub mod metrics;
+
+#[cfg(any(windows, test))]
+mod usage_learning;

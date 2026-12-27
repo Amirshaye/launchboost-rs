@@ -1,5 +1,10 @@
 # LaunchBoost RS development changelog
 
+## 0.3.0-rc.2 (candidate)
+
+- Auto Learn now offers opt-in, memory-only observed foreground launch suggestions, deduplicated and bounded; no automatic start or collection of command lines and documents.
+- Grouped settings submenus and selection from suggestions; clarified measured-chart idle text. Native query test covers one owned process and opt-out clearing.
+
 ## 0.3.0-rc.1 (candidate)
 
 - Standby status can report actual available RAM/commit and counters from the process it started, with explicit low-reserve advisory and no automated eviction.

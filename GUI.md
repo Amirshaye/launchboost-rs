@@ -110,3 +110,12 @@ and 5 seconds / 32 MiB reading. It requires a 60-second idle input gap, low CPU
 and available memory. New input, a new launch/calibration, changing the selected
 app, cancellation or closing the dashboard stops it cooperatively. It neither
 starts the application nor guarantees a cached page or an improvement. The loaded GUI profile is in memory; use Save/Load private profile to explicitly reuse a matching, bounded local file across sessions. A mismatched or stale profile is rejected.
+
+Auto Learn also offers **Observed foreground launches (session only)** in
+Cache options. It samples new foreground processes from the same verified
+interactive logon after opt-in. The bounded in-memory list ranks recent
+observations; selecting a suggestion fills in the executable without starting
+it. This is not exhaustive usage history and never records arguments or
+documents, writes usage history to disk, or sends telemetry. Disable Auto Learn
+to clear the session suggestions. Cache options are grouped into separate
+submenus to keep the dashboard usable on smaller screens.
