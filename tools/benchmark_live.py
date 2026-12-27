@@ -181,6 +181,11 @@ def measure(app, cmd, cwd, ui, gui, workers, rng):
 def main():
     if os.getenv("GITHUB_ACTIONS")!="true":
         raise RuntimeError("Run the External Windows launches workflow on a disposable runner")
+    # Hosted Windows runners inherit Below Normal. The external clock must
+    # be scheduled too, or it can miss the entire five-second test interval.
+    this_process=c_void_p(-1)
+    if not kernel.SetPriorityClass(this_process,NORMAL) or kernel.GetPriorityClass(this_process)!=NORMAL:
+        raise RuntimeError("Benchmark controller was not scheduled at Normal")
     gui=Path(sys.argv[1]).resolve()
     root=Path(sys.argv[2]).resolve()
     game,=root.rglob('openttd.exe')
