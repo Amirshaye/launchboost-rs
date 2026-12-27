@@ -8,6 +8,10 @@ The v0.2.5 desktop interface adds a responsive glass-style dashboard, a progress
 
 ## Actual Windows interface
 
+![LaunchBoost RS v0.2.5 on Windows before a run](docs/launchboost-v0.2.5-window.png)
+
+Actual v0.2.5 native Windows CI capture at tested DPI. The empty chart is intentional until measurements are available.
+
 The [v0.2.4 Windows capture](https://github.com/Amirshaye/launchboost-rs/blob/371f12a7dd5a48d87f95ae8530b75126af1bc18e/docs/launchboost-v0.2.4-window.png) is historical. The new dashboard retains the same functional controls and adds live measurements. Once no pairs have been measured, the chart is empty, not simulated.
 
 ## Build from source

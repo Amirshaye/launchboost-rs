@@ -1,6 +1,6 @@
 # LaunchBoost RS — ابزار بهینه‌سازی اجرای برنامه‌های ویندوز
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.4/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -10,7 +10,7 @@
 
 دوست داری برنامه‌های ویندوز سریع‌تر باز شوند؟ لانچ‌بوست زمان اجرا را اندازه می‌گیرد و کمک می‌کند بفهمی آماده‌سازی فایل‌های برنامه روی سیستم خودت چقدر مؤثر است.
 
-**[⬇ دانلود برای ویندوز — v0.2.4 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.4/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [راهنمای فنی و بنچمارک واقعی](TECHNICAL.md)
+**[⬇ دانلود برای ویندوز — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [راهنمای فنی و بنچمارک واقعی](TECHNICAL.md)
 
 **شروع با برنامه گرافیکی:** فایل ZIP را استخراج کنید و روی `launchboost-gui.exe` دوبار کلیک کنید. به پایتون یا ترمینال نیازی نیست. [راهنمای برنامه گرافیکی](GUI.md). · [نمای واقعی برنامه در ویندوز](GUI.md#actual-windows-interface)
 

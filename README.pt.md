@@ -1,6 +1,6 @@
 # LaunchBoost RS — Otimizador de inicialização de aplicativos Windows
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.4/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -10,7 +10,7 @@
 
 Quer abrir aplicativos Windows mais rápido? Meça o tempo de inicialização e descubra se preparar os arquivos ajuda no seu PC.
 
-**[⬇ Baixar para Windows — v0.2.4 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.4/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guia técnico e benchmarks reais](TECHNICAL.md)
+**[⬇ Baixar para Windows — v0.2.5 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.5/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Guia técnico e benchmarks reais](TECHNICAL.md)
 
 **Inicie o aplicativo gráfico:** extraia o ZIP e clique duas vezes em `launchboost-gui.exe`. Não é necessário Python nem terminal. [Guia da interface](GUI.md). · [Ver a interface no Windows](GUI.md#actual-windows-interface)
 
