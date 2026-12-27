@@ -3,6 +3,21 @@ use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, time::{SystemTime,
 
 const MAX_AGE_SECS: u64 = 14 * 86400;
 const MAX_EVIDENCE: u64 = 64 * 1024;
+// The CLI and calibration CSV measure milliseconds to three decimal places.
+// Smaller positive inputs cannot be represented by the measurement format.
+const MIN_MEASURED_MS: f64 = 0.001;
+fn open_regular(path: &Path) -> io::Result<fs::File> {
+    // Reject pipes, devices and directories before opening: these can block or
+    // return an unbounded stream. Recheck the opened handle as a best effort.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,"expected a regular file"));
+    }
+    let f=fs::File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,"expected a regular file"));
+    }
+    Ok(f)
+}
 #[derive(Debug, Clone, Copy)]
 pub struct Pair {
     pub baseline_launch: f64,
@@ -28,7 +43,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 /// median END-TO-END improvement (>= 5% and >= 10 ms).
 pub fn decide(pairs: &[Pair]) -> Decision {
     let valid = pairs.iter().all(|p| [p.baseline_launch,p.warm_launch,p.baseline_total,p.warm_total]
-        .into_iter().all(|v| v.is_finite() && v>0.0 && v<=3_600_000.0)
+        .into_iter().all(|v| v.is_finite() && v>=MIN_MEASURED_MS && v<=3_600_000.0)
         && p.baseline_total >= p.baseline_launch && p.warm_total >= p.warm_launch);
     if !valid || pairs.len()>100 { return Decision{enable:false,pairs:pairs.len(),wins:0,median_saving_ms:0.0,median_saving_pct:0.0}; }
     let savings: Vec<f64> = pairs.iter().map(|p|p.baseline_total-p.warm_total).collect();
@@ -40,7 +55,7 @@ pub fn decide(pairs: &[Pair]) -> Decision {
         pairs:pairs.len(),wins,median_saving_ms:saving_ms,median_saving_pct:saving_pct}
 }
 pub fn read_pairs(path: &Path) -> io::Result<Vec<Pair>> {
-    let mut s=String::new(); fs::File::open(path)?.take(MAX_EVIDENCE+1).read_to_string(&mut s)?;
+    let mut s=String::new(); open_regular(path)?.take(MAX_EVIDENCE+1).read_to_string(&mut s)?;
     if s.len() as u64 > MAX_EVIDENCE { return Err(io::Error::new(io::ErrorKind::InvalidData,"evidence too large")); }
     let mut rows=Vec::new();
     for (i,line) in s.lines().enumerate() {
@@ -79,7 +94,7 @@ pub fn save_policy(path:&Path, fingerprint:u64, decision:&Decision)->io::Result<
 }
 fn read_policy(path:&Path)->Option<(u64,bool)> {
     let read=||->Option<(u64,bool)>{
-        let mut s=String::new();fs::File::open(path).ok()?.take(1025).read_to_string(&mut s).ok()?;
+        let mut s=String::new();open_regular(path).ok()?.take(1025).read_to_string(&mut s).ok()?;
         if s.len()>1024 {return None;}
         let mut lines=s.lines();
         if lines.next()? != "launchboost-policy-v1" {return None;}
@@ -104,6 +119,23 @@ mod tests{
     #[test] fn denies_inline_overhead(){let v=Pair{baseline_launch:100.0,warm_launch:80.0,baseline_total:100.0,warm_total:110.0};assert!(!decide(&[v;8]).enable);}
     #[test] fn denies_severe_regression(){let mut v=[p(500.0,400.0);8];v[0]=p(500.0,800.0);assert!(!decide(&v).enable);}
     #[test] fn denies_invalid_numbers(){assert!(!decide(&[p(f64::NAN,1.0);8]).enable);}
+    #[test] fn denies_sub_resolution_values_without_nonfinite_json(){
+        let d=decide(&[p(1e-308,10.0);8]);
+        assert!(!d.enable);assert!(d.median_saving_ms.is_finite());assert!(d.median_saving_pct.is_finite());
+    }
+    #[test] fn rejects_directory_as_policy_or_evidence(){
+        let p=std::env::temp_dir();assert!(!policy_may_enable(&p));assert!(read_pairs(&p).is_err());
+    }
+    #[cfg(unix)]
+    #[test] fn rejects_fifo_without_blocking(){
+        let path=std::env::temp_dir().join(format!("lb-policy-fifo-{}-{}",std::process::id(),now().unwrap()));
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+        let (tx,rx)=std::sync::mpsc::channel();let worker_path=path.clone();
+        let worker=std::thread::spawn(move||{let ok=!policy_may_enable(&worker_path)&&read_pairs(&worker_path).is_err();let _=tx.send(ok);});
+        let result=rx.recv_timeout(std::time::Duration::from_secs(2));
+        fs::remove_file(path).unwrap();
+        assert_eq!(result,Ok(true));worker.join().unwrap();
+    }
     #[test] fn policy_roundtrip(){let path=std::env::temp_dir().join(format!("lb-policy-{}-{}",std::process::id(),now().unwrap()));
         let d=decide(&[p(500.0,400.0);8]);save_policy(&path,123,&d).unwrap();assert!(policy_allows(&path,123));assert!(!policy_allows(&path,124));assert!(save_policy(&path,123,&d).is_err());fs::remove_file(path).unwrap();}
 }
