@@ -39,7 +39,7 @@ extern "system" {
     fn CloseHandle(h: Handle) -> i32;
     fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
     fn GetSystemTimeAsFileTime(t: *mut FileTime);
-    fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+    fn WaitForSingleObject(h: *mut std::ffi::c_void, ms: u32) -> u32;
 }
 #[link(name = "advapi32")]
 extern "system" {
@@ -88,7 +88,10 @@ fn logon(h: Handle) -> Option<(u64,u32,u32)> {
         let mut len = 0;
         // SAFETY: aligned buffer for the fixed-size TOKEN_STATISTICS, session
         // and elevation queries. Reject unavailable or short records.
-        let ok = unsafe { GetTokenInformation(token.0,class,out.as_mut_ptr().cast(),size_of::<[u64;16]>() as u32,&mut len) };
+        // TokenElevation requires exactly sizeof(TOKEN_ELEVATION), even if
+        // the backing allocation is larger (ERROR_BAD_LENGTH on Windows).
+        let bytes=if class==10 {size_of::<[u64;16]>() as u32} else {4};
+        let ok = unsafe { GetTokenInformation(token.0,class,out.as_mut_ptr().cast(),bytes,&mut len) };
         (ok != 0 && len >= min).then_some(out)
     };
     let auth = query(10,16)?[1]; // AuthenticationId follows TokenId.
@@ -119,7 +122,7 @@ impl Lease {
         let h = self.process.0;
         // Do not overwrite a priority chosen subsequently by the app or user.
         unsafe {
-            if WaitForSingleObject(h,0) == 0 { self.pending=false; return true; }
+            if WaitForSingleObject(h as *mut _,0) == 0 { self.pending=false; return true; }
             let class = GetPriorityClass(h);
             if class == 0 || (class == ABOVE && SetPriorityClass(h,NORMAL) == 0) { return false; }
         }
@@ -183,7 +186,7 @@ impl Watch {
         let now = Instant::now();
         self.stats.busy=loaded;
         self.leases.retain_mut(|lease| {
-            if unsafe { WaitForSingleObject(lease.process.0,0) }==0 {lease.pending=false; return false;}
+            if unsafe { WaitForSingleObject(lease.process.0 as *mut _,0) }==0 {lease.pending=false; return false;}
             if now < lease.until {return true;}
             if lease.restore() {return false;}
             self.stats.errors+=1;
@@ -276,7 +279,7 @@ mod tests {
         for class in [10,12,20] {
             let mut buffer=[0u64;16];
             let mut len=0;
-            let ok=unsafe {GetTokenInformation(token.0,class,buffer.as_mut_ptr().cast(),128,&mut len)};
+            let ok=unsafe {GetTokenInformation(token.0,class,buffer.as_mut_ptr().cast(),if class==10 {128} else {4},&mut len)};
             assert_ne!(ok,0,"token class {class} failed: {}",std::io::Error::last_os_error());
             if class==10 {
                 assert!(len>=16);
