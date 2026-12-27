@@ -1,0 +1,1099 @@
+{
+  "cpus": 4,
+  "seed": 2846,
+  "initial_priority": "NORMAL_PRIORITY_CLASS",
+  "results": [
+    {
+      "app": "PowerShell",
+      "workers": 4,
+      "pairs": 8,
+      "boosted_trials": 8,
+      "wall": {
+        "off_ms": 560.49,
+        "on_ms": 202.92,
+        "median_paired_pct": 63.25,
+        "wins": 8,
+        "net_ms": 2868.09
+      },
+      "lifetime": {
+        "off_ms": 546.6,
+        "on_ms": 193.35,
+        "median_paired_pct": 64.31,
+        "wins": 8,
+        "net_ms": 2854.13
+      },
+      "samples": [
+        {
+          "wall_ms": 593.8383,
+          "lifetime_ms": 583.5763,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 172.2291,
+          "lifetime_ms": 162.4245,
+          "cpu_ms": 187.5,
+          "gui_cpu_ms": 15.625,
+          "pair": 0,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 252.0535,
+          "lifetime_ms": 242.4566,
+          "cpu_ms": 234.375,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 552.5133,
+          "lifetime_ms": 542.6659,
+          "cpu_ms": 234.375,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 539.6423,
+          "lifetime_ms": 529.9778,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 194.3647,
+          "lifetime_ms": 185.3769,
+          "cpu_ms": 281.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 543.5617,
+          "lifetime_ms": 532.9941,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 216.9773,
+          "lifetime_ms": 207.5148,
+          "cpu_ms": 203.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 183.3567,
+          "lifetime_ms": 174.2526,
+          "cpu_ms": 281.25,
+          "gui_cpu_ms": 15.625,
+          "pair": 4,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 568.4588,
+          "lifetime_ms": 550.5276,
+          "cpu_ms": 218.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 590.2914,
+          "lifetime_ms": 579.5639,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 210.5806,
+          "lifetime_ms": 200.8233,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 195.261,
+          "lifetime_ms": 185.8675,
+          "cpu_ms": 218.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 521.0617,
+          "lifetime_ms": 510.6816,
+          "cpu_ms": 218.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 248.391,
+          "lifetime_ms": 239.0981,
+          "cpu_ms": 296.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 631.9364,
+          "lifetime_ms": 621.9606,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        }
+      ]
+    },
+    {
+      "app": "IDLE editor",
+      "workers": 4,
+      "pairs": 8,
+      "boosted_trials": 8,
+      "wall": {
+        "off_ms": 391.94,
+        "on_ms": 339.69,
+        "median_paired_pct": 12.28,
+        "wins": 8,
+        "net_ms": 401.89
+      },
+      "lifetime": {
+        "off_ms": 381.8,
+        "on_ms": 333.48,
+        "median_paired_pct": 10.83,
+        "wins": 8,
+        "net_ms": 346.58
+      },
+      "samples": [
+        {
+          "wall_ms": 330.0404,
+          "lifetime_ms": 324.3002,
+          "cpu_ms": 312.5,
+          "gui_cpu_ms": 15.625,
+          "pair": 0,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 399.5789,
+          "lifetime_ms": 381.857,
+          "cpu_ms": 296.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 331.0252,
+          "lifetime_ms": 324.4931,
+          "cpu_ms": 296.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 418.5339,
+          "lifetime_ms": 412.0278,
+          "cpu_ms": 343.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 387.9284,
+          "lifetime_ms": 355.0983,
+          "cpu_ms": 234.375,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 327.5799,
+          "lifetime_ms": 321.4211,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 15.625,
+          "pair": 2,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 344.4795,
+          "lifetime_ms": 337.6673,
+          "cpu_ms": 312.5,
+          "gui_cpu_ms": 31.25,
+          "pair": 3,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 390.3527,
+          "lifetime_ms": 384.5058,
+          "cpu_ms": 296.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 406.3033,
+          "lifetime_ms": 381.7331,
+          "cpu_ms": 296.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 358.7765,
+          "lifetime_ms": 352.2821,
+          "cpu_ms": 312.5,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 370.7824,
+          "lifetime_ms": 364.8071,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 355.8198,
+          "lifetime_ms": 349.7965,
+          "cpu_ms": 328.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 393.5294,
+          "lifetime_ms": 387.2714,
+          "cpu_ms": 312.5,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 366.6037,
+          "lifetime_ms": 359.2992,
+          "cpu_ms": 328.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 334.9022,
+          "lifetime_ms": 329.2993,
+          "cpu_ms": 281.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 384.1087,
+          "lifetime_ms": 377.8381,
+          "cpu_ms": 312.5,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        }
+      ]
+    },
+    {
+      "app": "OpenTTD JGR 0.74.0",
+      "workers": 4,
+      "pairs": 8,
+      "boosted_trials": 8,
+      "wall": {
+        "off_ms": 943.57,
+        "on_ms": 772.11,
+        "median_paired_pct": 17.54,
+        "wins": 8,
+        "net_ms": 1320.57
+      },
+      "lifetime": {
+        "off_ms": 939.31,
+        "on_ms": 767.82,
+        "median_paired_pct": 17.62,
+        "wins": 8,
+        "net_ms": 1320.54
+      },
+      "samples": [
+        {
+          "wall_ms": 942.8488,
+          "lifetime_ms": 938.4809,
+          "cpu_ms": 671.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 770.8797,
+          "lifetime_ms": 766.5264,
+          "cpu_ms": 625.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 1017.635,
+          "lifetime_ms": 1013.3726,
+          "cpu_ms": 671.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 846.3334,
+          "lifetime_ms": 841.9385,
+          "cpu_ms": 687.5,
+          "gui_cpu_ms": 15.625,
+          "pair": 1,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 762.1417,
+          "lifetime_ms": 757.8766,
+          "cpu_ms": 640.625,
+          "gui_cpu_ms": 46.875,
+          "pair": 2,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 946.8421,
+          "lifetime_ms": 942.7977,
+          "cpu_ms": 640.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 948.1757,
+          "lifetime_ms": 943.7503,
+          "cpu_ms": 656.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 789.6548,
+          "lifetime_ms": 785.5288,
+          "cpu_ms": 671.875,
+          "gui_cpu_ms": 31.25,
+          "pair": 3,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 796.4687,
+          "lifetime_ms": 792.2146,
+          "cpu_ms": 703.125,
+          "gui_cpu_ms": 31.25,
+          "pair": 4,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 930.4935,
+          "lifetime_ms": 926.2623,
+          "cpu_ms": 625.0,
+          "gui_cpu_ms": 15.625,
+          "pair": 4,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 773.3474,
+          "lifetime_ms": 769.1146,
+          "cpu_ms": 656.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 927.0811,
+          "lifetime_ms": 922.8621,
+          "cpu_ms": 656.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 944.2866,
+          "lifetime_ms": 940.1291,
+          "cpu_ms": 640.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 770.4542,
+          "lifetime_ms": 766.2755,
+          "cpu_ms": 625.0,
+          "gui_cpu_ms": 15.625,
+          "pair": 6,
+          "enabled": true,
+          "boost_count": 1,
+          "first": false
+        },
+        {
+          "wall_ms": 761.2718,
+          "lifetime_ms": 757.1462,
+          "cpu_ms": 640.625,
+          "gui_cpu_ms": 15.625,
+          "pair": 7,
+          "enabled": true,
+          "boost_count": 1,
+          "first": true
+        },
+        {
+          "wall_ms": 933.7589,
+          "lifetime_ms": 929.5048,
+          "cpu_ms": 609.375,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        }
+      ]
+    },
+    {
+      "app": "PowerShell",
+      "workers": 0,
+      "pairs": 8,
+      "boosted_trials": 0,
+      "wall": {
+        "off_ms": 129.42,
+        "on_ms": 129.76,
+        "median_paired_pct": -0.1,
+        "wins": 4,
+        "net_ms": -6.95
+      },
+      "lifetime": {
+        "off_ms": 121.53,
+        "on_ms": 122.0,
+        "median_paired_pct": -0.43,
+        "wins": 4,
+        "net_ms": -8.12
+      },
+      "samples": [
+        {
+          "wall_ms": 132.7334,
+          "lifetime_ms": 124.8411,
+          "cpu_ms": 218.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 128.0596,
+          "lifetime_ms": 120.2216,
+          "cpu_ms": 203.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 126.3315,
+          "lifetime_ms": 118.7538,
+          "cpu_ms": 203.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 131.1249,
+          "lifetime_ms": 123.1317,
+          "cpu_ms": 234.375,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 127.5009,
+          "lifetime_ms": 120.094,
+          "cpu_ms": 218.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 129.092,
+          "lifetime_ms": 121.5636,
+          "cpu_ms": 234.375,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 136.1693,
+          "lifetime_ms": 128.2898,
+          "cpu_ms": 203.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 127.6177,
+          "lifetime_ms": 119.553,
+          "cpu_ms": 187.5,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 128.2291,
+          "lifetime_ms": 120.1093,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 130.2724,
+          "lifetime_ms": 122.2363,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 131.7363,
+          "lifetime_ms": 123.7126,
+          "cpu_ms": 218.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 130.4353,
+          "lifetime_ms": 122.4365,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 128.5763,
+          "lifetime_ms": 120.819,
+          "cpu_ms": 218.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 128.3798,
+          "lifetime_ms": 120.762,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 132.8966,
+          "lifetime_ms": 124.5549,
+          "cpu_ms": 187.5,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 133.3594,
+          "lifetime_ms": 125.6821,
+          "cpu_ms": 281.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        }
+      ]
+    },
+    {
+      "app": "IDLE editor",
+      "workers": 0,
+      "pairs": 8,
+      "boosted_trials": 0,
+      "wall": {
+        "off_ms": 286.79,
+        "on_ms": 285.02,
+        "median_paired_pct": 1.48,
+        "wins": 5,
+        "net_ms": 18.22
+      },
+      "lifetime": {
+        "off_ms": 281.07,
+        "on_ms": 279.47,
+        "median_paired_pct": 1.61,
+        "wins": 5,
+        "net_ms": 19.24
+      },
+      "samples": [
+        {
+          "wall_ms": 284.5191,
+          "lifetime_ms": 278.766,
+          "cpu_ms": 234.375,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 277.6093,
+          "lifetime_ms": 271.8232,
+          "cpu_ms": 203.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 287.0442,
+          "lifetime_ms": 281.633,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 312.8163,
+          "lifetime_ms": 307.3359,
+          "cpu_ms": 281.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 306.0639,
+          "lifetime_ms": 300.8268,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 304.4496,
+          "lifetime_ms": 298.6472,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 301.8128,
+          "lifetime_ms": 296.0797,
+          "cpu_ms": 265.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 282.5664,
+          "lifetime_ms": 277.5589,
+          "cpu_ms": 203.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 281.3464,
+          "lifetime_ms": 276.3854,
+          "cpu_ms": 281.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 286.4645,
+          "lifetime_ms": 281.2931,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 282.4121,
+          "lifetime_ms": 277.442,
+          "cpu_ms": 281.25,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 290.3227,
+          "lifetime_ms": 284.9351,
+          "cpu_ms": 234.375,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 289.0683,
+          "lifetime_ms": 283.3675,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 281.023,
+          "lifetime_ms": 276.0187,
+          "cpu_ms": 250.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 283.5702,
+          "lifetime_ms": 277.6409,
+          "cpu_ms": 203.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 275.9071,
+          "lifetime_ms": 270.6459,
+          "cpu_ms": 218.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        }
+      ]
+    },
+    {
+      "app": "OpenTTD JGR 0.74.0",
+      "workers": 0,
+      "pairs": 8,
+      "boosted_trials": 0,
+      "wall": {
+        "off_ms": 556.44,
+        "on_ms": 564.77,
+        "median_paired_pct": -1.4,
+        "wins": 2,
+        "net_ms": -75.51
+      },
+      "lifetime": {
+        "off_ms": 552.97,
+        "on_ms": 561.4,
+        "median_paired_pct": -1.4,
+        "wins": 2,
+        "net_ms": -75.18
+      },
+      "samples": [
+        {
+          "wall_ms": 613.497,
+          "lifetime_ms": 609.8029,
+          "cpu_ms": 546.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 613.3366,
+          "lifetime_ms": 609.6943,
+          "cpu_ms": 515.625,
+          "gui_cpu_ms": 0.0,
+          "pair": 0,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 553.8524,
+          "lifetime_ms": 550.3492,
+          "cpu_ms": 453.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 573.7779,
+          "lifetime_ms": 570.3104,
+          "cpu_ms": 468.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 1,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 552.2546,
+          "lifetime_ms": 548.9336,
+          "cpu_ms": 437.5,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 599.6386,
+          "lifetime_ms": 596.2274,
+          "cpu_ms": 468.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 2,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 609.3883,
+          "lifetime_ms": 605.6853,
+          "cpu_ms": 468.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 558.4471,
+          "lifetime_ms": 554.9107,
+          "cpu_ms": 468.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 3,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 562.6668,
+          "lifetime_ms": 559.1409,
+          "cpu_ms": 468.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 559.9776,
+          "lifetime_ms": 556.5165,
+          "cpu_ms": 468.75,
+          "gui_cpu_ms": 0.0,
+          "pair": 4,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 546.6949,
+          "lifetime_ms": 543.2138,
+          "cpu_ms": 453.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 563.8193,
+          "lifetime_ms": 560.5785,
+          "cpu_ms": 453.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 5,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 552.8981,
+          "lifetime_ms": 549.4275,
+          "cpu_ms": 500.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": false,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 565.7116,
+          "lifetime_ms": 562.2234,
+          "cpu_ms": 500.0,
+          "gui_cpu_ms": 0.0,
+          "pair": 6,
+          "enabled": true,
+          "boost_count": 0,
+          "first": false
+        },
+        {
+          "wall_ms": 615.843,
+          "lifetime_ms": 611.9644,
+          "cpu_ms": 546.875,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": true,
+          "boost_count": 0,
+          "first": true
+        },
+        {
+          "wall_ms": 549.6339,
+          "lifetime_ms": 546.2337,
+          "cpu_ms": 453.125,
+          "gui_cpu_ms": 0.0,
+          "pair": 7,
+          "enabled": false,
+          "boost_count": 0,
+          "first": false
+        }
+      ]
+    }
+  ]
+}
