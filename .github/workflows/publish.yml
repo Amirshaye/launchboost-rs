@@ -1,0 +1,59 @@
+name: Publish tested Windows package
+on:
+  push:
+    branches: [main]
+    paths: ['Cargo.toml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: meta
+        shell: bash
+        run: |
+          python -c 'import tomllib; print("version=v"+tomllib.load(open("Cargo.toml","rb"))["package"]["version"])' >> "$GITHUB_OUTPUT"
+      - run: python -m unittest test_package_release test_calibrate test_benchmark
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: python gui_smoke.py target/release/launchboost-gui.exe
+      - run: python smoke_test.py target/release/launchboost.exe
+      - run: python benchmark.py --tool target/release/launchboost.exe --pairs 8
+      - run: python package_release.py --exe target/release/launchboost.exe --gui target/release/launchboost-gui.exe --output release-package --commit ${{ github.sha }}
+      - run: python verify_portable.py release-package/LaunchBoost-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release
+          path: release-package/
+          if-no-files-found: error
+  publish:
+    needs: package
+    if: needs.package.outputs.version == 'v0.2.7'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+      - run: sha256sum -c SHA256SUMS.txt
+      - name: Create pre-release with both verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.2.7 LaunchBoost-Windows-x64.zip SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "LaunchBoost RS v0.2.7 — Glass dashboard" \
+            --notes "Portable Windows x64. Extract the ZIP and open launchboost-gui.exe. Updated glass dashboard, segmented progress, focus shortcuts, net time savings and stricter paired calibration. Recalibrate after upgrading. This build is unsigned. Results depend on your application and PC."
