@@ -1,5 +1,11 @@
 # LaunchBoost RS development changelog
 
+## 0.9.0-rc.2 (candidate)
+
+- Standby status can report actual available RAM/commit and counters from the process it started, with explicit low-reserve advisory and no automated eviction.
+- Smart Cache private profile files can be saved and loaded explicitly from the GUI and CLI with common bounded validation and exact selected-executable matching; no overwrite or stale profile use.
+- Retain all seven candidate features and regression/portable tests. Real Adobe gains remain unverified.
+
 ## 0.9.0-rc.1 (candidate, not a verified Adobe speed release)
 
 Seven feature areas have an initial implementation:

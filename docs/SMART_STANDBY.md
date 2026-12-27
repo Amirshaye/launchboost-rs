@@ -71,8 +71,7 @@ max(2 GiB, ceil(physical RAM / 5)) + estimated application peak
 
 For a 64 GiB system using the 4 GiB estimate, the threshold is approximately
 16.8 GiB. This admission check doesn't enforce a RAM limit. Once open, the
-application may allocate more memory; status polling must not automatically
-close it when memory pressure increases.
+application may allocate more memory. The explicit check status action reads available system RAM/commit and optional exact owned process counters and provides a low-reserve advisory. It never automatically closes or evicts the app.
 
 ## Test before claiming performance
 

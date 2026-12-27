@@ -1,9 +1,9 @@
 //! Opt-in, bounded cache reads of observed executable modules in an explicitly
 //! approved local application installation. Never loads code or edits files.
-use std::{collections::HashSet, fs::{self, Metadata}, io, path::{Component, Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashSet, fs::{self, Metadata}, io::{self,Read,Write}, path::{Component, Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 #[cfg(any(windows,test))]
-use std::{fs::File,io::Read};
+use std::fs::File;
 
 pub const MIB: u64 = 1024 * 1024;
 pub const MAX_MODULES: usize = 64;
@@ -204,6 +204,44 @@ fn validate_profile(profile:&Profile, approved_root:&Path)->io::Result<()> {
         if Stamp::from_metadata(&fs::symlink_metadata(&p)?)?!=m.stamp {return Err(invalid("stale module metadata; relearn"));}
     }
     Ok(())
+}
+
+/// Reuse a profile only for its originally observed executable, after
+/// verifying every module and the independently approved installation root.
+pub fn matches_executable(profile:&Profile,root:&Path,exe:&Path)->io::Result<bool>{
+    validate_profile(profile,root)?;
+    let selected=eligible(&profile.root,root,exe)?;
+    Ok(relative_key(&selected.relative)?==relative_key(profile.executable())?)
+}
+fn profile_file_parent(path:&Path)->io::Result<PathBuf>{
+    if !path.is_absolute()||!has_extension(path,"lb-cache"){return Err(invalid("choose an absolute .lb-cache file"));}
+    normal_name(path.file_name().ok_or_else(||invalid("missing profile name"))?)?;
+    let parent=path.parent().ok_or_else(||invalid("missing profile parent"))?;
+    if !no_reparse(parent)?.is_dir(){return Err(invalid("profile parent is not a regular directory"));}
+    #[cfg(windows)] platform::require_fixed_disk(parent)?;
+    fs::canonicalize(parent)
+}
+/// Explicitly save a new private local profile; never overwrites any file.
+pub fn save_local(profile:&Profile,path:&Path)->io::Result<()>{
+    let parent=profile_file_parent(path)?;
+    let file=parent.join(path.file_name().ok_or_else(||invalid("missing profile name"))?);
+    let text=profile.encode()?;
+    let mut f=fs::OpenOptions::new().create_new(true).write(true).open(file)?;
+    f.write_all(text.as_bytes())?;f.sync_all()
+}
+/// Strict bounded local reads from an explicit user-selected profile.
+pub fn load_local(path:&Path,root:&Path)->io::Result<Profile>{
+    let parent=profile_file_parent(path)?;
+    let meta=no_reparse(path)?;
+    if !meta.is_file()||meta.len()>MAX_PROFILE_BYTES as u64{return Err(invalid("not a bounded regular profile"));}
+    let selected=parent.join(path.file_name().ok_or_else(||invalid("missing profile name"))?);
+    #[cfg(windows)] let f=platform::open_verified(&parent,&selected)?;
+    #[cfg(not(windows))] let f=fs::File::open(selected)?;
+    let m=f.metadata()?;
+    if !m.is_file()||reparse(&m)||m.len()>MAX_PROFILE_BYTES as u64{return Err(invalid("profile changed before open"));}
+    let mut text=String::new();f.take(MAX_PROFILE_BYTES as u64+1).read_to_string(&mut text)?;
+    if text.len()>MAX_PROFILE_BYTES{return Err(invalid("profile too large"));}
+    Profile::decode(&text,root)
 }
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -529,6 +567,15 @@ mod tests {
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/Editor.exe",1000);let dll=t.file("app/engine.dll",50);let _unobserved=t.file("app/not_seen.dll",70);let user=t.file("app/user.txt",80);let outside=t.file("outside.dll",90);
         let p=learn(&root,&exe,&[dll.clone(),dll,user,outside]).unwrap();
         assert_eq!(p.file_count(),2);assert_eq!(p.executable(),Path::new("Editor.exe"));assert_eq!(p.modules[1].relative,Path::new("engine.dll"));
+    }
+    #[test] fn saved_session_profiles_never_overwrite_and_match_selected_exe(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);let other=t.file("app/y.exe",512);
+        let profile=learn(&root,&exe,&[]).unwrap();let target=t.0.join("private.lb-cache");
+        save_local(&profile,&target).unwrap();
+        assert!(save_local(&profile,&target).is_err());
+        let loaded=load_local(&target,&root).unwrap();
+        assert!(matches_executable(&loaded,&root,&exe).unwrap());
+        assert!(!matches_executable(&loaded,&root,&other).unwrap());
     }
     #[test] fn profile_roundtrip_and_root_mismatch(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1000);let observed=t.file("app/y.dll",500);let other=t.dir("other");

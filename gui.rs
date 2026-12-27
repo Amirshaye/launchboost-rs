@@ -420,12 +420,14 @@ mod win {
         item("Smart Cache: warm once when idle (up to 5 min)",251,false,cache_running||!has_smart);
         item("Smart Cache: cancel armed warm",252,false,!cache_running);
         item("Smart Cache: forget this local session profile",253,false,!has_smart||cache_running);
+        item("Smart Cache: save private profile to new file…",254,false,!has_smart||cache_running);
+        item("Smart Cache: load matching local profile…",255,false,cache_running);
         let mut rect=Rect{left:0,top:0,right:0,bottom:0};
         if unsafe{GetWindowRect(c.cache_options,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
         let choice=unsafe{TrackPopupMenu(menu,0x0100|0x0080,rect.left,rect.bottom,0,hwnd,null())};
         unsafe{DestroyMenu(menu);}
         if choice==0{return}
-        if (250..=253).contains(&choice){smart_cache_action(hwnd,choice as usize);return}
+        if (250..=255).contains(&choice){smart_cache_action(hwnd,choice as usize);return}
         if (240..=247).contains(&choice) {
             standby_menu_action(hwnd,choice as usize);return
         }
@@ -479,7 +481,15 @@ mod win {
         }
         if choice==241{
             let message=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
-                .and_then(|mut standby|standby.observe().map(standby_text).map_err(|e|e.to_string()));
+                .and_then(|mut standby|{
+                    let mut shown=standby.observe().map(standby_text).map_err(|e|e.to_string())?;
+                    if let Ok(resource)=standby.resources(){
+                        shown.push_str(&format!("\r\nAvailable RAM: {:.1} GiB | Commit headroom {:.1} GiB.",resource.memory.available_physical_bytes as f64/1073741824.0,resource.memory.available_commit_bytes as f64/1073741824.0));
+                        if let Some(process)=resource.process{shown.push_str(&format!("\r\n{}",process.display()));}
+                        if resource.reserve_at_risk{shown.push_str("\r\nMemory reserve is low. Close unused apps yourself when safe; no application is closed automatically.");}
+                    }
+                    Ok(shown)
+                });
             text(c.result,&message.unwrap_or_else(|e|e));return
         }
         if choice==242{
@@ -519,6 +529,24 @@ mod win {
             if let Some(flag)=&st.cache_cancel{flag.store(true,Ordering::Relaxed);}
         });
     }
+    fn pick_cache_profile(owner:Handle,save:bool)->Result<Option<PathBuf>,String>{
+        let mut file=vec![0u16;32768];
+        let filter=wide("Smart Cache profile (*.lb-cache)\0*.lb-cache\0\0");
+        let title=wide(if save{"Save a new private Smart Cache profile"}else{"Open a trusted local Smart Cache profile"});
+        let ext=wide("lb-cache");
+        if save{let name=wide("launchboost.lb-cache");file[..name.len()].copy_from_slice(&name);}
+        let mut ofn:OpenFileName=unsafe{zeroed()};
+        ofn.size=size_of::<OpenFileName>() as u32;ofn.owner=owner;ofn.filter=filter.as_ptr();
+        ofn.filter_index=1;ofn.file=file.as_mut_ptr();ofn.max_file=file.len() as u32;ofn.title=title.as_ptr();
+        ofn.flags=0x00080000|0x00000800|0x00000008|0x00000004;
+        if save{ofn.default_ext=ext.as_ptr();}else{ofn.flags|=0x00001000;}
+        if unsafe{if save{GetSaveFileNameW(&mut ofn)}else{GetOpenFileNameW(&mut ofn)}}!=0{
+            let end=file.iter().position(|v|*v==0).unwrap_or(file.len());
+            return Ok(Some(PathBuf::from(OsString::from_wide(&file[..end]))));
+        }
+        let error=unsafe{CommDlgExtendedError()};
+        if error==0{Ok(None)}else{Err(format!("Profile file picker failed ({error})."))}
+    }
     fn smart_cache_action(hwnd:Handle,choice:usize){
         let data=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;
             Some((st.controls,st.selected.clone()?,Arc::clone(&st.standby),st.smart_profile.clone(),st.cache_worker.is_some()))});
@@ -528,6 +556,18 @@ mod win {
         if choice==253{
             STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.smart_profile=None;});
             text(c.result,"Smart Cache: in-memory session profile forgotten. No files deleted.");return
+        }
+        if choice==254{
+            let Some((profile_exe,_,profile))=profile else{return};
+            if profile_exe!=exe{text(c.result,"Select a matching profile first.");return}
+            match pick_cache_profile(hwnd,true){
+                Ok(Some(path))=>match launchboost::smart_cache::save_local(&profile,&path){
+                    Ok(())=>text(c.result,"Smart Cache: saved a new private profile. It contains installation paths; do not share publicly."),
+                    Err(e)=>text(c.result,&format!("Profile not saved: {e}")),
+                },
+                Ok(None)=>{},Err(e)=>text(c.result,&e)
+            }
+            return
         }
         let (tx,rx)=mpsc::channel();
         let cancel=Arc::new(AtomicBool::new(false));
@@ -543,6 +583,18 @@ mod win {
                 if flag.load(Ordering::Relaxed){return Ok(CacheWork::Stopped("Smart Cache learning cancelled.".into()));}
                 let observed=launchboost::smart_cache::observe_modules(&root,&exe,pid).map_err(|e|e.to_string())?;
                 let profile=launchboost::smart_cache::learn(&root,&exe,&observed).map_err(|e|e.to_string())?;
+                Ok(CacheWork::Learned{exe,root,profile})
+            })
+        }else if choice==255{
+            let Some(root)=exe.parent().map(PathBuf::from)else{return};
+            let file=match pick_cache_profile(hwnd,false){Ok(Some(path))=>path,Ok(None)=>return,Err(e)=>{text(c.result,&e);return}};
+            let question=format!("Load a trusted local module profile only for this selected installation?\r\n\r\n{}",root.display());
+            if unsafe{MessageBoxW(hwnd,wide(&question).as_ptr(),wide("Load matching Smart Cache profile?").as_ptr(),0x124)}!=6{return;}
+            Box::new(move||{
+                let profile=launchboost::smart_cache::load_local(&file,&root).map_err(|e|e.to_string())?;
+                if !launchboost::smart_cache::matches_executable(&profile,&root,&exe).map_err(|e|e.to_string())?{
+                    return Err("The profile was learned for a different executable.".into());
+                }
                 Ok(CacheWork::Learned{exe,root,profile})
             })
         }else if choice==251{
@@ -569,7 +621,7 @@ mod win {
             })
         }else{return};
         STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=Some(rx);st.cache_cancel=Some(cancel);});
-        text(c.result,if choice==250{"Smart Cache: observing selected installation modules…"}else{"Smart Cache armed once. You can continue working; it waits for an idle/low-load window, or cancel from Cache options."});
+        text(c.result,if choice==250{"Smart Cache: observing selected installation modules…"}else if choice==255{"Smart Cache: verifying the selected local profile…"}else{"Smart Cache armed once. You can continue working; it waits for an idle/low-load window, or cancel from Cache options."});
         if let Err(e)=thread::Builder::new().name("launchboost-smart-cache".into()).spawn(move||{let _=tx.send(work());}){
             STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=None;st.cache_cancel=None;});
             text(c.result,&format!("Smart Cache worker could not start: {e}"));

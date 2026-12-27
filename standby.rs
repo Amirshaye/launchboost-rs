@@ -32,6 +32,23 @@ impl Default for MemoryPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ResourceObservation {
+    pub memory: MemorySnapshot,
+    /// Only a new process owned by this controller, never another session's
+    /// existing process. None means unavailable, not zero.
+    pub process: Option<crate::metrics::ProcessMetrics>,
+    pub reserve_at_risk: bool,
+}
+fn reserve_bytes(total:u64)->u64 {
+    (total/5+u64::from(total%5!=0)).max(2*GIB)
+}
+pub fn reserve_at_risk(memory:MemorySnapshot)->bool{
+    memory.total_physical_bytes==0||memory.available_physical_bytes>memory.total_physical_bytes
+        ||memory.available_physical_bytes<reserve_bytes(memory.total_physical_bytes)
+        ||memory.available_commit_bytes<reserve_bytes(memory.total_physical_bytes)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
     Allowed { required_available_bytes: u64 },
@@ -55,8 +72,7 @@ pub fn admit(memory: MemorySnapshot, policy: MemoryPolicy) -> Admission {
         return Admission::InvalidSnapshot;
     }
     // ceil(total/5) without overflowing the total for pathological input.
-    let reserve = (memory.total_physical_bytes / 5
-        + u64::from(memory.total_physical_bytes % 5 != 0)).max(2 * GIB);
+    let reserve = reserve_bytes(memory.total_physical_bytes);
     let Some(required) = reserve.checked_add(policy.estimated_peak_bytes) else {
         return Admission::InvalidSnapshot;
     };
@@ -149,6 +165,16 @@ impl Standby {
         { Ok(StandbyStatus::Idle) }
     }
 
+    /// Read system memory and optional exact owned process counters only.
+    /// Memory pressure is advisory: never evict, close or suspend an app.
+    pub fn resources(&mut self)->Result<ResourceObservation,StandbyError>{
+        #[cfg(windows)] {
+            let memory=native::snapshot_memory().map_err(StandbyError::Probe)?;
+            let process=self.tracked.as_mut().and_then(native::Tracked::metrics);
+            Ok(ResourceObservation{memory,process,reserve_at_risk:reserve_at_risk(memory)})
+        }
+        #[cfg(not(windows))] {Err(StandbyError::UnsupportedPlatform)}
+    }
     /// Release process handles only. No process is signaled, closed, or
     /// terminated, even if it was started by this controller.
     pub fn detach_tracking(&mut self) {
@@ -220,7 +246,7 @@ mod native {
         }
     }
 
-    fn snapshot_memory() -> io::Result<MemorySnapshot> {
+    pub(super) fn snapshot_memory() -> io::Result<MemorySnapshot> {
         let mut m: MemoryStatus = unsafe { zeroed() };
         m.length = size_of::<MemoryStatus>() as u32;
         if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
@@ -372,6 +398,12 @@ mod native {
         process: Process,
     }
     impl Tracked {
+        pub(super) fn metrics(&mut self)->Option<crate::metrics::ProcessMetrics>{
+            match &mut self.process {
+                Process::Started(child)=>if matches!(child.try_wait(),Ok(None)){crate::metrics::collect(child)}else{None},
+                _=>None,
+            }
+        }
         pub(super) fn status(&mut self) -> io::Result<StandbyStatus> {
             match &mut self.process {
                 Process::Existing(e) => {
@@ -480,6 +512,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pressure_is_an_observation_not_an_eviction(){
+        assert!(!reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:16*GIB,available_commit_bytes:16*GIB}));
+        assert!(reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:8*GIB,available_commit_bytes:16*GIB}));
+        assert!(reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:16*GIB,available_commit_bytes:8*GIB}));
+    }
     #[test]
     fn enough_memory_on_large_system() {
         let result = admit(memory(64, 40, 80), MemoryPolicy::default());
