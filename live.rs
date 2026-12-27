@@ -102,6 +102,7 @@ fn usage() -> Option<(u64,u64)> {
     if unsafe { GetSystemTimes(&mut i,&mut k,&mut u) } == 0 {return None;}
     Some((i.ticks(),k.ticks().checked_add(u.ticks())?))
 }
+#[cfg(test)]
 fn busy(previous:(u64,u64), current:(u64,u64)) -> bool {
     // GetSystemTimes includes idle time in kernel time.
     live_policy::cpu_busy(previous,current)
@@ -329,7 +330,7 @@ impl Watch {
         if self.leases.len() >= self.max_active {return;}
         // SAFETY: only touch new, same-logon, normal-class children.
         let Some(cpu) = cpu_time(h) else { return; };
-        if unsafe { GetPriorityClass(h) == NORMAL && SetPriorityClass(h,ABOVE) != 0 } {
+        if now.elapsed()<=Duration::from_millis(250) && unsafe { GetPriorityClass(h) == NORMAL && SetPriorityClass(h,ABOVE) != 0 } {
             self.leases.push(Lease{process,started:now,sampled:now,cpu,pending:true,restoring:false});
             self.stats.boosted+=1;
         }
@@ -351,7 +352,7 @@ impl Watch {
         let guarded=loaded && self.render_guard.active(now);
         self.stats.render_guard=guarded;
         // A failed process snapshot also fails closed for lease extension.
-        let safe_to_boost=loaded && !guarded && snapshot.is_some();
+        let safe_to_boost=loaded && !guarded && snapshot.is_some() && now.elapsed()<=Duration::from_millis(250);
         self.leases.retain_mut(|lease| {
             if unsafe { WaitForSingleObject(lease.process.0 as *mut _,0) }==0 {lease.pending=false; return false;}
             if !lease.restoring && lease.should_retain(now, safe_to_boost) {return true;}
@@ -375,8 +376,9 @@ impl Watch {
                     !self.known.contains(&e.pid) && e.parent!=0 && e.parent!=self.me).map(|e|(e.pid,e.parent)).collect();
                 // Snapshot order is unspecified; resolve descendants even if
                 // the child is listed first, with a fixed generation limit.
-                if safe_to_boost {
+                if safe_to_boost && now.elapsed()<=Duration::from_millis(250) {
                     live_policy::visit_launch_tree(candidates, |pid,parent| {
+                        if now.elapsed()>Duration::from_millis(250){return true;}
                         if let Some(created)=self.root_birth(parent) {
                             self.boost(pid,now,Some(created));
                             true
@@ -407,17 +409,17 @@ impl Monitor {
         let (stop,rx)=mpsc::channel();
         let learning=Arc::new(AtomicBool::new(false));let learn=Arc::clone(&learning);
         let suggestions=Arc::new(Mutex::new(Vec::new()));let observed=Arc::clone(&suggestions);
-        let mut previous=usage().ok_or("CPU sampling unavailable.")?;
+        let initial=usage().ok_or("CPU sampling unavailable.")?;
         let worker=thread::Builder::new().name("launchboost-live".into()).spawn(move || {
-            let mut last_busy=None::<Instant>;
+            let start=Instant::now();
+            let mut gate=live_policy::PressureGate::default();
+            gate.update(Duration::ZERO,Some(initial));
             loop {
                 let wait=if watch.stats.busy {50} else {160};
                 if !matches!(rx.recv_timeout(Duration::from_millis(wait)),Err(mpsc::RecvTimeoutError::Timeout)) {break;}
-                if let Some(current)=usage() {
-                    if busy(previous,current) { last_busy=Some(Instant::now()); }
-                    previous=current;
-                }
-                watch.tick(last_busy.is_some_and(|t|t.elapsed()<Duration::from_millis(600)),learn.load(Ordering::Relaxed));
+                let sample=usage();
+                if sample.is_none(){watch.stats.errors=watch.stats.errors.saturating_add(1);}
+                watch.tick(gate.update(start.elapsed(),sample),learn.load(Ordering::Relaxed));
                 if std::mem::take(&mut watch.usage_changed) {
                     if let Ok(mut list)=observed.lock(){*list=watch.usage_history.summary();}
                 }

@@ -8,6 +8,8 @@ app changes, user data or forced termination.
 import argparse
 from contextlib import nullcontext
 import json
+import math
+import statistics
 import os
 from pathlib import Path
 import random
@@ -24,6 +26,30 @@ result=0
 for _ in range(int(sys.argv[1])):result^=len(zlib.compress(data,6))
 assert isinstance(result,int)
 """
+
+def paired_summary(rows):
+    """Retain every completed pair, including severe tail regressions."""
+    groups={}
+    for row in rows:
+        mode=row["enabled"]
+        wall=row["wall_ms"]
+        if type(mode) is not bool or not isinstance(wall,(int,float)) or isinstance(wall,bool) or not math.isfinite(wall) or wall<=0:
+            raise ValueError("Invalid trial")
+        pair=groups.setdefault(row["workers"],{}).setdefault(row["pair"],{})
+        if mode in pair:raise ValueError("Duplicate arm")
+        pair[mode]=wall
+    output=[]
+    for workers,pairs in sorted(groups.items()):
+        if not pairs or any(set(p)!={False,True} for p in pairs.values()):raise ValueError("Incomplete pair")
+        baseline=[p[False] for p in pairs.values()]
+        live=[p[True] for p in pairs.values()]
+        savings=[100*(a-b)/a for a,b in zip(baseline,live)]
+        output.append(dict(workers=workers,pairs=len(savings),wins=sum(v>0 for v in savings),
+          median_paired_saving_pct=statistics.median(savings),
+          net_saving_ms=sum(baseline)-sum(live),worst_paired_saving_pct=min(savings),
+          baseline_max_ms=max(baseline),live_max_ms=max(live),
+          max_slowdown_ratio=max(b/a for a,b in zip(baseline,live))))
+    return output
 
 def trial(probe,loops,gui,workers):
     if any(w.poll() is not None for w in workers):
@@ -71,7 +97,7 @@ def main():
     probe=Probe()
     probe.normalize_controller()
     report=dict(method="fixed zlib CPU work from external process start to successful exit, no app/window readiness",
-                gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=4,status="in_progress",rows=[])
+                gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=8,status="in_progress",rows=[])
     try:
         # Calibrate once on this runner, then freeze the CPU workload for all
         # compared arms. The calibration is not part of the performance result.
@@ -82,7 +108,7 @@ def main():
         loops=min(480,max(60,round(60*.65/duration)))
         report["loops"]=loops
         for count in (0,min(os.cpu_count() or 1,4)):
-            order=[False,True]*2
+            order=[False,True]*4
             random.Random(4809).shuffle(order)
             root=args.output/f"pressure-{count}";root.mkdir()
             with pressure(count,root) as workers:
@@ -96,6 +122,8 @@ def main():
                         print(json.dumps(row),flush=True)
                         time.sleep(.15)
         if sha256_file(gui)!=hashes:raise RuntimeError("Dashboard binary changed during measurement")
+        report["summary"]=paired_summary(report["rows"])
+        print(json.dumps(report["summary"]),flush=True)
         report["status"]="complete"
     except BaseException as e:
         report["status"]="incomplete";report["error"]=str(e);raise

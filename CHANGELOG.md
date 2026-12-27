@@ -1,5 +1,13 @@
 # LaunchBoost RS development changelog
 
+## 0.3.0-rc.4 (candidate)
+
+- Fail closed on missing, reset, invalid or delayed contention counters; do
+  not admit or renew a priority lease on a stale process scan.
+- Keep all synthetic benchmark pairs, including tail regressions; report
+  paired median, wins, net wall-time and worst slowdown with eight pairs per
+  load condition. No performance guarantee is inferred from this smoke test.
+
 ## 0.3.0-rc.3 (candidate)
 
 - Responsive-window readiness mode with 200 ms same-window confirmation, exact evidence identity, and real native fixture message loop. It remains a generic proxy.

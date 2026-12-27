@@ -35,6 +35,29 @@ pub(crate) fn cpu_busy(previous: (u64,u64), current: (u64,u64)) -> bool {
     total>0 && u128::from(idle)*100 <= u128::from(total)*35
 }
 
+/// A short rolling contention gate; a delayed, missing or malformed CPU
+/// sample must never extend a lease. Following a gap, establish a fresh
+/// baseline before considering another boost.
+#[derive(Default)]
+pub(crate) struct PressureGate {
+    previous: Option<(Duration,(u64,u64))>,
+    last_busy: Option<Duration>,
+}
+impl PressureGate {
+    pub(crate) fn update(&mut self, now: Duration, counters: Option<(u64,u64)>) -> bool {
+        let old=self.previous.take();
+        self.previous=counters.map(|c|(now,c));
+        let valid=old.zip(counters).filter(|((at,p),c)| {
+            now.checked_sub(*at).is_some_and(|elapsed|!elapsed.is_zero() && elapsed<=Duration::from_millis(500))
+                && c.1.checked_sub(p.1).is_some_and(|total|total>0 &&
+                    c.0.checked_sub(p.0).is_some_and(|idle|idle<=total))
+        });
+        let Some(((_,p),c))=valid else {self.last_busy=None;return false;};
+        if cpu_busy(p,c) {self.last_busy=Some(now);}
+        self.last_busy.is_some_and(|at|now.checked_sub(at).is_some_and(|age|age<Duration::from_millis(600)))
+    }
+}
+
 /// Visit a bounded number of generations of an unordered process snapshot.
 /// A visitor returns true when its parent is an already verified live root;
 /// false leaves the candidate available for the next pass.
@@ -70,6 +93,23 @@ mod tests {
         assert!(!cpu_busy((100,200),(100,199)));
         assert!(!cpu_busy((0,0),(0,0)));
         assert!(cpu_busy((0,0),(0,u64::MAX)));
+    }
+    #[test]
+    fn pressure_gate_rejects_stale_missing_and_invalid_counters() {
+        let mut gate=PressureGate::default();
+        let ms=Duration::from_millis;
+        assert!(!gate.update(ms(0),Some((0,100))));
+        assert!(gate.update(ms(160),Some((10,200))));
+        assert!(!gate.update(ms(800),Some((10,300)))); // stalled monitor
+        assert!(gate.update(ms(960),Some((20,400))));
+        assert!(!gate.update(ms(1010),None)); // missing sample
+        assert!(!gate.update(ms(1060),Some((20,500))));
+        assert!(gate.update(ms(1110),Some((30,600))));
+        assert!(!gate.update(ms(1160),Some((500,650)))); // impossible idle delta
+        assert!(!gate.update(ms(1210),Some((500,600)))); // reset
+        assert!(gate.update(ms(1260),Some((505,700))));
+        assert!(gate.update(ms(1420),Some((605,800)))); // short idle hysteresis
+        assert!(!gate.update(ms(1860),Some((705,900))));
     }
     #[test]
     fn resolves_child_before_parent_without_unrelated_processes() {
