@@ -53,7 +53,12 @@ def package(exe: pathlib.Path, gui: pathlib.Path, output: pathlib.Path, commit: 
     # This keeps the portable guide usable offline without crawling directories.
     guide=entries['GUI.md'].decode('utf-8')
     for image_path in re.findall(r'!\[[^\]]*\]\((docs/launchboost-v[0-9]+\.[0-9]+\.[0-9]+-window\.png)\)',guide):
-        entries[image_path]=(ROOT/image_path).read_bytes()
+        # Keep the archive flat, matching the clean-extraction verifier.
+        # Only the bundled guide is rewritten; the repository guide stays intact.
+        name=pathlib.PurePosixPath(image_path).name
+        entries[name]=(ROOT/image_path).read_bytes()
+        guide=guide.replace(']('+image_path+')',']('+name+')')
+    entries['GUI.md']=guide.encode('utf-8')
     name = 'LaunchBoost-Windows-x64.zip'
     archive = output/name
     with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
