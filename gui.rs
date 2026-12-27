@@ -462,10 +462,13 @@ mod win {
         if let Some(standby)=section("Smart Standby"){
             item(standby,"Start selected app now…",240,false,!has_path||cache_running||standby_armed);
             item(standby,"Start once at next safe idle window…",243,false,!has_path||cache_running||standby_armed);
+            item(standby,"Start additional selected standby now…",260,false,!has_path||cache_running||standby_armed);
+            item(standby,"Arm additional selected standby…",261,false,!has_path||cache_running||standby_armed);
             item(standby,"Cancel armed standby",248,false,!standby_armed);
             item(standby,"Check tracked process",241,false,standby_armed);
             item(standby,"Probe own standby window (responsive only)",249,false,standby_armed);
-            item(standby,"Detach tracking (leave app open)",242,false,standby_armed);
+            item(standby,"Detach selected tracking (leave app open)",242,false,standby_armed);
+            item(standby,"Detach all tracked apps (leave them open)",262,false,standby_armed);
             for (i,v) in [2,4,8,16].into_iter().enumerate(){item(standby,&format!("Peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
         }
         if let Some(cache)=section("Smart Cache"){
@@ -497,7 +500,7 @@ mod win {
             return
         }
         if (250..=255).contains(&choice)||choice==257||choice==258{smart_cache_action(hwnd,choice as usize);return}
-        if (240..=249).contains(&choice) {
+        if (240..=249).contains(&choice)||(260..=262).contains(&choice) {
             standby_menu_action(hwnd,choice as usize);return
         }
         if choice==231{
@@ -566,7 +569,13 @@ mod win {
         if choice==241{
             let message=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
                 .and_then(|mut standby|{
+                    if let Some(selected)=path.as_ref(){let _=standby.activate_tracking(selected);}
                     let mut shown=standby.observe().map(standby_text).map_err(|e|e.to_string())?;
+                    let entries=standby.tracked_list().map_err(|e|e.to_string())?;
+                    shown.push_str(&format!("\r\nTracked standby apps: {}/{} (select an executable to switch active tracking).",entries.len(),launchboost::standby::MAX_TRACKED_STANDBY));
+                    for entry in entries{
+                        shown.push_str(&format!("\r\n{}{} · {:?} · {:.1} GiB estimated remaining growth",if entry.active{"Active: "}else{"Tracked: "},entry.name,entry.status,entry.remaining_estimate_bytes as f64/1073741824.0));
+                    }
                     if let Ok(resource)=standby.resources(){
                         shown.push_str(&format!("\r\nAvailable RAM: {:.1} GiB | Commit headroom {:.1} GiB.",resource.memory.available_physical_bytes as f64/1073741824.0,resource.memory.available_commit_bytes as f64/1073741824.0));
                         if let Some(process)=resource.process{shown.push_str(&format!("\r\n{}",process.display()));}
@@ -576,9 +585,16 @@ mod win {
                 });
             text(c.result,&message.unwrap_or_else(|e|e));return
         }
-        if choice==242{
-            if let Ok(mut standby)=controller.lock(){standby.detach_tracking();text(c.result,"Smart Standby tracking detached. No application was closed.");}
-            else{text(c.result,"Standby controller unavailable.");}return
+        if choice==242||choice==262{
+            if let Ok(mut standby)=controller.lock(){
+                if choice==262{standby.detach_all();text(c.result,"All Smart Standby tracking detached. No application was closed.");}
+                else{
+                    if let Some(selected)=path.as_ref(){
+                        if !standby.activate_tracking(selected).unwrap_or(false){text(c.result,"Selected app is not tracked. Choose a tracked executable or detach all.");return;}
+                    }
+                    standby.detach_tracking();text(c.result,"Selected Smart Standby tracking detached. Other tracked apps and all processes remain open.");
+                }
+            }else{text(c.result,"Standby controller unavailable.");}return
         }
         if choice==249{
             let(tx,rx)=mpsc::channel();
@@ -588,7 +604,10 @@ mod win {
             let spawned=thread::Builder::new().name("launchboost-standby-probe".into()).spawn(move||{
                 use launchboost::standby::WindowProbe::*;
                 let result=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
-                    .and_then(|mut standby|standby.probe_owned_window(||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string()))
+                    .and_then(|mut standby|{
+                        if let Some(selected)=path.as_ref(){if !standby.activate_tracking(selected).map_err(|e|e.to_string())?{return Err("Select a tracked application first.".into());}}
+                        standby.probe_owned_window(||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())
+                    })
                     .map(|r|match r{
                         Responsive{pid,observation_ms}=>format!("PID {pid}: responsive titled window observed after {observation_ms} ms of this check. This is not launch time or document readiness."),
                         NotObserved{pid}=>format!("PID {pid}: no stable responsive window observed within the check. It may still be loading or not expose a qualifying window."),
@@ -604,12 +623,14 @@ mod win {
             }
             return;
         }
-        if choice!=240&&choice!=243{return}
-        let armed=choice==243;
+        if !matches!(choice,240|243|260|261){return}
+        let armed=choice==243||choice==261;
+        let additional=choice==260||choice==261;
         let Some(path)=path else{text(c.result,"Select a trusted application first.");return};
-        let prompt=format!("{}\r\n\r\n{}\r\n\r\nEstimated peak RAM: {estimate} GiB. It stays open until you close it. This is earlier preparation, not faster closed-to-ready launch.",
+        let prompt=format!("{}\r\n\r\n{}\r\n\r\nEstimated peak RAM: {estimate} GiB. {} It stays open until you close it. This is earlier preparation, not faster closed-to-ready launch.",
             if armed{"Arm one ordinary start within five minutes, once Windows is idle for at least 60 seconds with low CPU and memory load? You may cancel it."}
-            else{"Start this trusted application normally now, without the launch arguments?"},path.display());
+            else{"Start this trusted application normally now, without the launch arguments?"},path.display(),
+            if additional{"This explicitly permits an additional tracked app (max three), with conservative growth reservation. Existing apps are not closed."}else{"A different tracked app requires the explicit additional option."});
         if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Start Smart Standby now?").as_ptr(),0x124)}!=6{return;}
         let (tx,rx)=mpsc::channel();
         let cancel=Arc::new(AtomicBool::new(false));let flag=Arc::clone(&cancel);
@@ -631,8 +652,11 @@ mod win {
                     }
                     if started.elapsed()>=Duration::from_secs(300){return Err("Standby expired; nothing started.".into());}
                 }
-                controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())?
-                    .start_cancellable(&path,launchboost::standby::MemoryPolicy{estimated_peak_bytes:estimate*1024*1024*1024},||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())
+                let mut standby=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())?;
+                let policy=launchboost::standby::MemoryPolicy{estimated_peak_bytes:estimate*1024*1024*1024};
+                let result=if additional{standby.start_additional(&path,policy,||flag.load(Ordering::Relaxed))}
+                    else{standby.start_cancellable(&path,policy,||flag.load(Ordering::Relaxed))};
+                result.map_err(|e|e.to_string())
             })();
             let _=tx.send(result.map(standby_text));
         });
@@ -708,7 +732,11 @@ mod win {
             if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Learn Smart Cache?").as_ptr(),0x124)}!=6{return;}
             Box::new(move||{
                 use launchboost::standby::StandbyStatus::*;
-                let status=standby.lock().map_err(|_|"Standby unavailable.".to_owned())?.observe().map_err(|e|e.to_string())?;
+                let status={
+                    let mut tracked=standby.lock().map_err(|_|"Standby unavailable.".to_owned())?;
+                    if !tracked.activate_tracking(&exe).map_err(|e|e.to_string())?{return Err("Selected executable is not tracked. Start it explicitly in Smart Standby first.".into());}
+                    tracked.observe().map_err(|e|e.to_string())?
+                };
                 let pid=match status {Started{pid}|AlreadyRunning{pid}=>pid,_=>return Err("Start the selected app with Smart Standby and wait until it is ready, then learn.".into())};
                 if flag.load(Ordering::Relaxed){return Ok(CacheWork::Stopped("Smart Cache learning cancelled.".into()));}
                 let observed=if series{
@@ -1619,20 +1647,56 @@ mod win {
                 if !matches!(standby.probe_owned_window(||false).map_err(|e|e.to_string())?,WindowProbe::Responsive{pid:observed,..} if observed==pid){
                     return Err("owned responsive window proxy not observed".into());
                 }
-                let until=Instant::now()+Duration::from_secs(10);
-                while Instant::now()<until {
-                    match standby.observe().map_err(|e|e.to_string())?{
-                        StandbyStatus::Exited{code:Some(0),..}=>{
-                            if std::fs::read_to_string(&marker).map_err(|e|e.to_string())?.trim()!="done"{return Err("fixture completion marker missing".into())}
-                            standby.detach_tracking();
-                            if standby.probe_owned_window(||false).map_err(|e|e.to_string())?!=WindowProbe::NotOwned{return Err("detached probe had a target".into());}
-                            return Ok(());
+                let secondary=exe.with_file_name("standby-secondary.exe");
+                let secondary_marker=secondary.with_extension("done");
+                let policy=MemoryPolicy{estimated_peak_bytes:MIN_ESTIMATE_BYTES};
+                if !matches!(standby.start(&secondary,policy),Err(StandbyError::Busy{..})){
+                    return Err("ordinary standby start did not refuse another app".into());
+                }
+                let secondary_started=match standby.start_additional(&secondary,policy,||false){
+                    Ok(StandbyStatus::Started{pid:other}) if other!=pid=>{
+                        if standby.tracked_list().map_err(|e|e.to_string())?.len()!=2{return Err("additional app not tracked".into());}
+                        if !standby.activate_tracking(exe).map_err(|e|e.to_string())?
+                            ||!matches!(standby.observe().map_err(|e|e.to_string())?,StandbyStatus::Started{pid:observed} if observed==pid){
+                            return Err("original standby lost during add".into());
                         }
-                        StandbyStatus::Exited{..}=>return Err("fixture exited unexpectedly".into()),
-                        _=>thread::sleep(Duration::from_millis(25)),
+                        if !matches!(standby.start_additional(&secondary,policy,||false).map_err(|e|e.to_string())?,StandbyStatus::Started{pid:observed} if observed==other){
+                            return Err("duplicate standby start did not reuse target".into());
+                        }
+                        if standby.tracked_list().map_err(|e|e.to_string())?.len()!=2{return Err("duplicate standby slot".into());}
+                        true
+                    },
+                    Err(StandbyError::Admission(_))=>{
+                        if standby.tracked_list().map_err(|e|e.to_string())?.len()!=1{return Err("failed admission altered original slot".into());}
+                        std::fs::write(&secondary_marker,b"admission_skip").map_err(|e|e.to_string())?;
+                        false
+                    },
+                    Ok(other)=>return Err(format!("unexpected additional standby state {other:?}")),
+                    Err(e)=>return Err(e.to_string()),
+                };
+                // Both owned fixtures finish naturally; do not terminate
+                // either process to make the test pass.
+                let mut expected=vec![(exe.clone(),marker.clone())];
+                if secondary_started{expected.push((secondary,secondary_marker));}
+                for (target,done) in expected{
+                    if !standby.activate_tracking(&target).map_err(|e|e.to_string())?{return Err("tracked fixture unavailable".into());}
+                    let until=Instant::now()+Duration::from_secs(12);
+                    loop{
+                        if Instant::now()>=until{return Err("fixture did not exit naturally".into());}
+                        match standby.observe().map_err(|e|e.to_string())?{
+                            StandbyStatus::Exited{code:Some(0),..}=>{
+                                if std::fs::read_to_string(&done).map_err(|e|e.to_string())?.trim()!="done"{return Err("fixture completion marker missing".into());}
+                                standby.detach_tracking();
+                                break
+                            }
+                            StandbyStatus::Exited{..}=>return Err("fixture exited unexpectedly".into()),
+                            _=>thread::sleep(Duration::from_millis(25)),
+                        }
                     }
                 }
-                Err("fixture did not exit naturally".into())
+                if standby.probe_owned_window(||false).map_err(|e|e.to_string())?!=WindowProbe::NotOwned{return Err("detached probe had a target".into());}
+                if !standby.tracked_list().map_err(|e|e.to_string())?.is_empty(){return Err("detached standby list not empty".into());}
+                Ok(())
             })();
             unsafe{PostQuitMessage(if passed.is_ok(){0}else{1});}
         }

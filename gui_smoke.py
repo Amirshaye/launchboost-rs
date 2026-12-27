@@ -139,11 +139,21 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
     standby_fixture=fixture.with_name("standby-window.exe")
     standby_marker=standby_fixture.with_suffix(".done")
     shutil.copyfile(fixture,standby_fixture)
-    subprocess.run([str(gui),"--self-test-standby-cache",str(standby_fixture)],check=True,timeout=30)
+    secondary_fixture=fixture.with_name("standby-secondary.exe")
+    secondary_marker=secondary_fixture.with_suffix(".done")
+    shutil.copyfile(fixture,secondary_fixture)
+    subprocess.run([str(gui),"--self-test-standby-cache",str(standby_fixture)],check=True,timeout=40)
     assert standby_marker.read_text().strip() in {"done","admission_skip"}
     print("Native standby/cache probe:",standby_marker.read_text().strip(),flush=True)
+    if standby_marker.read_text().strip()=="done":
+        assert secondary_marker.read_text().strip() in {"done","admission_skip"}
+        print("Native additional standby probe:",secondary_marker.read_text().strip(),flush=True)
+        secondary_marker.unlink()
+    else:
+        assert not secondary_marker.exists(),"secondary launched despite initial admission skip"
     standby_marker.unlink()
     standby_fixture.unlink()
+    secondary_fixture.unlink()
     isolated_local=pathlib.Path(temp)/"isolated local appdata"
     isolated_local.mkdir()
     learning_env=os.environ.copy()

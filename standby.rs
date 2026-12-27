@@ -11,6 +11,7 @@ const MIB: u64 = 1024 * 1024;
 pub const MIN_ESTIMATE_BYTES: u64 = 256 * MIB;
 pub const MAX_ESTIMATE_BYTES: u64 = 16 * GIB;
 pub const DEFAULT_ESTIMATE_BYTES: u64 = 4 * GIB;
+pub const MAX_TRACKED_STANDBY: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemorySnapshot {
@@ -63,7 +64,14 @@ pub enum Admission {
 /// Fail closed on missing/corrupt counters or estimates outside bounds.
 /// This is an admission check, not a memory guarantee after launch.
 pub fn admit(memory: MemorySnapshot, policy: MemoryPolicy) -> Admission {
-    if !(MIN_ESTIMATE_BYTES..=MAX_ESTIMATE_BYTES).contains(&policy.estimated_peak_bytes) {
+    admit_reserved(memory,policy,0)
+}
+/// Also reserve potential remaining growth for the other explicitly
+/// tracked, controller-owned standby apps. Current available memory
+/// already accounts for their observed usage.
+pub fn admit_reserved(memory:MemorySnapshot,policy:MemoryPolicy,reserved_growth:u64)->Admission{
+    if !(MIN_ESTIMATE_BYTES..=MAX_ESTIMATE_BYTES).contains(&policy.estimated_peak_bytes)
+        ||reserved_growth>MAX_ESTIMATE_BYTES*(MAX_TRACKED_STANDBY as u64-1){
         return Admission::InvalidEstimate;
     }
     if memory.total_physical_bytes == 0
@@ -73,7 +81,7 @@ pub fn admit(memory: MemorySnapshot, policy: MemoryPolicy) -> Admission {
     }
     // ceil(total/5) without overflowing the total for pathological input.
     let reserve = reserve_bytes(memory.total_physical_bytes);
-    let Some(required) = reserve.checked_add(policy.estimated_peak_bytes) else {
+    let Some(required) = reserve.checked_add(policy.estimated_peak_bytes).and_then(|v|v.checked_add(reserved_growth)) else {
         return Admission::InvalidSnapshot;
     };
     if memory.available_physical_bytes < required {
@@ -87,6 +95,22 @@ pub fn admit(memory: MemorySnapshot, policy: MemoryPolicy) -> Admission {
         };
     }
     Admission::Allowed { required_available_bytes: required }
+}
+
+/// Count only usage evidenced by both the working-set and private-commit
+/// counters. Missing counters conservatively reserve the entire estimate.
+pub fn remaining_growth(estimate:u64,metrics:Option<crate::metrics::ProcessMetrics>)->u64{
+    let observed=metrics.and_then(|m|m.working_set_bytes.zip(m.private_bytes))
+        .map_or(0,|(physical,commit)|physical.min(commit));
+    estimate.saturating_sub(observed)
+}
+
+#[derive(Clone,Debug)]
+pub struct TrackedEntry {
+    pub name:String,
+    pub status:StandbyStatus,
+    pub active:bool,
+    pub remaining_estimate_bytes:u64,
 }
 
 /// All statuses describe an OS process observation, NEVER readiness.
@@ -119,6 +143,7 @@ pub enum StandbyError {
     /// A live tracked process must be closed normally by the user or
     /// explicitly detached before preparing another selected executable.
     Busy { pid: u32 },
+    Capacity,
     Admission(Admission),
     /// An inability to positively confirm the image/session means no start.
     Probe(io::Error),
@@ -132,6 +157,7 @@ impl fmt::Display for StandbyError {
             Self::Cancelled=>write!(f,"Smart Standby was cancelled before starting the application."),
             Self::InvalidSelection(why) => write!(f, "Smart Standby selection rejected: {why}"),
             Self::Busy { pid } => write!(f, "Standby is tracking PID {pid}; close it normally or explicitly detach tracking first."),
+            Self::Capacity=>write!(f,"Up to three explicitly tracked standby applications are allowed. Detach or normally close one first."),
             Self::Admission(reason) => write!(f, "Smart Standby admission refused: {reason:?}"),
             Self::Probe(err) => write!(f, "Smart Standby could not verify process or resource state: {err}"),
             Self::Spawn(err) => write!(f, "Smart Standby could not start the selected application: {err}"),
@@ -147,6 +173,8 @@ impl std::error::Error for StandbyError {}
 pub struct Standby {
     #[cfg(windows)]
     tracked: Option<native::Tracked>,
+    #[cfg(windows)]
+    parked:Vec<native::Tracked>,
 }
 
 impl Standby {
@@ -159,12 +187,88 @@ impl Standby {
     /// Check cancellation before all probing and immediately before the
     /// ordinary spawn. As with all OS starts, a concurrent request arriving
     /// inside the spawn call itself cannot undo a process already created.
-    pub fn start_cancellable(&mut self,executable:&Path,policy:MemoryPolicy,mut cancelled:impl FnMut()->bool)
+    pub fn start_cancellable(&mut self,executable:&Path,policy:MemoryPolicy,cancelled:impl FnMut()->bool)
         -> Result<StandbyStatus,StandbyError>
-    {
+    {self.start_with_mode(executable,policy,false,cancelled)}
+
+    /// Explicit second/third standby only. Never starts an app automatically
+    /// merely because the user changes selection.
+    pub fn start_additional(&mut self,executable:&Path,policy:MemoryPolicy,cancelled:impl FnMut()->bool)
+        ->Result<StandbyStatus,StandbyError>{
+        self.start_with_mode(executable,policy,true,cancelled)
+    }
+
+    fn start_with_mode(&mut self,executable:&Path,policy:MemoryPolicy,additional:bool,mut cancelled:impl FnMut()->bool)
+        ->Result<StandbyStatus,StandbyError>{
         if cancelled(){return Err(StandbyError::Cancelled);}
-        #[cfg(windows)] {native::start(&mut self.tracked,executable,policy,cancelled)}
-        #[cfg(not(windows))] {let _=(executable,policy);Err(StandbyError::UnsupportedPlatform)}
+        #[cfg(windows)]{
+            self.prune_exited()?;
+            if self.activate_tracking(executable)?{return self.observe();}
+            if let Some(t)=self.tracked.as_mut(){
+                if !additional{
+                    let pid=match t.status().map_err(StandbyError::Probe)?{
+                        StandbyStatus::Started{pid}|StandbyStatus::AlreadyRunning{pid}|StandbyStatus::ExistingOtherSession{pid}=>pid,
+                        _=>return Err(StandbyError::Probe(io::Error::new(io::ErrorKind::Other,"tracked state changed")))
+                    };
+                    return Err(StandbyError::Busy{pid});
+                }
+            }
+            if self.parked.len()+usize::from(self.tracked.is_some())>=MAX_TRACKED_STANDBY{return Err(StandbyError::Capacity);}
+            let reserved=self.tracked.iter_mut().chain(self.parked.iter_mut())
+                .map(native::Tracked::remaining_growth).sum();
+            let mut next=None;
+            let result=native::start(&mut next,executable,policy,reserved,cancelled);
+            // Even if a status query fails after an authorized start,
+            // retain the new exact process handle rather than forget it.
+            if let Some(new)=next{
+                if let Some(old)=self.tracked.take(){self.parked.push(old);}
+                self.tracked=Some(new);
+            }
+            result
+        }
+        #[cfg(not(windows))] {let _=(executable,policy,additional);Err(StandbyError::UnsupportedPlatform)}
+    }
+
+    #[cfg(windows)]
+    fn prune_exited(&mut self)->Result<(),StandbyError>{
+        if let Some(t)=self.tracked.as_mut(){
+            if matches!(t.status().map_err(StandbyError::Probe)?,StandbyStatus::Exited{..}){self.tracked=None;}
+        }
+        let mut i=0;
+        while i<self.parked.len(){
+            if matches!(self.parked[i].status().map_err(StandbyError::Probe)?,StandbyStatus::Exited{..}){self.parked.remove(i);}
+            else{i+=1;}
+        }
+        Ok(())
+    }
+
+    /// Switch tracking only to a matching already tracked path. No new
+    /// process is created or closed, even when the selection differs.
+    pub fn activate_tracking(&mut self,executable:&Path)->Result<bool,StandbyError>{
+        #[cfg(windows)]{
+            let exe=native::selected_exe(executable)?;
+            if self.tracked.as_ref().map(|t|t.matches(&exe)).transpose().map_err(StandbyError::Probe)?.unwrap_or(false){return Ok(true);}
+            for i in 0..self.parked.len(){
+                if self.parked[i].matches(&exe).map_err(StandbyError::Probe)?{
+                    let next=self.parked.remove(i);
+                    if let Some(old)=self.tracked.replace(next){self.parked.push(old);}
+                    return Ok(true)
+                }
+            }
+            Ok(false)
+        }
+        #[cfg(not(windows))]{let _=executable;Ok(false)}
+    }
+    pub fn tracked_list(&mut self)->Result<Vec<TrackedEntry>,StandbyError>{
+        #[cfg(windows)]{
+            let mut entries=Vec::new();
+            for (active,t) in self.tracked.iter_mut().map(|t|(true,t)).chain(self.parked.iter_mut().map(|t|(false,t))){
+                let status=t.status().map_err(StandbyError::Probe)?;
+                entries.push(TrackedEntry{name:t.name(),status,active,remaining_estimate_bytes:if matches!(status,StandbyStatus::Exited{..}){0}else{t.remaining_growth()}});
+            }
+            Ok(entries)
+        }
+        #[cfg(not(windows))]{Ok(Vec::new())}
     }
 
     /// Check only a previously tracked process. Does not launch/restart it
@@ -209,6 +313,10 @@ impl Standby {
     pub fn detach_tracking(&mut self) {
         #[cfg(windows)]
         { self.tracked = None; }
+    }
+    pub fn detach_all(&mut self){
+        self.detach_tracking();
+        #[cfg(windows)]{self.parked.clear();}
     }
 }
 
@@ -301,7 +409,7 @@ mod native {
         unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
     }
 
-    fn selected_exe(path: &Path) -> Result<PathBuf, StandbyError> {
+    pub(super) fn selected_exe(path: &Path) -> Result<PathBuf, StandbyError> {
         if !fixed_disk(path) || !path.extension().and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         {
@@ -425,8 +533,13 @@ mod native {
     pub(super) struct Tracked {
         executable: PathBuf,
         process: Process,
+        estimate:u64,
     }
     impl Tracked {
+        pub(super) fn matches(&self,exe:&Path)->io::Result<bool>{same_path(&self.executable,exe)}
+        pub(super) fn name(&self)->String{self.executable.file_name().map(|v|v.to_string_lossy().into_owned()).unwrap_or("Unknown".into())}
+        pub(super) fn remaining_growth(&mut self)->u64{remaining_growth(self.estimate,self.metrics())}
+
         pub(super) fn probe_owned_window(&mut self,mut cancelled:impl FnMut()->bool)->io::Result<WindowProbe>{
             let Process::Started(child)=&mut self.process else{return Ok(WindowProbe::NotOwned);};
             let pid=child.id();let started=std::time::Instant::now();
@@ -475,7 +588,7 @@ mod native {
         }
     }
 
-    pub(super) fn start(tracked: &mut Option<Tracked>, executable: &Path, policy: MemoryPolicy, mut cancelled:impl FnMut()->bool)
+    pub(super) fn start(tracked: &mut Option<Tracked>, executable: &Path, policy: MemoryPolicy,reserved_growth:u64, mut cancelled:impl FnMut()->bool)
         -> Result<StandbyStatus, StandbyError>
     {
         let exe = selected_exe(executable)?;
@@ -498,14 +611,14 @@ mod native {
             return Err(StandbyError::InvalidSelection("interactive session required"));
         }
         if let Some(existing) = find_existing(&exe, current_session).map_err(StandbyError::Probe)? {
-            let mut t = Tracked { executable: exe, process: Process::Existing(existing) };
+            let mut t = Tracked { executable: exe, process: Process::Existing(existing),estimate:0 };
             let state = t.status().map_err(StandbyError::Probe)?;
             *tracked = Some(t);
             return Ok(state); // an existing instance is never started again here
         }
 
         let memory = snapshot_memory().map_err(StandbyError::Probe)?;
-        let decision = admit(memory, policy);
+        let decision = admit_reserved(memory, policy,reserved_growth);
         if !matches!(decision, Admission::Allowed { .. }) {
             return Err(StandbyError::Admission(decision));
         }
@@ -515,7 +628,7 @@ mod native {
         let child = Command::new(&exe)
             .current_dir(exe.parent().expect("validated executable parent"))
             .spawn().map_err(StandbyError::Spawn)?;
-        *tracked = Some(Tracked { executable: exe, process: Process::Started(child) });
+        *tracked = Some(Tracked { executable: exe, process: Process::Started(child),estimate:policy.estimated_peak_bytes });
         tracked.as_mut().expect("just assigned").status().map_err(StandbyError::Probe)
     }
 
@@ -576,6 +689,17 @@ mod tests {
         assert_eq!(result, Admission::Allowed { required_available_bytes: r });
     }
 
+    #[test]
+    fn additional_standby_reserves_outstanding_growth(){
+        let policy=MemoryPolicy{estimated_peak_bytes:4*GIB};
+        assert_eq!(admit_reserved(memory(16,6,40),policy,2*GIB),Admission::InsufficientPhysical{
+            required_bytes:reserve_bytes(16*GIB)+6*GIB,available_bytes:6*GIB});
+        assert!(matches!(admit_reserved(memory(64,40,40),policy,4*GIB),Admission::Allowed{..}));
+        assert_eq!(admit_reserved(memory(64,40,40),policy,u64::MAX),Admission::InvalidEstimate);
+        let sample=crate::metrics::ProcessMetrics{working_set_bytes:Some(2*GIB),private_bytes:Some(3*GIB),..Default::default()};
+        assert_eq!(remaining_growth(4*GIB,Some(sample)),2*GIB);
+        assert_eq!(remaining_growth(4*GIB,None),4*GIB);
+    }
     #[test]
     fn requires_absolute_floor_and_blocks_near_pressure() {
         let p = MemoryPolicy { estimated_peak_bytes: 2 * GIB };

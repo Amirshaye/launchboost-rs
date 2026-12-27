@@ -115,3 +115,27 @@ A check lasts up to two seconds and reports a stable responsive titled
 window, no observed proxy, exit or cancellation. The elapsed time is the
 duration of this check, **not application launch time**; even a responsive
 window is not necessarily ready to edit, load a document or render.
+
+### Explicit additional standby applications (development)
+
+The ordinary start action still refuses a different app while a live active
+standby is tracked. Use the separate **Start additional selected standby**
+or **Arm additional selected standby** action and confirm the selected
+executable to track up to three apps. No app is added automatically when
+a picker changes selection. At each new owned start, the admission check
+reserves the ordinary minimum RAM/commit headroom, the new app's explicit
+estimated peak, and potential remaining growth for the other tracked owned
+apps. Remaining growth uses the smaller of observed working set and private
+commit; missing counters conservatively reserve the entire estimate. This
+is a conservative estimate, not guaranteed maximum demand.
+
+Selecting a tracked executable and checking status switches active tracking
+without starting it, and shows all tracked names and remaining estimates.
+Smart Cache learning and window checks use the exact selected tracked app.
+Duplicate selection does not start another process. Detaching a selected
+app or all tracking, closing the dashboard, or naturally exiting any app
+never closes another app or creates a persistent scheduler. A new start
+prunes only handles of confirmed exited apps. Native synthetic fixture
+tests verify additional admission, distinct PIDs, duplicate refusal,
+switching and natural exits; memory admission may safely decline on small
+test hosts. Adobe use and resource cost still require real-PC measurement.
