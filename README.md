@@ -1,6 +1,6 @@
 # LaunchBoost RS — Windows App Launch Optimizer & Startup Benchmark
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.1/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange)](Cargo.toml) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -10,7 +10,7 @@
 
 **How fast do your Windows apps really open?** LaunchBoost RS is a free, open-source Rust command-line tool for Windows that measures application startup time and tests whether bounded file prefetching and cache preparation can improve launch performance on your own PC.
 
-**[⬇ Download for Windows — v0.2.0 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.0/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
+**[⬇ Download for Windows — v0.2.1 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.1/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
 
 ## Why try LaunchBoost?
 
@@ -24,7 +24,7 @@
 
 ## Get started
 
-Download the portable Windows x64 ZIP above (v0.2.0 pre-release), extract it, and follow `QUICKSTART.txt`. No installer required. Open PowerShell in the extracted folder and replace the example path with a trusted app’s executable; close the app completely between measurements.
+Download the portable Windows x64 ZIP above (v0.2.1 pre-release), extract it, and follow `QUICKSTART.txt`. No installer required. Open PowerShell in the extracted folder and replace the example path with a trusted app’s executable; close the app completely between measurements.
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"
