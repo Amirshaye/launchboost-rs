@@ -1,6 +1,6 @@
 # LaunchBoost RS — Оптимизатор запуска приложений Windows
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.1/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.2/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -10,7 +10,7 @@
 
 Хотите быстрее открывать приложения Windows? Измерьте время запуска и проверьте, помогает ли предварительная подготовка файлов на вашем ПК.
 
-**[⬇ Скачать для Windows — v0.2.1 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.1/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Техническое руководство и реальные тесты](TECHNICAL.md)
+**[⬇ Скачать для Windows — v0.2.2 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.2/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Техническое руководство и реальные тесты](TECHNICAL.md)
 
 ## Зачем попробовать?
 
