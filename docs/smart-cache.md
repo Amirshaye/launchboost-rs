@@ -40,3 +40,17 @@ Limits: max 64 files (selected exe first), 64 MiB total, 4 MiB per file, ~16 MiB
 - `prepare(profile, independently_approved_root, budget_bytes, deadline)` (explicit request, Windows idle/CPU/memory gate, read report)
 
 The Windows dashboard offers explicit Save/Load private profiles, matched to the selected executable and installation root, and a one-shot five-minute idle arm with cancellation. The caller is responsible for explicit consent and scheduling. Do not invent observed paths or use arbitrary directory contents as a profile. No actual machine benchmark is claimed by this component. Unit tests cover bounds, invalid/expired/duplicate profiles, stale metadata, symlink rejection, exact byte limits, cancellation, and unsupported-platform denial. Windows native tests also check path-drive grammar and CPU guard boundaries.
+
+### Resource and file-cache safeguards
+
+Smart Cache stops on stale CPU samples and refuses to warm unless both
+physical memory and available commit have reserve. It uses a bounded explicit
+read pattern with the Windows random-access caching hint instead of encouraging
+sequential read-ahead/evict-behind. This is a conservative I/O choice, not a
+guarantee that data will remain cached or that executable memory mappings
+benefit. The actual Windows cache-manager heuristics vary by release.
+Background preparation remains bounded, cancellable, and opt-in.
+
+Microsoft's [file caching hint explanation](https://devblogs.microsoft.com/oldnewthing/20120120-00/?p=8493%2F)
+describes the Windows 7 heuristics explicitly as non-contractual; it is the
+motivation for testing this change, not evidence of a current Adobe speedup.

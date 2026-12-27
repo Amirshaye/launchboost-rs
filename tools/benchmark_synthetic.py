@@ -62,14 +62,17 @@ def paired_summary(rows):
           max_slowdown_ratio=max(b/a for a,b in zip(baseline,live))))
     return output
 
-def process_lifetime_ms(probe,p):
-    """Kernel timestamps distinguish target lifetime from polling delay."""
+def process_times(probe,p):
     ticks=[C.c_uint64() for _ in range(4)]
     if not probe.k.GetProcessTimes(W.HANDLE(int(p._handle)),*(C.byref(t) for t in ticks)):
         return None
-    created,exited=ticks[0].value,ticks[1].value
-    if not created or exited<created:return None
-    return (exited-created)/10000
+    return [t.value for t in ticks]
+
+def process_lifetime_ms(probe,p):
+    """Kernel timestamps distinguish target lifetime from polling delay."""
+    ticks=process_times(probe,p)
+    if not ticks or not ticks[0] or ticks[1]<ticks[0]:return None
+    return (ticks[1]-ticks[0])/10000
 
 def trial(probe,loops,gui,workers):
     if any(w.poll() is not None for w in workers):
@@ -81,6 +84,8 @@ def trial(probe,loops,gui,workers):
     p=subprocess.Popen([sys.executable,"-c",WORK,str(loops)],creationflags=NORMAL)
     spawned=time.perf_counter()
     priorities=[]
+    timeline=[]
+    next_observation=spawned
     previous=spawned
     longest_gap=0.
     until=time.monotonic()+35
@@ -88,7 +93,13 @@ def trial(probe,loops,gui,workers):
         now=time.perf_counter()
         longest_gap=max(longest_gap,now-previous)
         previous=now
-        priorities.append(probe.priority(p))
+        cls=probe.priority(p)
+        priorities.append(cls)
+        if now>=next_observation and len(timeline)<400:
+            ticks=process_times(probe,p)
+            timeline.append(dict(ms=(now-start)*1000,priority=cls,
+                                 cpu_ms=(ticks[2]+ticks[3])/10000 if ticks else None))
+            next_observation=now+.1
         time.sleep(.015)
     if p.poll() is None:
         raise TimeoutError("Test-created workload not finished, no termination was requested")
@@ -104,6 +115,7 @@ def trial(probe,loops,gui,workers):
     after_gui=probe.counters(gui)["cpu_ms"] if gui else None
     return dict(wall_ms=wall,spawn_return_ms=(spawned-start)*1000,
                 process_lifetime_ms=lifetime,poll_gap_max_ms=longest_gap*1000,
+                priority_cpu_timeline=timeline,
                 process_counters=probe.counters(p),
                 priority_samples=sum(v is not None for v in priorities),
                 target_above_normal_samples=priorities.count(ABOVE),
@@ -164,7 +176,7 @@ def main():
                             row.update(pair=pair,enabled=enabled,workers=count)
                             report["rows"].append(row)
                             report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
-                            print(json.dumps(row),flush=True)
+                            print(json.dumps({k:v for k,v in row.items() if k!="priority_cpu_timeline"}),flush=True)
                             time.sleep(.15)
         if sha256_file(gui)!=hashes:raise RuntimeError("Dashboard binary changed during measurement")
         report["summary"]=paired_summary(report["rows"])

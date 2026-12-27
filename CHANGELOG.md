@@ -13,6 +13,11 @@
 - Reset generic and Photoshop readiness confirmation after a sampling gap;
   refuse linked/junction ancestors before creating or reading the local
   evidence bank. Document private files, retention and removal.
+- Smart Cache preserves available commit as well as RAM, refuses implausible
+  idle timestamps or delayed CPU samples, and avoids the sequential-read
+  caching hint. Actual caching effectiveness still requires measurement.
+- Diagnostic-only resident-monitor comparison isolates dashboard creation
+  cost; raw timing and bounded target priority/CPU timelines are retained.
 
 ## 0.3.0-rc.3 (candidate)
 

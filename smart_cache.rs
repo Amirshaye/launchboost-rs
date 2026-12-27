@@ -250,6 +250,19 @@ pub enum Stop { Complete, Budget, Deadline, Busy, Unsupported, NoBudget, Stale, 
 pub struct Report { pub files:usize, pub bytes:u64, pub elapsed:Duration, pub budget:u64, pub stop:Stop }
 impl Report { fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete}} }
 
+#[cfg(any(windows,test))]
+fn credible_idle(now:u32, input:u32)->bool {
+    // GetLastInputInfo ticks may occasionally be out of order. Implausibly
+    // large wrapping intervals are not evidence of an idle workstation.
+    (60_000..=7*24*60*60*1000).contains(&now.wrapping_sub(input))
+}
+#[cfg(any(windows,test))]
+fn cache_reserve(physical:u64,commit:u64,load:u32)->Option<u64>{
+    let floor=2048*MIB;
+    if load>75{return None;}
+    let cap=(physical/32).min(physical.checked_sub(floor)?).min(commit.checked_sub(floor)?);
+    (cap>0).then_some(cap)
+}
 /// Read only the bounded Windows idle/CPU/memory gate. Used by explicit
 /// one-shot scheduling; no files are read and no application is started.
 pub fn idle_ready()->bool{
@@ -340,11 +353,8 @@ mod platform {
     const ERROR_NO_MORE_FILES:u32=18;
     const ERROR_BAD_LENGTH:u32=24;
     const FILE_FLAG_OPEN_REPARSE_POINT:u32=0x0020_0000;
-    const FILE_FLAG_SEQUENTIAL_SCAN:u32=0x0800_0000;
+    const FILE_FLAG_RANDOM_ACCESS:u32=0x1000_0000;
     const DRIVE_FIXED:u32=3;
-    const MIN_IDLE_MILLIS:u32=60_000;
-    const MIN_FREE:u64=2048*MIB;
-    const MAX_MEMORY_LOAD:u32=75;
     const CPU_SAMPLE:Duration=Duration::from_millis(250);
     #[repr(C)]
     #[derive(Default,Copy,Clone)]
@@ -426,7 +436,10 @@ mod platform {
     pub(super) fn open_verified(root:&Path,path:&Path)->io::Result<File> {
         // FILE_FLAG_OPEN_REPARSE_POINT prevents following a final symlink;
         // a handle-based final path also catches raced parent junctions.
-        let f=fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN).open(path)?;
+        // This is bounded preloading, not a sequential consumer. Avoid a
+        // sequential-scan hint that may aggressively release already-read
+        // pages and request extra read-ahead. The OS is free to evict pages.
+        let f=fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_RANDOM_ACCESS).open(path)?;
         let h=f.as_raw_handle() as Handle;
         let mut info:FileInformation=unsafe{std::mem::zeroed()};
         if unsafe{GetFileType(h)}!=1 || unsafe{GetFileInformationByHandle(h,&mut info)}==0
@@ -456,11 +469,11 @@ mod platform {
     }
     fn idle_ok()->bool {
         let mut info=LastInputInfo{size:std::mem::size_of::<LastInputInfo>() as u32,time:0};
-        unsafe{GetLastInputInfo(&mut info)!=0 && GetTickCount().wrapping_sub(info.time)>=MIN_IDLE_MILLIS}
+        unsafe{GetLastInputInfo(&mut info)!=0 && credible_idle(GetTickCount(),info.time)}
     }
     fn memory()->Option<u64> {
         let mut m:MemoryStatus=unsafe{std::mem::zeroed()};m.length=std::mem::size_of::<MemoryStatus>() as u32;
-        if unsafe{GlobalMemoryStatusEx(&mut m)}==0 || m.avail_phys<MIN_FREE || m.load>MAX_MEMORY_LOAD {None}else{Some(m.avail_phys/32)}
+        if unsafe{GlobalMemoryStatusEx(&mut m)}==0 {None}else{cache_reserve(m.avail_phys,m.avail_page,m.load)}
     }
     fn cpu()->Option<(u64,u64)> {
         // GetSystemTimes may only cover the calling thread's processor group
@@ -483,13 +496,15 @@ mod platform {
             // Deliberate, measured idle observation; abort if user resumes.
             while start.elapsed()<CPU_SAMPLE {std::thread::sleep(Duration::from_millis(25));if !idle_ok(){return None;}}
             let current=cpu()?;let cap=before.min(memory()?);
-            if !cpu_ok(first,current){return None;}
+            if start.elapsed()>CPU_SAMPLE*2 || !cpu_ok(first,current){return None;}
             Some(Self{previous:current,last:Instant::now(),cap})
         }
         pub(super) fn budget(&self)->u64 {self.cap}
         pub(super) fn ok(&mut self)->bool {
             if !idle_ok(){return false;}
-            if self.last.elapsed()<CPU_SAMPLE{return true;}
+            let elapsed=self.last.elapsed();
+            if elapsed<CPU_SAMPLE{return true;}
+            if elapsed>CPU_SAMPLE*2{return false;}
             let Some(current)=cpu()else{return false;};
             if memory().map_or(true,|cap|cap<self.cap.min(MAX_BUDGET)) || !cpu_ok(self.previous,current){return false;}
             self.previous=current;self.last=Instant::now();true
@@ -569,6 +584,16 @@ mod tests {
         fn file(&self,name:&str,size:usize)->PathBuf {let p=self.0.join(name);fs::write(&p,vec![42u8;size]).unwrap();p}
     }
     impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test] fn idle_wrap_and_resource_reserve_fail_closed(){
+        assert!(!credible_idle(10000,11000));
+        assert!(credible_idle(70_000,0));
+        assert!(credible_idle(60_000,u32::MAX-1000));
+        assert!(!credible_idle(59_999,0));
+        assert_eq!(cache_reserve(2048*MIB,4096*MIB,10),None);
+        assert_eq!(cache_reserve(8192*MIB,2048*MIB,10),None);
+        assert_eq!(cache_reserve(8192*MIB,8192*MIB,76),None);
+        assert_eq!(cache_reserve(8192*MIB,2050*MIB,10),Some(2*MIB));
+    }
     #[test] fn learn_only_explicitly_observed_approved_modules(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/Editor.exe",1000);let dll=t.file("app/engine.dll",50);let _unobserved=t.file("app/not_seen.dll",70);let user=t.file("app/user.txt",80);let outside=t.file("outside.dll",90);
         let p=learn(&root,&exe,&[dll.clone(),dll,user,outside]).unwrap();
