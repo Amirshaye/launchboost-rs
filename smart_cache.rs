@@ -244,17 +244,45 @@ pub fn load_local(path:&Path,root:&Path)->io::Result<Profile>{
     Profile::decode(&text,root)
 }
 
+/// Explicit experimental allocation policy. Sequential is the established
+/// default; coverage gives each observed module a bounded equal share,
+/// redistributing bytes left by smaller modules. Neither implies speedup.
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Default)]
+pub enum Strategy { #[default] Sequential, Coverage }
+impl Strategy {
+    pub fn label(self)->&'static str { match self {Self::Sequential=>"sequential",Self::Coverage=>"coverage"} }
+}
+#[cfg(any(windows,test))]
+fn coverage_plan(sizes:&[u64],budget:u64)->Vec<u64>{
+    let caps:Vec<u64>=sizes.iter().map(|&n|n.min(MAX_FILE_BYTES)).collect();
+    let mut plan=vec![0;caps.len()];
+    let mut remaining=budget.min(MAX_BUDGET).min(caps.iter().sum());
+    // At most one iteration for each saturated smaller module plus the
+    // final balanced allocation. No per-chunk reopening or traversing.
+    while remaining>0 {
+        let active=plan.iter().zip(&caps).filter(|(used,cap)|used<cap).count() as u64;
+        if active==0{break;}
+        let share=(remaining/active).max(1);
+        for (used,cap) in plan.iter_mut().zip(&caps) {
+            let add=(*cap-*used).min(share).min(remaining);
+            *used+=add;remaining-=add;
+            if remaining==0{break;}
+        }
+    }
+    plan
+}
+
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Stop { Complete, Budget, Deadline, Busy, Unsupported, NoBudget, Stale, ReadError, Cancelled }
 #[derive(Debug)]
-pub struct Report { pub files:usize, pub bytes:u64, pub elapsed:Duration, pub budget:u64, pub stop:Stop }
+pub struct Report { pub files:usize, pub bytes:u64, pub elapsed:Duration, pub budget:u64, pub stop:Stop, pub strategy:Strategy }
 impl Report {
-    fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete}}
+    fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete,strategy:Strategy::Sequential}}
     /// Local machine-readable preparation observation. Deliberately excludes
     /// paths and never substitutes bytes read for cached pages or speedup.
     pub fn to_json(&self)->String {
-        format!("{{\"stop\":\"{:?}\",\"files\":{},\"bytes_read\":{},\"effective_budget_bytes\":{},\"elapsed_ms\":{:.3}}}",
-            self.stop,self.files,self.bytes,self.budget,self.elapsed.as_secs_f64()*1000.)
+        format!("{{\"stop\":\"{:?}\",\"files\":{},\"bytes_read\":{},\"effective_budget_bytes\":{},\"elapsed_ms\":{:.3},\"strategy\":\"{}\"}}",
+            self.stop,self.files,self.bytes,self.budget,self.elapsed.as_secs_f64()*1000.,self.strategy.label())
     }
 }
 
@@ -286,8 +314,11 @@ pub fn prepare(profile:&Profile, approved_root:&Path, requested:u64, limit:Durat
 }
 /// The cancellation callback is checked before and between bounded reads.
 /// A synchronous local filesystem call can still overrun the cooperative limit.
-pub fn prepare_cancellable(profile:&Profile, approved_root:&Path, requested:u64, limit:Duration, mut cancelled:impl FnMut()->bool)->io::Result<Report> {
-    let start=Instant::now(); let mut report=Report::new();
+pub fn prepare_cancellable(profile:&Profile, approved_root:&Path, requested:u64, limit:Duration, cancelled:impl FnMut()->bool)->io::Result<Report> {
+    prepare_with_strategy(profile,approved_root,requested,limit,Strategy::Sequential,cancelled)
+}
+pub fn prepare_with_strategy(profile:&Profile,approved_root:&Path,requested:u64,limit:Duration,strategy:Strategy,mut cancelled:impl FnMut()->bool)->io::Result<Report>{
+    let start=Instant::now(); let mut report=Report::new();report.strategy=strategy;
     let limit=limit.min(MAX_DURATION);
     if cancelled(){report.stop=Stop::Cancelled;return Ok(report);}
     if requested==0 || limit.is_zero() {report.stop=Stop::NoBudget;return Ok(report);}
@@ -295,7 +326,7 @@ pub fn prepare_cancellable(profile:&Profile, approved_root:&Path, requested:u64,
         // No filesystem warming or stat traversal if host isn't safe to warm.
         let Some(mut gate)=platform::Gate::acquire() else {report.stop=Stop::Busy;report.elapsed=start.elapsed();return Ok(report);};
         let budget=requested.min(MAX_BUDGET).min(gate.budget());
-        let mut r=prepare_inner(profile,approved_root,budget,limit,start,||!cancelled()&&gate.ok())?;
+        let mut r=prepare_inner_strategy(profile,approved_root,budget,limit,start,strategy,||!cancelled()&&gate.ok())?;
         if cancelled(){r.stop=Stop::Cancelled;} Ok(r)
     }
     #[cfg(not(windows))] {
@@ -303,21 +334,30 @@ pub fn prepare_cancellable(profile:&Profile, approved_root:&Path, requested:u64,
     }
 }
 
+#[cfg(test)]
+fn prepare_inner(profile:&Profile, approved_root:&Path, budget:u64, limit:Duration, start:Instant, gate:impl FnMut()->bool)->io::Result<Report> {
+    prepare_inner_strategy(profile,approved_root,budget,limit,start,Strategy::Sequential,gate)
+}
 #[cfg(any(windows,test))]
-fn prepare_inner(profile:&Profile, approved_root:&Path, budget:u64, limit:Duration, start:Instant, mut gate:impl FnMut()->bool)->io::Result<Report> {
-    let mut r=Report::new();r.budget=budget.min(MAX_BUDGET);
+fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, limit:Duration, start:Instant, strategy:Strategy,mut gate:impl FnMut()->bool)->io::Result<Report> {
+    let mut r=Report::new();r.budget=budget.min(MAX_BUDGET);r.strategy=strategy;
     if r.budget==0 {r.stop=Stop::NoBudget;return Ok(r);}
     if !gate() {r.stop=Stop::Busy;r.elapsed=start.elapsed();return Ok(r);}
     validate_profile(profile,approved_root)?;
     let mut buf=vec![0u8;READ_CHUNK]; let read_start=Instant::now();
-    'files: for m in &profile.modules {
+    let sizes:Vec<u64>=profile.modules.iter().map(|m|m.stamp.len).collect();
+    let total_eligible=sizes.iter().map(|&n|n.min(MAX_FILE_BYTES)).sum::<u64>();
+    let quotas=if strategy==Strategy::Coverage{coverage_plan(&sizes,r.budget)}
+        else{sizes.iter().map(|&n|n.min(MAX_FILE_BYTES)).collect()};
+    'files: for (m,quota) in profile.modules.iter().zip(quotas) {
+        if quota==0{continue;}
         if !gate() {r.stop=Stop::Busy;break;}
         if start.elapsed()>=limit {r.stop=Stop::Deadline;break;}
         if r.bytes>=r.budget {r.stop=Stop::Budget;break;}
         let Ok(path)=module_at(&profile.root,&m.relative) else {r.stop=Stop::Stale;break;};
         let mut f=match checked_open(&profile.root,&path,m.stamp) {Ok(f)=>f,Err(_)=>{r.stop=Stop::Stale;break;}};
         let mut local=0u64;
-        while local<MAX_FILE_BYTES && local<m.stamp.len {
+        while local<quota && local<m.stamp.len {
             if !gate() {r.stop=Stop::Busy;break 'files;}
             if start.elapsed()>=limit {r.stop=Stop::Deadline;break 'files;}
             if r.bytes>=r.budget {r.stop=Stop::Budget;break 'files;}
@@ -325,7 +365,7 @@ fn prepare_inner(profile:&Profile, approved_root:&Path, budget:u64, limit:Durati
             // in <= 20ms slices so user activity can cancel the next read.
             let entitled=read_start.elapsed().as_nanos().saturating_mul(READ_RATE as u128)/1_000_000_000;
             if (r.bytes as u128)>entitled {std::thread::sleep(Duration::from_millis(5));continue;}
-            let n=(r.budget-r.bytes).min(MAX_FILE_BYTES-local).min(m.stamp.len-local).min(buf.len() as u64) as usize;
+            let n=(r.budget-r.bytes).min(quota-local).min(m.stamp.len-local).min(buf.len() as u64) as usize;
             match f.read(&mut buf[..n]) {
                 Ok(0)=>{r.stop=Stop::Stale;break 'files;}
                 Ok(n)=>{if local==0 {r.files+=1;}local+=n as u64;r.bytes+=n as u64;}
@@ -334,6 +374,7 @@ fn prepare_inner(profile:&Profile, approved_root:&Path, budget:u64, limit:Durati
             }
         }
     }
+    if r.stop==Stop::Complete && r.bytes==r.budget && total_eligible>r.budget{r.stop=Stop::Budget;}
     r.elapsed=start.elapsed();Ok(r)
 }
 #[cfg(any(windows,test))]
@@ -593,8 +634,24 @@ mod tests {
     }
     impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     #[test] fn preparation_json_is_observed_data_only(){
-        let r=Report{files:2,bytes:512,elapsed:Duration::from_micros(1234),budget:600,stop:Stop::Budget};
-        assert_eq!(r.to_json(),r#"{"stop":"Budget","files":2,"bytes_read":512,"effective_budget_bytes":600,"elapsed_ms":1.234}"#);
+        let r=Report{files:2,bytes:512,elapsed:Duration::from_micros(1234),budget:600,stop:Stop::Budget,strategy:Strategy::Sequential};
+        assert_eq!(r.to_json(),r#"{"stop":"Budget","files":2,"bytes_read":512,"effective_budget_bytes":600,"elapsed_ms":1.234,"strategy":"sequential"}"#);
+    }
+    #[test] fn coverage_spreads_bounded_read_budget_and_redistributes_small_files(){
+        let plan=coverage_plan(&[4*MIB;64],32*MIB);
+        assert!(plan.iter().all(|&n|n==MIB/2));
+        assert_eq!(plan.iter().sum::<u64>(),32*MIB);
+        assert_eq!(coverage_plan(&[1,10,20],12),vec![1,6,5]);
+        assert_eq!(coverage_plan(&[u64::MAX,u64::MAX],u64::MAX),vec![MAX_FILE_BYTES;2]);
+        assert_eq!(coverage_plan(&[],64),Vec::<u64>::new());
+    }
+    #[test] fn actual_small_read_coverage_compared_to_sequential(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1024);
+        let y=t.file("app/y.dll",1024);let z=t.file("app/z.dll",1024);let p=learn(&root,&exe,&[y,z]).unwrap();
+        let a=prepare_inner(&p,&root,900,MAX_DURATION,Instant::now(),||true).unwrap();
+        let b=prepare_inner_strategy(&p,&root,900,MAX_DURATION,Instant::now(),Strategy::Coverage,||true).unwrap();
+        assert_eq!((a.bytes,b.bytes),(900,900));assert_eq!((a.files,b.files),(1,3));
+        assert_eq!(b.stop,Stop::Budget);assert_eq!(b.strategy,Strategy::Coverage);
     }
     #[test] fn idle_wrap_and_resource_reserve_fail_closed(){
         assert!(!credible_idle(10000,11000));

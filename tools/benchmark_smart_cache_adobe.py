@@ -16,18 +16,19 @@ import time
 from benchmark_adobe import Windows,png,sha256_file,running
 from benchmark_adobe_boost import other_adobe_running,NORMAL
 
-def preparation(data):
+def preparation(data,expected_strategy="sequential"):
     """Validate successful observed reads, never treat a skipped gate as warm."""
     if not isinstance(data,dict):raise ValueError("Invalid preparation observation")
     fields=[data.get(k) for k in ("files","bytes_read","effective_budget_bytes")]
     if any(type(n) is not int for n in fields):raise ValueError("Invalid read counters")
     files,read,budget=fields
     elapsed=data.get("elapsed_ms")
-    if (data.get("stop") not in ("Complete","Budget","Deadline")
+    if (expected_strategy not in ("sequential","coverage") or data.get("strategy")!=expected_strategy
+        or data.get("stop") not in ("Complete","Budget","Deadline")
         or not 1<=files<=64 or not 0<read<=budget<=64*1024*1024
         or type(elapsed) not in (int,float) or not math.isfinite(elapsed) or not 0<=elapsed<=60000):
         raise ValueError("No valid Smart Cache preparation; stop instead of reporting a false warm trial")
-    return dict(stop=data["stop"],files=files,bytes_read=read,effective_budget_bytes=budget,elapsed_ms=elapsed)
+    return dict(stop=data["stop"],files=files,bytes_read=read,effective_budget_bytes=budget,elapsed_ms=elapsed,strategy=expected_strategy)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -38,6 +39,7 @@ def main():
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--pairs",type=int,choices=(2,4,8),default=8)
     p.add_argument("--pilot",action="store_true")
+    p.add_argument("--strategy",choices=("sequential","coverage"),default="sequential")
     args=p.parse_args()
     if os.name!="nt" or os.getenv("GITHUB_ACTIONS")=="true":p.error("Explicit local Windows test only")
     exe=args.exe.absolute();cache=args.cache.resolve(strict=True)
@@ -54,7 +56,7 @@ def main():
     order=["baseline"] if args.pilot else ["baseline","warm"]*(count//2)
     random.Random(39173).shuffle(order)
     report=dict(method="Photoshop synthetic document-ready, independent closed process, mixed OS cache; no cache flush",
-                status="in_progress",pairs=count,rows=[],**hashes)
+                status="in_progress",strategy=args.strategy,pairs=count,rows=[],**hashes)
     try:
         for i,first in enumerate(order):
             for mode in (first,"warm" if first=="baseline" else "baseline"):
@@ -63,12 +65,12 @@ def main():
                 warm=None;prep_ms=0.
                 if mode=="warm":
                     start=time.perf_counter()
-                    output=subprocess.run([str(cache),"warm-for",str(root),str(exe),str(profile),"32","5"],
+                    output=subprocess.run([str(cache),"warm-for",str(root),str(exe),str(profile),"32","5",args.strategy],
                                           check=True,capture_output=True,text=True,timeout=40)
                     prep_ms=(time.perf_counter()-start)*1000
                     raw=json.loads(output.stdout)
                     report["last_preparation_stop"]=raw.get("stop") if isinstance(raw,dict) and raw.get("stop") in ("Complete","Budget","Deadline","Busy","Stale","ReadError","Cancelled","NoBudget","Unsupported") else "unknown"
-                    warm=preparation(raw)
+                    warm=preparation(raw,args.strategy)
                     if other_adobe_running():raise RuntimeError("Unexpected Adobe process after preparation")
                 start=time.perf_counter()
                 child=subprocess.Popen([str(exe),str(image.resolve())],cwd=exe.parent,creationflags=NORMAL)

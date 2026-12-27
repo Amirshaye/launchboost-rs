@@ -61,3 +61,16 @@ private profile. It refuses a mismatch and prints a JSON observation with
 stop reason, files, read bytes, effective budget, and preparation milliseconds.
 A Busy/zero-byte result is not successful warming. The output contains no
 private paths, no claim of cached pages, and no inferred launch improvement.
+
+### Experimental broader module coverage
+
+The standard sequential allocation remains the default. Choose the separate
+Coverage warm-once menu item or pass `coverage` after the budget/deadline
+on `warm-for` to distribute the same bounded budget across observed modules,
+redistributing smaller module capacity. A 32 MiB budget for 64 sufficiently
+large modules plans 512 KiB per module instead of filling the first eight
+4 MiB caps. The same read-rate, idle/CPU/memory, stale metadata and deadlines
+apply. Actual reads may stop early. Wider file coverage is not evidence that
+more critical pages were loaded. Compare separately with
+`benchmark_smart_cache_adobe.py --strategy coverage` versus the default;
+avoid treating mixed OS cache as cold and never drop skipped trials.

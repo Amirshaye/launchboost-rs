@@ -446,6 +446,7 @@ mod win {
         if let Some(cache)=section("Smart Cache"){
             item(cache,"Learn mapped modules from standby…",250,false,!has_path||cache_running||standby_armed);
             item(cache,"Warm once when idle (up to 5 min)",251,false,cache_running||!has_smart||standby_armed);
+            item(cache,"Warm broader module coverage once (experimental)",257,false,cache_running||!has_smart||standby_armed);
             item(cache,"Cancel armed warm",252,false,!cache_running);
             item(cache,"Forget this local session profile",253,false,!has_smart||cache_running);
             item(cache,"Save private profile to new file…",254,false,!has_smart||cache_running);
@@ -469,7 +470,7 @@ mod win {
             text(c.result,"Selected from observed foreground launches. Choose a measurement or explicit standby action; no application started.");
             return
         }
-        if (250..=255).contains(&choice){smart_cache_action(hwnd,choice as usize);return}
+        if (250..=255).contains(&choice)||choice==257{smart_cache_action(hwnd,choice as usize);return}
         if (240..=248).contains(&choice) {
             standby_menu_action(hwnd,choice as usize);return
         }
@@ -675,18 +676,19 @@ mod win {
                 }
                 Ok(CacheWork::Learned{exe,root,profile})
             })
-        }else if choice==251{
+        }else if choice==251||choice==257{
             let Some((profile_exe,root,profile))=profile else{return};
             if profile_exe!=exe{text(c.result,"Select or learn a matching Smart Cache profile first.");return}
-            let prompt="Arm a single bounded cache preparation when Windows is idle for at least 60 seconds?\r\nIt expires after five minutes, reads at most 32 MiB for up to five seconds, checks CPU and memory continuously, and never starts the app.";
-            if unsafe{MessageBoxW(hwnd,wide(prompt).as_ptr(),wide("Arm Smart Cache once?").as_ptr(),0x124)}!=6{return;}
+            let strategy=if choice==257{launchboost::smart_cache::Strategy::Coverage}else{launchboost::smart_cache::Strategy::Sequential};
+            let prompt=format!("Arm a single bounded cache preparation when Windows is idle for at least 60 seconds?\r\nStrategy: {}. Coverage spreads the byte budget over observed modules; no speedup is established. Expires after five minutes, reads at most 32 MiB for up to five seconds, checks CPU and memory, and never starts the app.",strategy.label());
+            if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Arm Smart Cache once?").as_ptr(),0x124)}!=6{return;}
             Box::new(move||{
                 use launchboost::smart_cache::{self,Stop};
                 let started=Instant::now();
                 while started.elapsed()<Duration::from_secs(300) {
                     if flag.load(Ordering::Relaxed){return Ok(CacheWork::Stopped("Smart Cache cancelled before preparation.".into()));}
                     let remaining=Duration::from_secs(300).saturating_sub(started.elapsed()).min(Duration::from_secs(5));
-                    let report=smart_cache::prepare_cancellable(&profile,&root,32*smart_cache::MIB,remaining,||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())?;
+                    let report=smart_cache::prepare_with_strategy(&profile,&root,32*smart_cache::MIB,remaining,strategy,||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())?;
                     if report.stop!=Stop::Busy || report.bytes>0 {return Ok(CacheWork::Warmed(report));}
                     // Short interruptible waits, no spin and no repeated data
                     // reads if the first preparation is partially completed.
@@ -717,7 +719,7 @@ mod win {
                     format!("Smart Cache learned {count} mapped files within the approved installation. No startup acceleration measured.")
                 },
                 Ok(CacheWork::Learned{..})=>"Smart Cache: selection changed or cancelled; profile discarded.".into(),
-                Ok(CacheWork::Warmed(r))=>format!("Smart Cache: {:?}; {:.2} MiB in {} file(s), {:.0} ms. No launch or guaranteed speedup.",r.stop,r.bytes as f64/1048576.0,r.files,r.elapsed.as_secs_f64()*1000.0),
+                Ok(CacheWork::Warmed(r))=>format!("Smart Cache ({}): {:?}; {:.2} MiB in {} file(s), {:.0} ms. No launch or guaranteed speedup.",r.strategy.label(),r.stop,r.bytes as f64/1048576.0,r.files,r.elapsed.as_secs_f64()*1000.0),
                 Ok(CacheWork::Stopped(message))=>message,
                 Err(e)=>format!("Smart Cache stopped safely: {e}"),
             };
