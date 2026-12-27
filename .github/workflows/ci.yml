@@ -24,7 +24,7 @@ jobs:
       - run: cargo build --release --locked
       - name: Native GUI self-test
         if: runner.os == 'Windows'
-        run: python -c "import subprocess; subprocess.run(['target/release/launchboost-gui.exe', '--self-test'], check=True, timeout=30)"
+        run: python gui_smoke.py target/release/launchboost-gui.exe
       - name: Windows benchmark
         if: runner.os == 'Windows'
         run: |
@@ -37,7 +37,7 @@ jobs:
           python benchmark.py --tool target/release/launchboost --pairs 8
       - name: Assemble verified Windows package
         if: runner.os == 'Windows'
-        run: python package_release.py --exe target/release/launchboost.exe --output release-package --commit ${{ github.sha }}
+        run: python package_release.py --exe target/release/launchboost.exe --gui target/release/launchboost-gui.exe --output release-package --commit ${{ github.sha }}
       - name: Test fresh portable download
         if: runner.os == 'Windows'
         run: python verify_portable.py release-package/LaunchBoost-Windows-x64.zip
@@ -53,6 +53,7 @@ jobs:
             target/release/launchboost
             target/release/launchboost.exe
             target/release/launchboost-gui.exe
+            gui-preview.bmp
             benchmarks/
   msrv:
     runs-on: ubuntu-latest

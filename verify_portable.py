@@ -21,11 +21,14 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost portable ") as tmp:
     meta = json.loads((root / "BUILD.json").read_text(encoding="utf-8"))
     assert hashlib.sha256((root / "launchboost.exe").read_bytes()).hexdigest() == meta["executable_sha256"]
 
+    assert hashlib.sha256((root / "launchboost-gui.exe").read_bytes()).hexdigest() == meta["gui_executable_sha256"]
+
     def run(args, timeout=90, input_text=None):
         return subprocess.run(args, cwd=root, check=True, capture_output=True, text=True,
                               timeout=timeout, input=input_text).stdout
 
     assert run([str(root / "launchboost.exe"), "--version"]).strip() == "LaunchBoost " + meta["version"]
+    run([str(root / "launchboost-gui.exe"), "--self-test"],timeout=30)
     for script in ("benchmark.py", "calibrate.py"):
         assert "--tool" in run([sys.executable, script, "--help"])
     # Same relative paths as the portable documentation. No source checkout.
@@ -41,4 +44,4 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost portable ") as tmp:
     result = json.loads((root / "calibration smoke" / "calibration.json").read_text(encoding="utf-8"))
     assert result["status"] == "complete" and result["pairs_completed"] == 8
     assert (root / "calibration smoke" / "launch.policy").is_file()
-    print("Portable executable, benchmark and calibration passed from fresh extraction.")
+    print("Portable CLI, native desktop, benchmark and calibration passed from fresh extraction.")

@@ -1,0 +1,112 @@
+"""Windows-only integration test of the three desktop actions and own-window preview."""
+import ctypes as C
+from ctypes import wintypes as W
+import pathlib, struct, subprocess, sys, tempfile, time
+
+gui=pathlib.Path(sys.argv[1]).resolve()
+fixture_src=pathlib.Path(__file__).parent/"tests"/"fixtures"/"windows_window.rs"
+subprocess.run([str(gui),"--self-test"],check=True,timeout=30)
+with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
+    fixture=pathlib.Path(temp)/"test-window.exe"
+    subprocess.run(["rustc","--edition=2021",str(fixture_src),"-o",str(fixture)],check=True,timeout=60)
+    marker=fixture.with_suffix(".done")
+    for mode in ("--self-test-measure","--self-test-warm"):
+        subprocess.run([str(gui),mode,str(fixture)],check=True,timeout=30)
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            if marker.exists() and marker.read_text()=="done": break
+            time.sleep(.025)
+        assert marker.read_text()=="done","target did not exit normally"
+        marker.unlink()
+    # The marker is written immediately before natural process exit.
+    deadline=time.monotonic()+5
+    while True:
+        try:
+            fixture.unlink()
+            break
+        except PermissionError:
+            if time.monotonic()>=deadline: raise
+            time.sleep(.05)
+
+# Capture only the test-owned GUI window with PrintWindow, never the desktop.
+# This is a CI visual-review artifact, not an application feature.
+user=C.WinDLL("user32",use_last_error=True)
+gdi=C.WinDLL("gdi32",use_last_error=True)
+def proto(lib,name,result,*args):
+    fn=getattr(lib,name);fn.restype=result;fn.argtypes=args;return fn
+H=W.HANDLE
+cbtype=C.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
+enum=proto(user,"EnumWindows",W.BOOL,cbtype,W.LPARAM)
+pid_of=proto(user,"GetWindowThreadProcessId",W.DWORD,W.HWND,C.POINTER(W.DWORD))
+visible=proto(user,"IsWindowVisible",W.BOOL,W.HWND)
+class_name=proto(user,"GetClassNameW",C.c_int,W.HWND,W.LPWSTR,C.c_int)
+rect_of=proto(user,"GetWindowRect",W.BOOL,W.HWND,C.POINTER(W.RECT))
+get_dc=proto(user,"GetDC",H,W.HWND)
+release_dc=proto(user,"ReleaseDC",C.c_int,W.HWND,H)
+print_window=proto(user,"PrintWindow",W.BOOL,W.HWND,H,W.UINT)
+post=proto(user,"PostMessageW",W.BOOL,W.HWND,W.UINT,W.WPARAM,W.LPARAM)
+make_dc=proto(gdi,"CreateCompatibleDC",H,H)
+make_bitmap=proto(gdi,"CreateCompatibleBitmap",H,H,C.c_int,C.c_int)
+select=proto(gdi,"SelectObject",H,H,H)
+delete_bitmap=proto(gdi,"DeleteObject",W.BOOL,H)
+delete_dc=proto(gdi,"DeleteDC",W.BOOL,H)
+class Header(C.Structure):
+    _fields_=[("size",W.DWORD),("width",W.LONG),("height",W.LONG),("planes",W.WORD),("bits",W.WORD),
+              ("compression",W.DWORD),("image_size",W.DWORD),("x",W.LONG),("y",W.LONG),("used",W.DWORD),("important",W.DWORD)]
+dib=proto(gdi,"GetDIBits",C.c_int,H,H,W.UINT,W.UINT,C.c_void_p,C.POINTER(Header),W.UINT)
+
+def own_window(pid):
+    found=[]
+    @cbtype
+    def callback(hwnd,param):
+        proc=W.DWORD()
+        pid_of(hwnd,C.byref(proc))
+        if proc.value==pid and visible(hwnd):
+            name=C.create_unicode_buffer(80)
+            class_name(hwnd,name,len(name))
+            if name.value=="LaunchBoostNativeWindow":found.append(hwnd)
+        return True
+    enum(callback,0)
+    return found[0] if found else None
+
+def capture(hwnd,path):
+    rc=W.RECT();assert rect_of(hwnd,C.byref(rc))
+    w,h=rc.right-rc.left,rc.bottom-rc.top
+    assert 200<=w<=5000 and 150<=h<=4000,(w,h)
+    dc=get_dc(hwnd);assert dc
+    mem=bitmap=old=None
+    try:
+        mem=make_dc(dc);assert mem
+        bitmap=make_bitmap(dc,w,h);assert bitmap
+        old=select(mem,bitmap);assert old
+        assert print_window(hwnd,mem,0),"PrintWindow failed"
+        select(mem,old);old=None
+        hdr=Header(C.sizeof(Header),w,h,1,32,0,w*h*4,0,0,0,0)
+        buf=C.create_string_buffer(w*h*4)
+        assert dib(mem,bitmap,0,h,buf,C.byref(hdr),0)==h
+        raw=buf.raw
+        assert len(set(raw[::4]))>1,"blank capture"
+        with path.open("xb") as f:
+            f.write(struct.pack("<2sIHHI",b"BM",14+C.sizeof(Header)+len(raw),0,0,14+C.sizeof(Header)))
+            f.write(bytes(hdr));f.write(raw)
+    finally:
+        if old:select(mem,old)
+        if bitmap:delete_bitmap(bitmap)
+        if mem:delete_dc(mem)
+        release_dc(hwnd,dc)
+
+p=subprocess.Popen([str(gui)])
+hwnd=None
+try:
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        hwnd=own_window(p.pid)
+        if hwnd:break
+        time.sleep(.05)
+    assert hwnd,"desktop window did not appear"
+    capture(hwnd,pathlib.Path("gui-preview.bmp"))
+finally:
+    if hwnd:post(hwnd,0x10,0,0) # WM_CLOSE; close only this test-owned GUI.
+    p.wait(timeout=15)
+assert p.returncode==0
+print("All three GUI actions, natural completion, and own-window preview passed.")

@@ -2,36 +2,45 @@ import pathlib, tempfile, unittest, zipfile, struct, hashlib, json
 from package_release import package, validate_pe_x64
 
 class PackagingTest(unittest.TestCase):
-    def fixture(self):
+    def fixture(self,subsystem=3):
         # Header-only synthetic fixture used exclusively to test packaging logic.
-        raw = bytearray(256)
+        raw = bytearray(512)
         raw[:2] = b'MZ'
         struct.pack_into('<I', raw, 60, 64)
         raw[64:68] = b'PE\0\0'
         struct.pack_into('<H', raw, 68, 0x8664)
+        struct.pack_into('<H', raw, 84, 240)
+        struct.pack_into('<H', raw, 88, 0x20b)
+        struct.pack_into('<H', raw, 156, subsystem)
         return bytes(raw)
 
     def test_package_integrity(self):
         with tempfile.TemporaryDirectory() as folder:
             root=pathlib.Path(folder)
             exe=root/'fixture.exe';exe.write_bytes(self.fixture())
-            archive=package(exe,root/'out','a'*40)
+            gui=root/'gui.exe';gui.write_bytes(self.fixture(2))
+            archive=package(exe,gui,root/'out','a'*40)
             with zipfile.ZipFile(archive) as z:
                 self.assertIsNone(z.testzip())
                 self.assertEqual(z.read('launchboost.exe'),exe.read_bytes())
+                self.assertEqual(z.read('launchboost-gui.exe'),gui.read_bytes())
+                self.assertIn('launchboost-gui.exe',z.read('QUICKSTART.txt').decode())
                 for script in ('calibrate.py','benchmark.py'):
                     self.assertEqual(z.read(script),pathlib.Path(__file__).with_name(script).read_bytes())
                 m=json.loads(z.read('BUILD.json'))
                 self.assertEqual(m['executable_sha256'],hashlib.sha256(exe.read_bytes()).hexdigest())
+                self.assertEqual(m['gui_executable_sha256'],hashlib.sha256(gui.read_bytes()).hexdigest())
                 self.assertEqual(m['signature_status'],'not verified by packaging')
             actual=hashlib.sha256(archive.read_bytes()).hexdigest()
             self.assertEqual((root/'out'/'SHA256SUMS.txt').read_text().split()[0],actual)
-            with self.assertRaises(FileExistsError): package(exe,root/'out','a'*40)
+            with self.assertRaises(FileExistsError): package(exe,gui,root/'out','a'*40)
             self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),actual)
 
     def test_reject_invalid(self):
         with self.assertRaises(ValueError): validate_pe_x64(b'not an executable')
         invalid=bytearray(self.fixture());struct.pack_into('<H',invalid,68,0x14c)
         with self.assertRaises(ValueError): validate_pe_x64(invalid)
+        with self.assertRaises(ValueError): validate_pe_x64(self.fixture(3),2)
+        with self.assertRaises(ValueError): validate_pe_x64(self.fixture(2),3)
 
 if __name__=='__main__': unittest.main()
