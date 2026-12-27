@@ -35,10 +35,10 @@ def package(exe: pathlib.Path, output: pathlib.Path, commit: str) -> pathlib.Pat
     output.mkdir(parents=True, exist_ok=False)
     metadata = {'version': version, 'commit': commit, 'platform': 'windows-x64',
                 'executable_sha256': sha(binary), 'signature_status': 'not verified by packaging'}
-    quickstart = f'''LaunchBoost RS {version} - Windows x64\n\nExtract the ZIP and open PowerShell in the extracted directory.\nReplace the sample path with a trusted installed .exe. Close the app completely between trials.\n\n.\\launchboost.exe --version\n.\\launchboost.exe --mode window -- "C:\\Path\\App.exe"\n.\\launchboost.exe --warm --mode window -- "C:\\Path\\App.exe"\n\nCompare repeated runs, including total time. Results depend on your PC.\nSee TECHNICAL.md and CODE_SIGNING.md. Do not bypass security warnings.\n'''
+    quickstart = f'''LaunchBoost RS {version} - Windows x64\n\nExtract the ZIP and open PowerShell in the extracted directory.\nReplace the sample path with a trusted installed .exe. Close the app completely between trials.\n\n.\\launchboost.exe --version\n.\\launchboost.exe --mode window -- "C:\\Path\\App.exe"\n.\\launchboost.exe --warm --mode window -- "C:\\Path\\App.exe"\n\nCompare repeated runs, including total time. Results depend on your PC.\nOptional: with Python 3 installed, run python calibrate.py --help or python benchmark.py --help.\nRecalibrate after updating; previous-version profiles fall back to normal launch.\nSee TECHNICAL.md and CODE_SIGNING.md. Do not bypass security warnings.\n'''
     entries = {'launchboost.exe': binary, 'QUICKSTART.txt': quickstart.encode(),
                'BUILD.json': (json.dumps(metadata, indent=2)+'\n').encode(),
-               **{name: (ROOT/name).read_bytes() for name in ['LICENSE','TECHNICAL.md','CODE_SIGNING.md','PRIVACY.md']}}
+               **{name: (ROOT/name).read_bytes() for name in ['LICENSE','TECHNICAL.md','CODE_SIGNING.md','PRIVACY.md','calibrate.py','benchmark.py']}}
     name = 'LaunchBoost-Windows-x64.zip'
     archive = output/name
     with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:

@@ -84,6 +84,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode==0 and not json.loads(r.stdout)["warm_enabled"]
     r=invoke(["--auto",str(good),"--cwd",str(work),*target])
     assert r.returncode==0 and not json.loads(r.stdout)["warm_enabled"]
+    r=invoke(["--auto",str(good),"--timeout-ms","5000",*target])
+    assert r.returncode==0 and not json.loads(r.stdout)["warm_enabled"],r.stderr
     assert invoke(["--budget-mib","0","--",str(exe)]).returncode==2
     r=invoke(["--mode","exit","--",str(exe),"-c","raise SystemExit(3)"])
     assert r.returncode==1 and json.loads(r.stdout)["launch_ms"] is None

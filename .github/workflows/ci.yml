@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest -v test_package_release.py
+      - run: python -m unittest -v test_package_release.py test_calibrate.py
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets
       - run: cargo build --release --locked

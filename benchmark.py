@@ -81,7 +81,7 @@ def main():
                     br=next(r for r in rows if r["case"]==name and r["pair"]==pair and r["variant"]=="baseline")
                     wr=next(r for r in rows if r["case"]==name and r["pair"]==pair and r["variant"]=="warm")
                     writer.writerow([br["launch_ms"],wr["launch_ms"],br["total_ms"],wr["total_ms"]])
-            settings=["--mode","exit","--budget-mib","64","--warm-ms","1500"]
+            settings=["--mode","exit","--budget-mib","64","--warm-ms","1500","--timeout-ms","30000"]
             for asset in assets:
                 settings.extend(["--asset",str(asset)])
             command=["--",str(exe),*args]

@@ -75,7 +75,7 @@ fn parse(args: Vec<OsString>) -> Result<Config,String> {
 }
 fn settings(c:&Config, files:Vec<PathBuf>) -> Result<Settings,String>{
     Ok(Settings{exe:c.exe.clone(),args:c.args.clone(),cwd:effective_cwd(c)?,
-        files,budget:c.budget,warm_ms:c.warm_ms,window:c.window,neighbors:c.neighbors})
+        files,budget:c.budget,warm_ms:c.warm_ms,timeout_ms:c.timeout_ms,window:c.window,neighbors:c.neighbors})
 }
 fn effective_cwd(c: &Config) -> Result<PathBuf,String> {
     match &c.cwd {

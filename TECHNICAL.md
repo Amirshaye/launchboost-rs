@@ -77,7 +77,9 @@ python calibrate.py --tool target/release/launchboost.exe --exe 'C:\Path\App.exe
 .\target\release\launchboost.exe --auto benchmarks/app/launch.policy --mode window --neighbors -- 'C:\Path\App.exe'
 ```
 
-For real games, use `--mode manual` and specify a consistent ready event. Human reaction and focus-switch delays are included; manual results never produce an automatic policy. For unattended calibration use `--mode exit` only with repeatable, side-effect-free commands. Close GUI applications between trials. Profiles bind executable and asset metadata, arguments, working directory, platform, resource settings and tool version; environment and hardware changes may still invalidate the result. A negative result is valid. No prediction or guaranteed improvement is claimed.
+For real games, use `--mode manual` and specify a consistent ready event. Human reaction and focus-switch delays are included; manual results never produce an automatic policy. For unattended calibration use `--mode exit` only with repeatable, side-effect-free commands. Close GUI applications between trials. Profiles bind executable and asset metadata, arguments, working directory, platform, timeout, resource settings and tool version; environment and hardware changes may still invalidate the result. Policies from earlier tool versions must be recalibrated. A negative result is valid. No prediction or guaranteed improvement is claimed.
+
+For automatic calibration, set `--timeout-ms` (1–600000 ms) to an appropriate readiness deadline. Each run preserves complete pairs in `paired.csv` and records its status, pair count, limits and decision in `calibration.json`; no usable `launch.policy` is published for cancelled or failed runs. If the summary is missing or not complete, do not train from that incomplete evidence. On failure the diagnostic omits the target command arguments. The script never closes a running application.
 
 ## First measured results (v0.1)
 
