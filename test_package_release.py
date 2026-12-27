@@ -1,0 +1,35 @@
+import pathlib, tempfile, unittest, zipfile, struct, hashlib, json
+from package_release import package, validate_pe_x64
+
+class PackagingTest(unittest.TestCase):
+    def fixture(self):
+        # Header-only synthetic fixture used exclusively to test packaging logic.
+        raw = bytearray(256)
+        raw[:2] = b'MZ'
+        struct.pack_into('<I', raw, 60, 64)
+        raw[64:68] = b'PE\0\0'
+        struct.pack_into('<H', raw, 68, 0x8664)
+        return bytes(raw)
+
+    def test_package_integrity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=pathlib.Path(folder)
+            exe=root/'fixture.exe';exe.write_bytes(self.fixture())
+            archive=package(exe,root/'out','a'*40)
+            with zipfile.ZipFile(archive) as z:
+                self.assertIsNone(z.testzip())
+                self.assertEqual(z.read('launchboost.exe'),exe.read_bytes())
+                m=json.loads(z.read('BUILD.json'))
+                self.assertEqual(m['executable_sha256'],hashlib.sha256(exe.read_bytes()).hexdigest())
+                self.assertEqual(m['signature_status'],'not verified by packaging')
+            actual=hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.assertEqual((root/'out'/'SHA256SUMS.txt').read_text().split()[0],actual)
+            with self.assertRaises(FileExistsError): package(exe,root/'out','a'*40)
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),actual)
+
+    def test_reject_invalid(self):
+        with self.assertRaises(ValueError): validate_pe_x64(b'not an executable')
+        invalid=bytearray(self.fixture());struct.pack_into('<H',invalid,68,0x14c)
+        with self.assertRaises(ValueError): validate_pe_x64(invalid)
+
+if __name__=='__main__': unittest.main()

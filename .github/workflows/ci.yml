@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m unittest -v test_package_release.py
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets
       - run: cargo build --release --locked
@@ -31,6 +32,14 @@ jobs:
         run: |
           python smoke_test.py target/release/launchboost
           python benchmark.py --tool target/release/launchboost --pairs 8
+      - name: Assemble verified Windows package
+        if: runner.os == 'Windows'
+        run: python package_release.py --exe target/release/launchboost.exe --output release-package --commit ${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: launchboost-windows-package
+          path: release-package/
       - uses: actions/upload-artifact@v4
         with:
           name: launchboost-${{ matrix.os }}
@@ -38,3 +47,10 @@ jobs:
             target/release/launchboost
             target/release/launchboost.exe
             benchmarks/
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.70.0
+      - run: cargo test --locked
