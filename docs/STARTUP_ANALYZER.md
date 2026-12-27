@@ -183,3 +183,17 @@ aggregate results. Use the measured critical path to choose the next
 optimization, rather than applying generic system tweaks.
 
 Official reference: [WPR command-line options](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/wpr-command-line-options).
+
+### Smart Cache independent Photoshop comparison (development)
+
+Use `benchmark_smart_cache_adobe.py --help` for the separate local-only
+experiment. Learn a private profile from the exact selected installed
+Photoshop process first; then close Adobe editors and the dashboard. The test
+requires the exact Smart Cache CLI, approved installation root and private
+profile. The explicit warming gate requires idle time and sufficient memory.
+It aborts honestly on Busy, zero bytes, stale profile or read failure, rather
+than calling such a trial warmed. It uses synthetic PNGs, normal application
+start/close, balanced pairs and records preparation including CLI time,
+document-ready click time and total. No OS cache flush; mixed/warm cache
+results are not reboot-cold launch timings. Use a single pilot before
+repeated tests; no pilot savings claim.

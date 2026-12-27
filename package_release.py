@@ -52,7 +52,7 @@ def package(exe: pathlib.Path, gui: pathlib.Path, output: pathlib.Path, commit: 
                'BUILD.json': (json.dumps(metadata, indent=2)+'\n').encode(),
                **{name: (ROOT/name).read_bytes() for name in ['LICENSE','TECHNICAL.md','CODE_SIGNING.md','PRIVACY.md','GUI.md','calibrate.py','benchmark.py']},
                **{pathlib.PurePosixPath(path).name: (ROOT/path).read_bytes() for path in [
-                   'tools/benchmark_adobe.py','tools/benchmark_adobe_boost.py','tools/benchmark_synthetic.py','tools/startup_analyzer.py',
+                   'tools/benchmark_adobe.py','tools/benchmark_adobe_boost.py','tools/benchmark_synthetic.py','tools/benchmark_smart_cache_adobe.py','tools/startup_analyzer.py',
                    'docs/SMART_STANDBY.md','docs/smart-cache.md','docs/STARTUP_ANALYZER.md']}}
     # Include only explicit versioned screenshot paths referenced by the guide.
     # This keeps the portable guide usable offline without crawling directories.
@@ -66,7 +66,7 @@ def package(exe: pathlib.Path, gui: pathlib.Path, output: pathlib.Path, commit: 
     entries['GUI.md']=guide.encode('utf-8')
     for doc in ('SMART_STANDBY.md','smart-cache.md','STARTUP_ANALYZER.md'):
         value=entries[doc].decode('utf-8')
-        for script in ('benchmark_adobe.py','benchmark_adobe_boost.py','benchmark_synthetic.py','startup_analyzer.py'):
+        for script in ('benchmark_adobe.py','benchmark_adobe_boost.py','benchmark_synthetic.py','benchmark_smart_cache_adobe.py','startup_analyzer.py'):
             value=value.replace('tools/'+script,script)
         # Portable Smart Cache CLI is included; repository build commands are optional.
         if doc=='smart-cache.md':

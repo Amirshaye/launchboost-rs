@@ -6,7 +6,7 @@
 - Preserve unpaired transition observations separately in sanitized reports and prevent single pilot comparisons from being presented as measured savings.
 - Display current monitor scan, timing, contention, guard and lease counts in Telemetry even without a selected application. No speed percentage inferred.
 - Reuse the process-snapshot vector and alternating PID tables instead of reallocating them on each contention scan; partial snapshots still fail closed. Native buffer-reuse regression test. Add isolated WPR diagnostic protocol for real-PC bottleneck investigation.
-- Smart Cache warm-for CLI binds the exact intended executable and emits sanitized, machine-readable preparation counters for independent paired measurements.
+- Smart Cache warm-for CLI binds the exact intended executable and emits sanitized, machine-readable preparation counters for independent paired measurements. Add local Photoshop Smart Cache comparison with explicit profile, separate preparation/ready/total, and skipped-warm refusal.
 
 ## 0.3.0 — feature preview
 
