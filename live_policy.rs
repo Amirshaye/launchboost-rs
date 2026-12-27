@@ -58,6 +58,13 @@ impl PressureGate {
     }
 }
 
+/// A direct foreground observation may cover a brokered app whose parent
+/// is not a recent shell root. Still require an exact new process in a
+/// complete snapshot; the Windows layer verifies birth/logon/handle again.
+pub(crate) fn new_foreground(pid:u32,self_pid:u32,parent:u32,known:bool,present:bool)->bool{
+    pid!=0&&pid!=self_pid&&parent!=0&&parent!=self_pid&&!known&&present
+}
+
 /// Visit a bounded number of generations of an unordered process snapshot.
 /// A visitor returns true when its parent is an already verified live root;
 /// false leaves the candidate available for the next pass.
@@ -110,6 +117,15 @@ mod tests {
         assert!(gate.update(ms(1260),Some((505,700))));
         assert!(gate.update(ms(1420),Some((605,800)))); // short idle hysteresis
         assert!(!gate.update(ms(1860),Some((705,900))));
+    }
+    #[test]
+    fn brokered_foreground_must_be_new_present_and_not_own_child(){
+        assert!(new_foreground(42,1,7,false,true));
+        assert!(!new_foreground(42,1,7,true,true));
+        assert!(!new_foreground(42,1,7,false,false));
+        assert!(!new_foreground(42,1,1,false,true));
+        assert!(!new_foreground(1,1,7,false,true));
+        assert!(!new_foreground(42,1,0,false,true));
     }
     #[test]
     fn resolves_child_before_parent_without_unrelated_processes() {

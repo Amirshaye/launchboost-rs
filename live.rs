@@ -253,15 +253,15 @@ impl Drop for Lease {
 pub struct Stats {
     pub active: usize, pub boosted: u64, pub scans: u64, pub errors: u64,
     pub busy: bool, pub running: bool, pub render_guard: bool,
-    pub ticks: u64, pub busy_ticks: u64, pub guarded_ticks: u64,
+    pub foreground_boosted:u64, pub ticks: u64, pub busy_ticks: u64, pub guarded_ticks: u64,
     pub delayed_samples: u64, pub max_sample_gap_ms: u64, pub max_scan_ms: u64,
     pub uptime_ms: u64,
 }
 impl Stats {
     pub fn session_summary(self)->String{
-        format!("Live monitor: {} | {:.1}s observed | {} active / {} total leases | {} scans | {} errors\r\n{} CPU samples, {} busy, {} render-guarded; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms — not a measured launch speedup.",
+        format!("Live monitor: {} | {:.1}s observed | {} active / {} total leases ({} foreground) | {} scans | {} errors\r\n{} CPU samples, {} busy, {} render-guarded; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms — not a measured launch speedup.",
             if self.running{"running"}else{"stopped"},self.uptime_ms as f64/1000.,
-            self.active,self.boosted,self.scans,self.errors,self.ticks,self.busy_ticks,self.guarded_ticks,
+            self.active,self.boosted,self.foreground_boosted,self.scans,self.errors,self.ticks,self.busy_ticks,self.guarded_ticks,
             self.delayed_samples,self.max_sample_gap_ms,self.max_scan_ms)
     }
 }
@@ -332,27 +332,32 @@ impl Watch {
         self.roots.get(&pid).filter(|r|r.process.alive()).map(|r|r.created)
     }
     fn boost(&mut self, pid:u32, now:Instant, parent_birth:Option<u64>) {
-        if pid==0 || pid==self.me {return;}
+        self.boost_checked(pid,now,parent_birth,None);
+    }
+    fn boost_checked(&mut self,pid:u32,now:Instant,parent_birth:Option<u64>,expected_birth:Option<u64>)->bool{
+        if pid==0 || pid==self.me {return false;}
         // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION.
         // No memory access, debug privilege or escalation if access is denied.
         let h = unsafe { OpenProcess(0x101200,0,pid) };
-        if h==0 { return; }
+        if h==0 { return false; }
         let process = Arc::new(Owned(h));
-        let Some(created) = born(h) else { return };
+        let Some(created) = born(h) else { return false };
         if !process.alive() || created < self.start
             || parent_birth.is_some_and(|parent|created<parent)
+            || expected_birth.is_some_and(|expected|created!=expected)
             || !matches!(clock().checked_sub(created),Some(age) if age <= TICKS_PER_SEC)
-            || logon(h) != Some(self.account) {return;}
+            || logon(h) != Some(self.account) {return false;}
         // Register eligible descendants even when the lease cap is reached.
         // Later children may still be useful, but they never exceed the CPU-scaled cap.
         self.insert_root(pid,Root{process:Arc::clone(&process),created,seen:now});
-        if self.leases.len() >= self.max_active {return;}
+        if self.leases.len() >= self.max_active {return false;}
         // SAFETY: only touch new, same-logon, normal-class children.
-        let Some(cpu) = cpu_time(h) else { return; };
+        let Some(cpu) = cpu_time(h) else { return false; };
         if now.elapsed()<=Duration::from_millis(250) && unsafe { GetPriorityClass(h) == NORMAL && SetPriorityClass(h,ABOVE) != 0 } {
             self.leases.push(Lease{process,started:now,sampled:now,cpu,pending:true,restoring:false});
             self.stats.boosted+=1;
-        }
+            true
+        }else{false}
     }
     fn tick(&mut self, loaded:bool, learning:bool) {
         let now = Instant::now();
@@ -394,7 +399,9 @@ impl Watch {
         if self.parent.as_ref().is_some_and(|(_,r)|!r.process.alive()) { self.parent=None; }
         let current=clock();
         self.usage_changed|=self.usage_history.set_enabled(learning,current);
-        if let Some(pid)=self.remember(unsafe{GetForegroundWindow()},now) {
+        let foreground_window=unsafe{GetForegroundWindow()};
+        let foreground=self.remember(foreground_window,now);
+        if let Some(pid)=foreground{
             if learning{self.observe_foreground_launch(pid,current);}
         }
         if loaded {
@@ -402,8 +409,26 @@ impl Watch {
             if let Some(list)=snapshot {
                 self.next_known.clear();
                 self.next_known.extend(list.iter().map(|e|e.pid));
+                // Prioritize an actual newly visible foreground process, even
+                // if OS brokers rather than shell-parent ancestry launched
+                // it. Recheck foreground and birth before touching priority.
+                let mut direct=None;
+                if safe_to_boost && now.elapsed()<=Duration::from_millis(250) && foreground_window==unsafe{GetForegroundWindow()} {
+                    if let Some(pid)=foreground {
+                        if let Some(entry)=list.iter().find(|e|e.pid==pid) {
+                            if live_policy::new_foreground(pid,self.me,entry.parent,self.known.contains(&pid),self.next_known.contains(&pid)){
+                                if let Some(birth)=self.root_birth(pid){
+                                    direct=Some(pid);
+                                    if self.boost_checked(pid,now,None,Some(birth)){
+                                        self.stats.foreground_boosted=self.stats.foreground_boosted.saturating_add(1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let candidates = list.iter().filter(|e|
-                    !self.known.contains(&e.pid) && e.parent!=0 && e.parent!=self.me).map(|e|(e.pid,e.parent)).collect();
+                    Some(e.pid)!=direct&&!self.known.contains(&e.pid) && e.parent!=0 && e.parent!=self.me).map(|e|(e.pid,e.parent)).collect();
                 // Snapshot order is unspecified; resolve descendants even if
                 // the child is listed first, with a fixed generation limit.
                 if safe_to_boost && now.elapsed()<=Duration::from_millis(250) {
@@ -549,7 +574,10 @@ mod tests {
         assert_eq!(class,NORMAL);
         {
             std::thread::sleep(Duration::from_millis(70));
-            watch.boost(pid,Instant::now(),None);
+            let exact_birth=born(h).unwrap();
+            assert!(!watch.boost_checked(pid,Instant::now(),None,Some(exact_birth.saturating_sub(1))));
+            assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
+            assert!(watch.boost_checked(pid,Instant::now(),None,Some(exact_birth)));
             assert_eq!(watch.stats.boosted,1,"{}",std::io::Error::last_os_error());
             assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
             // A load drop must release the lease without waiting 12 seconds.
