@@ -1,0 +1,45 @@
+// Harmless short-lived native window for Windows CI; no external applications.
+#![windows_subsystem = "windows"]
+
+use std::{ffi::c_void, thread, time::Duration};
+
+#[link(name = "user32")]
+extern "system" {
+    fn CreateWindowExW(
+        ex_style: u32, class: *const u16, title: *const u16, style: u32,
+        x: i32, y: i32, width: i32, height: i32, parent: isize, menu: isize,
+        instance: isize, param: *mut c_void,
+    ) -> isize;
+    fn ShowWindow(hwnd: isize, command: i32) -> i32;
+    fn IsWindowVisible(hwnd: isize) -> i32;
+    fn DestroyWindow(hwnd: isize) -> i32;
+}
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
+
+fn main() {
+    let args: Vec<_> = std::env::args_os().collect();
+    let mode = args[1].to_str().unwrap();
+    let marker = &args[2];
+    assert!(matches!(mode, "visible" | "hidden" | "delayed"));
+    let class = wide("STATIC");
+    let title = wide("LaunchBoost smoke fixture");
+    // Built-in STATIC class, top-level window, no initial WS_VISIBLE.
+    let hwnd = unsafe {
+        CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0x00CF0000,
+            0, 0, 160, 90, 0, 0, 0, std::ptr::null_mut())
+    };
+    assert_ne!(hwnd, 0, "native fixture failed to create a window");
+    assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+    if mode != "hidden" {
+        thread::sleep(Duration::from_millis(if mode == "delayed" { 1500 } else { 250 }));
+        // SW_SHOWNOACTIVATE: don't steal foreground focus.
+        unsafe { ShowWindow(hwnd, 4); }
+        assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
+        thread::sleep(Duration::from_millis(750));
+    } else {
+        thread::sleep(Duration::from_millis(300));
+    }
+    assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+    std::fs::write(marker, b"done").unwrap();
+}

@@ -155,7 +155,7 @@ fn run(c: Config) -> Result<bool,String> {
         }else{loop {
             if started.elapsed() >= timeout {break;}
             if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                status = "exited_before_ready";
+                if started.elapsed() < timeout { status = "exited_before_ready"; }
                 break;
             }
             if has_visible_window(pid) {
