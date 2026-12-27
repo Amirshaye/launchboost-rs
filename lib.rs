@@ -198,3 +198,6 @@ pub mod live;
 
 #[cfg(any(windows, test))]
 mod live_policy;
+
+#[cfg(any(windows, test))]
+mod render_policy;

@@ -2,7 +2,7 @@
 //! Observe new interactive children during contention. Own each priority change
 //! through a process HANDLE, never through a PID that could later be recycled.
 use std::collections::{HashMap, HashSet};
-use crate::live_policy;
+use crate::{live_policy,render_policy};
 use std::mem::{size_of, zeroed};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -124,7 +124,9 @@ fn logon(h: Handle) -> Option<(u64,u32,u32)> {
     Some((auth,query(12,4)?[0] as u32,query(20,4)?[0] as u32))
 }
 
-fn processes() -> Option<Vec<(u32,u32)>> {
+#[derive(Clone,Copy)]
+struct ProcessEntry { pid: u32, parent: u32, render_hint: bool }
+fn processes() -> Option<Vec<ProcessEntry>> {
     let raw = unsafe { CreateToolhelp32Snapshot(2,0) }; // TH32CS_SNAPPROCESS
     if raw == -1 { return None; }
     let snapshot = Owned(raw);
@@ -134,10 +136,66 @@ fn processes() -> Option<Vec<(u32,u32)>> {
     if unsafe { Process32FirstW(snapshot.0,&mut e) } == 0 { return None; }
     let mut out = Vec::with_capacity(256);
     loop {
-        out.push((e.pid,e.parent));
+        out.push(ProcessEntry{pid:e.pid,parent:e.parent,render_hint:render_policy::render_hint(&e.name)});
         if unsafe { Process32NextW(snapshot.0,&mut e) } == 0 { break; }
     }
     Some(out)
+}
+
+/// Samples only exact-image-name, established, same-logon render candidates.
+/// Existing user applications remain untouched; guarding only pauses our
+/// own optional priority boosts and releases outstanding leases.
+struct RenderProbe { root: Root, cpu: u64, sampled: Instant }
+#[derive(Default)]
+struct RenderGuard {
+    probes: HashMap<u32,RenderProbe>,
+    last_sample: Option<Instant>,
+    protect_until: Option<Instant>,
+}
+impl RenderGuard {
+    fn active(&self, now: Instant) -> bool {
+        self.protect_until.is_some_and(|until|now<until)
+    }
+    fn observe(&mut self, list: &[ProcessEntry], account: (u64,u32,u32), now: Instant, current: u64) {
+        if self.last_sample.is_some_and(|last|now.saturating_duration_since(last)<render_policy::SAMPLE) {return;}
+        self.last_sample=Some(now);
+        // Keep only live candidate handles. Bound the guard's handle and CPU
+        // cost even on machines that have many renderer processes.
+        self.probes.retain(|pid,p|p.root.process.alive() && list.iter().any(|e|e.pid==*pid && e.render_hint));
+        let mut working=false;
+        // Beyond the bounded sample limit we cannot establish that the
+        // unsampled render candidates are idle. Prefer protection.
+        let mut probation=list.iter().filter(|e|e.render_hint).count()>16;
+        for e in list.iter().filter(|e|e.render_hint).take(16) {
+            if let Some(probe)=self.probes.get_mut(&e.pid) {
+                let elapsed=now.saturating_duration_since(probe.sampled);
+                match cpu_time(probe.root.process.0) {
+                    Some(cpu)=> {
+                        working|=render_policy::working(cpu.checked_sub(probe.cpu),elapsed);
+                        probe.cpu=cpu;
+                        probe.sampled=now;
+                    }
+                    None=> { probation=true; }
+                }
+            } else if let Some(root)=Root::capture(e.pid,account,now) {
+                if !current.checked_sub(root.created).is_some_and(|age|age>=render_policy::ESTABLISHED_TICKS) {continue;}
+                if let Some(cpu)=cpu_time(root.process.0) {
+                    self.probes.insert(e.pid,RenderProbe{root,cpu,sampled:now});
+                    // Wait for one sample, rather than take CPU time from a
+                    // possibly active renderer during our initial observation.
+                    probation=true;
+                }
+            }
+        }
+        let delay=if working {Some(render_policy::HOLD)} else if probation {Some(render_policy::SAMPLE)} else {None};
+        if let Some(delay)=delay {
+            let until=now+delay;
+            if self.protect_until.map_or(true,|previous|previous<until) {self.protect_until=Some(until);}
+        }
+    }
+    fn clear(&mut self) {
+        self.probes.clear(); self.last_sample=None; self.protect_until=None;
+    }
 }
 
 struct Lease { process: Arc<Owned>, started: Instant, sampled: Instant, cpu: u64, pending: bool, restoring: bool }
@@ -179,7 +237,7 @@ impl Drop for Lease {
 #[derive(Clone,Copy,Default)]
 pub struct Stats {
     pub active: usize, pub boosted: u64, pub scans: u64, pub errors: u64,
-    pub busy: bool, pub running: bool,
+    pub busy: bool, pub running: bool, pub render_guard: bool,
 }
 struct Watch {
     account: (u64,u32,u32),
@@ -190,6 +248,7 @@ struct Watch {
     roots: HashMap<u32,Root>,
     leases: Vec<Lease>,
     max_active: usize,
+    render_guard: RenderGuard,
     stats: Stats,
 }
 impl Watch {
@@ -197,12 +256,12 @@ impl Watch {
         let me = std::process::id();
         let account = logon(-1).ok_or("Unable to verify interactive logon.")?;
         let list = processes().ok_or("Windows process enumeration unavailable.")?;
-        let parent = list.iter().find(|p|p.0==me).and_then(|p|
-            Root::capture(p.1,account,Instant::now()).map(|r|(p.1,r)));
-        let known = list.into_iter().map(|p|p.0).collect();
+        let parent = list.iter().find(|p|p.pid==me).and_then(|p|
+            Root::capture(p.parent,account,Instant::now()).map(|r|(p.parent,r)));
+        let known = list.into_iter().map(|p|p.pid).collect();
         let max_active=live_policy::lease_slots(thread::available_parallelism().map_or(1,|n|n.get()));
         Ok(Self { account,start:clock(),me,parent,known,roots:HashMap::new(),
-            leases:Vec::with_capacity(max_active),max_active,stats:Stats{running:true,..Stats::default()} })
+            leases:Vec::with_capacity(max_active),max_active,render_guard:RenderGuard::default(),stats:Stats{running:true,..Stats::default()} })
     }
     fn insert_root(&mut self, pid: u32, root: Root) {
         if self.roots.len() >= MAX_ROOTS && !self.roots.contains_key(&pid) {
@@ -253,9 +312,24 @@ impl Watch {
     fn tick(&mut self, loaded:bool) {
         let now = Instant::now();
         self.stats.busy=loaded;
+        let snapshot=if loaded {processes()} else {None};
+        if loaded {
+            if let Some(list)=snapshot.as_ref() {
+                self.stats.scans+=1;
+                self.render_guard.observe(list,self.account,now,clock());
+            } else {
+                self.stats.errors+=1;
+            }
+        } else {
+            self.render_guard.clear();
+        }
+        let guarded=loaded && self.render_guard.active(now);
+        self.stats.render_guard=guarded;
+        // A failed process snapshot also fails closed for lease extension.
+        let safe_to_boost=loaded && !guarded && snapshot.is_some();
         self.leases.retain_mut(|lease| {
             if unsafe { WaitForSingleObject(lease.process.0 as *mut _,0) }==0 {lease.pending=false; return false;}
-            if !lease.restoring && lease.should_retain(now, loaded) {return true;}
+            if !lease.restoring && lease.should_retain(now, safe_to_boost) {return true;}
             lease.restoring=true;
             if lease.restore() {return false;}
             self.stats.errors+=1;
@@ -266,21 +340,22 @@ impl Watch {
         self.remember(unsafe{GetForegroundWindow()},now);
         if loaded {
             self.remember(unsafe{GetShellWindow()},now);
-            if let Some(list)=processes() {
-                self.stats.scans+=1;
-                let next:HashSet<u32> = list.iter().map(|(pid,_)|*pid).collect();
-                let candidates = list.into_iter().filter(|(pid,parent)|
-                    !self.known.contains(pid) && *parent!=0 && *parent!=self.me).collect();
+            if let Some(list)=snapshot {
+                let next:HashSet<u32> = list.iter().map(|e|e.pid).collect();
+                let candidates = list.into_iter().filter(|e|
+                    !self.known.contains(&e.pid) && e.parent!=0 && e.parent!=self.me).map(|e|(e.pid,e.parent)).collect();
                 // Snapshot order is unspecified; resolve descendants even if
                 // the child is listed first, with a fixed generation limit.
-                live_policy::visit_launch_tree(candidates, |pid,parent| {
-                    if let Some(created)=self.root_birth(parent) {
-                        self.boost(pid,now,Some(created));
-                        true
-                    } else { false }
-                });
+                if safe_to_boost {
+                    live_policy::visit_launch_tree(candidates, |pid,parent| {
+                        if let Some(created)=self.root_birth(parent) {
+                            self.boost(pid,now,Some(created));
+                            true
+                        } else { false }
+                    });
+                }
                 self.known=next;
-            } else {self.stats.errors+=1;}
+            }
         }
         self.stats.active=self.leases.len();
     }
@@ -359,7 +434,7 @@ mod tests {
         let h=unsafe {OpenProcess(0x101200,0,pid)};
         assert_ne!(h,0,"{}",std::io::Error::last_os_error());
         let process=Owned(h);
-        assert!(processes().unwrap().contains(&(pid,watch.me)));
+        assert!(processes().unwrap().iter().any(|e|e.pid==pid&&e.parent==watch.me));
         assert!(logon(h)==Some(watch.account));
         let class=unsafe{GetPriorityClass(h)};
         eprintln!("test child class {class}, parent present {}, age {:?}",watch.parent.is_some(),clock().checked_sub(born(h).unwrap()));
@@ -397,6 +472,30 @@ mod tests {
         assert!(!root.process.alive());
     }
     #[test]
+    fn render_guard_probes_real_process_and_expires_when_idle() {
+        use std::{process::{Command, Stdio},os::windows::process::CommandExt};
+        let account=logon(-1).unwrap();
+        let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
+            .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        // Name/age flags are injected test inputs; CPU and liveness are
+        // measured from this explicitly owned ordinary waiting process.
+        std::thread::sleep(Duration::from_millis(100));
+        let now=Instant::now();
+        let mut guard=RenderGuard::default();
+        let list=[ProcessEntry{pid:child.id(),parent:std::process::id(),render_hint:true}];
+        let clock_after_age=clock()+render_policy::ESTABLISHED_TICKS;
+        guard.observe(&list,account,now,clock_after_age);
+        assert!(guard.active(now));
+        std::thread::sleep(render_policy::SAMPLE);
+        let later=Instant::now();
+        guard.observe(&list,account,later,clock_after_age+5_000_000);
+        assert!(!guard.active(later));
+        drop(child.stdin.take()); child.wait().unwrap();
+        guard.clear();
+        assert!(guard.probes.is_empty());
+    }
+    #[test]
     fn current_token_is_queryable() {
         let mut token = 0;
         assert_ne!(unsafe { OpenProcessToken(-1, 8, &mut token) },0);
@@ -419,7 +518,7 @@ mod tests {
     }
     #[test]
     fn snapshot_includes_this_process() {
-        assert!(processes().unwrap().iter().any(|e|e.0==std::process::id()));
+        assert!(processes().unwrap().iter().any(|e|e.pid==std::process::id()));
         assert!(born(-1).unwrap()<=clock());
     }
 }

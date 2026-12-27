@@ -836,16 +836,17 @@ mod win {
     }
     thread_local! {
         static LIVE: RefCell<Option<launchboost::live::Monitor>> = RefCell::new(None);
-        static LAST_LIVE: RefCell<Option<(bool,usize,u64,usize)>> = RefCell::new(None);
+        static LAST_LIVE: RefCell<Option<(bool,usize,u64,usize,bool)>> = RefCell::new(None);
     }
     fn live_status() {
         let stats=LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.status()));
         let Some(stats)=stats else{return};
-        let summary=(stats.running,stats.active,stats.boosted,stats.errors as usize);
+        let summary=(stats.running,stats.active,stats.boosted,stats.errors as usize,stats.render_guard);
         if LAST_LIVE.with(|v|v.replace(Some(summary)))==Some(summary) {return;}
         if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)) {
             let label=if !stats.running {"Live Boost stopped · Retry".to_string()}
                 else if stats.errors!=0 {format!("Live Boost ON · {} errors",stats.errors)}
+                else if stats.render_guard {"Live Boost ON · Render guard".to_string()}
                 else {format!("Live Boost ON   •   {} active   /   {} total",stats.active,stats.boosted)};
             text(c.live,&label);
             unsafe{InvalidateRect(c.live,null(),0);}
