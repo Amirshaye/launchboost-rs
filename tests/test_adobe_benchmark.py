@@ -13,6 +13,14 @@ class AdobeBenchmark(unittest.TestCase):
         result=adobe.summary(rows)
         self.assertEqual(result["paired_median_pct"],90)
         self.assertAlmostEqual(result["total_delta_pct"],-10)
+    def test_standby_summary_rejects_duplicate_and_invalid_rows(self):
+        normal=dict(pair=0,mode="normal",ready_ms=1000,prepare_ms=0)
+        standby=dict(pair=0,mode="standby",ready_ms=100,prepare_ms=1000,private_mib=1024,working_set_mib=512)
+        r=adobe.summary([normal,standby])
+        self.assertEqual(r["net_all_in_saving_ms"],-100)
+        self.assertEqual(r["standby_max_observed_private_mib"],1024)
+        for rows in ([normal,standby,normal,standby],[normal,dict(standby,prepare_ms=0)],[dict(normal,ready_ms=float("nan")),standby]):
+            with self.assertRaises(ValueError):adobe.summary(rows)
     def test_incomplete_pairs_refused(self):
         with self.assertRaises(ValueError):
             adobe.summary([dict(pair=0,mode="normal",ready_ms=100)])

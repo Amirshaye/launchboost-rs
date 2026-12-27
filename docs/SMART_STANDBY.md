@@ -97,3 +97,11 @@ cancellation, closing the dashboard, or changing the selected target stops the
 pending request cooperatively. A concurrent cancellation inside the ordinary
 OS spawn call cannot undo an application already created. There is no
 persistent autostart, automatic relaunch, or automatic eviction.
+
+For independent Photoshop standby measurements, 2/4-pair runs are diagnostic
+pilots: raw request/preparation timings are retained without a comparative
+savings percentage. Repeated >=8-pair runs include the worst click-time pair,
+net **all-in** change, and maximum observed preparation memory (not a true
+process peak). Separate request-ready memory values are recorded for both
+arms. Reuse requires the exact original process to respond to the synthetic
+request and the ordinary second invocation to exit successfully.

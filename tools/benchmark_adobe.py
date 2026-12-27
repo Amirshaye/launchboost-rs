@@ -10,6 +10,7 @@ import ctypes as C
 from ctypes import wintypes as W
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -27,25 +28,32 @@ def png(path, rgb):
                      + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
 def summary(rows):
+    if any(r.get("mode") not in ("normal","standby") for r in rows):
+        raise ValueError("Invalid trial mode")
     groups = {name:[r for r in rows if r["mode"]==name] for name in ("normal","standby")}
     normal, standby = groups["normal"], groups["standby"]
-    if not normal or not standby or [r["pair"] for r in normal] != [r["pair"] for r in standby]:
-        raise ValueError("Incomplete or unmatched measurement pairs")
-    if any(r["ready_ms"] <= 0 for r in rows):
-        raise ValueError("Invalid readiness time")
-    a = [r["ready_ms"] for r in normal]
-    b = [r["ready_ms"] for r in standby]
-    prep = [r["prepare_ms"] for r in standby]
-    deltas = [100*(1-y/x) for x,y in zip(a,b)]
-    return dict(pairs=len(a), normal_median_ms=statistics.median(a),
+    a_ids=[r["pair"] for r in normal];b_ids=[r["pair"] for r in standby]
+    if not normal or not standby or a_ids!=b_ids or len(set(a_ids))!=len(a_ids):
+        raise ValueError("Incomplete, duplicate or unmatched measurement pairs")
+    def valid(value,minimum):
+        return type(value) in (int,float) and minimum<=value<=3_600_000 and math.isfinite(value)
+    if any(not valid(r["ready_ms"],.001) for r in rows) or any(not valid(r["prepare_ms"],.001) for r in standby):
+        raise ValueError("Invalid readiness or preparation time")
+    a=[r["ready_ms"] for r in normal];b=[r["ready_ms"] for r in standby]
+    prep=[r["prepare_ms"] for r in standby]
+    deltas=[100*(1-y/x) for x,y in zip(a,b)]
+    all_in=[x+y for x,y in zip(b,prep)]
+    memory=lambda key:max((r[key] for r in standby if valid(r.get(key),0)),default=None)
+    return dict(pairs=len(a),normal_median_ms=statistics.median(a),
                 standby_click_median_ms=statistics.median(b),
                 standby_prepare_median_ms=statistics.median(prep),
-                standby_all_in_median_ms=statistics.median([x+y for x,y in zip(b,prep)]),
+                standby_all_in_median_ms=statistics.median(all_in),
                 paired_median_pct=statistics.median(deltas),
-                wins=sum(d>0 for d in deltas),
-                total_delta_pct=100*(1-sum(x+y for x,y in zip(b,prep))/sum(a)),
-                standby_peak_private_mib=max(r["private_mib"] for r in standby),
-                standby_peak_working_set_mib=max(r["working_set_mib"] for r in standby))
+                worst_paired_saving_pct=min(deltas),wins=sum(d>0 for d in deltas),
+                total_delta_pct=100*(1-sum(all_in)/sum(a)),
+                net_all_in_saving_ms=sum(a)-sum(all_in),
+                standby_max_observed_private_mib=memory("private_mib"),
+                standby_max_observed_working_set_mib=memory("working_set_mib"))
 
 def readiness_sample(previous, hwnd, now):
     """Repeated same responsive window samples, not merely two far-apart checks."""
@@ -198,8 +206,8 @@ def main():
     exe=args.exe.resolve(strict=True)
     if os.name!="nt" or exe.name.casefold()!="photoshop.exe" or not exe.is_file():
         raise SystemExit("Supply an installed Photoshop.exe on Windows.")
-    if running(exe):
-        raise SystemExit("Close Photoshop first; no pre-existing Photoshop process is touched.")
+    if running(exe) or running(Path("launchboost-gui.exe")):
+        raise SystemExit("Close Photoshop and LaunchBoost first; pre-existing processes are never touched.")
     args.output.mkdir(parents=True,exist_ok=False)
     win=Windows()
     order=["standby","normal"]*(args.pairs//2); random.Random(9246).shuffle(order)
@@ -213,8 +221,8 @@ def main():
         root=args.output/"synthetic"; root.mkdir()
         for pair,first in enumerate(order):
             for mode in (first,"normal" if first=="standby" else "standby"):
-                if running(exe):
-                    raise RuntimeError("Photoshop is already running before trial.")
+                if running(exe) or running(Path("launchboost-gui.exe")):
+                    raise RuntimeError("Photoshop or dashboard is already running before trial.")
                 files=[root/f"LB_probe_{pair}_{mode}_{kind}.png" for kind in ("prepare","request")]
                 png(files[0],(10,30,80)); png(files[1],(80,30,10))
                 def launch(file):
@@ -222,7 +230,7 @@ def main():
                                             creationflags=subprocess.NORMAL_PRIORITY_CLASS)
                 start=time.perf_counter()
                 p=launch(files[0] if mode=="standby" else files[1])
-                prep=0; private=working=0; pre_counters=None
+                prep=0; private=working=None; pre_counters=None
                 marker=files[0].stem if mode=="standby" else files[1].stem
                 win.ready(p,marker,time.monotonic()+120)
                 ready=(time.perf_counter()-start)*1000
@@ -243,18 +251,29 @@ def main():
                         try: request.wait(timeout=5)
                         except subprocess.TimeoutExpired:
                             raise RuntimeError("Second invocation has not exited; standby reuse unverified.")
+                    if request.pid==p.pid or request.poll()!=0:
+                        raise RuntimeError("Ordinary second invocation did not exit successfully.")
+                ready_private,ready_working=win.memory(p)
                 counters=win.counters(p)
                 win.close_owned(p,marker)
                 row=dict(pair=pair,mode=mode,ready_ms=ready,prepare_ms=prep,
-                         private_mib=private,working_set_mib=working,first=mode==first,
-                         process_counters=counters,prepare_counters=pre_counters)
+                         private_mib=private,working_set_mib=working,request_private_mib=ready_private,
+                         request_working_set_mib=ready_working,first=mode==first,
+                         readiness_event="photoshop-document",process_counters=counters,prepare_counters=pre_counters)
                 report["rows"].append(row)
                 report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 print(json.dumps(row),flush=True)
                 time.sleep(1)
-        report["summary"]=summary(report["rows"])
-        report["status"]="complete"
-        print(json.dumps(report["summary"],indent=2))
+        # Small diagnostic runs retain raw measurements, without publishing
+        # a paired performance percentage. Eight or more pairs are still
+        # descriptive, not a guarantee of cold-start improvement.
+        if args.pairs<8:
+            report["status"]="pilot"
+            print("Standby pilot complete; no comparative savings claim.")
+        else:
+            report["summary"]=summary(report["rows"])
+            report["status"]="complete"
+            print(json.dumps(report["summary"],indent=2))
     except BaseException as e:
         report["status"]="incomplete"; report["error"]=str(e)
         raise
