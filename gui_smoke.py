@@ -21,7 +21,17 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
         marker.unlink()
     subprocess.run([str(gui),"--self-test-guided",str(fixture)],check=True,timeout=100)
     assert marker.read_text().splitlines()==["done"]*16,"guided trials did not naturally finish"
+    evidence=fixture.with_suffix(".csv")
+    policy=fixture.with_suffix(".policy")
+    assert len(evidence.read_text().splitlines())==9 and policy.read_text().startswith("launchboost-policy-v1")
     marker.unlink()
+    subprocess.run([str(gui),"--self-test-profile",str(fixture),str(policy)],check=True,timeout=30)
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        if marker.exists() and marker.read_text().strip()=="done":break
+        time.sleep(.025)
+    assert marker.read_text().strip()=="done","profile target did not exit normally"
+    evidence.unlink();policy.unlink();marker.unlink()
     # The marker is written immediately before natural process exit.
     deadline=time.monotonic()+5
     while True:

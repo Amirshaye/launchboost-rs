@@ -8,15 +8,16 @@ pub const DEFAULT_PAIRS:usize=8;
 pub struct GuidedCalibration {
     target_pairs:usize,
     window_mode:bool,
+    identity:u64,
     pairs:Vec<Pair>,
     pending:Option<(f64,f64)>,
     trial:usize,
     cancelled:bool,
 }
 impl GuidedCalibration {
-    pub fn new(target_pairs:usize,window_mode:bool)->Result<Self,&'static str>{
+    pub fn new(target_pairs:usize,window_mode:bool,identity:u64)->Result<Self,&'static str>{
         if !(8..=40).contains(&target_pairs){return Err("Choose 8 to 40 pairs.")}
-        Ok(Self{target_pairs,window_mode,pairs:Vec::with_capacity(target_pairs),pending:None,trial:0,cancelled:false})
+        Ok(Self{target_pairs,window_mode,identity,pairs:Vec::with_capacity(target_pairs),pending:None,trial:0,cancelled:false})
     }
     /// The user must close the target themselves and explicitly invoke every trial.
     /// Alternate pair order to balance first/second effects; no system cache flush.
@@ -30,10 +31,19 @@ impl GuidedCalibration {
     pub fn trial_count(&self)->usize{self.trial}
     pub fn target_pairs(&self)->usize{self.target_pairs}
     pub fn cancelled(&self)->bool{self.cancelled}
+    pub fn identity(&self)->u64{self.identity}
+    pub fn verify_identity(&mut self,current:Option<u64>)->Result<(),&'static str>{
+        if current!=Some(self.identity){
+            self.cancel();
+            return Err("Application or launch settings changed. Restart calibration.");
+        }
+        Ok(())
+    }
     pub fn cancel(&mut self){self.cancelled=true;self.pending=None;}
     /// Check the observed report, rather than trusting elapsed values from the UI.
     /// Failure does not advance a trial: ask the user to retry after closing the target.
-    pub fn record(&mut self,report:&LaunchReport)->Result<(),&'static str>{
+    pub fn record(&mut self,report:&LaunchReport,current:Option<u64>)->Result<(),&'static str>{
+        self.verify_identity(current)?;
         let action=self.next_action().ok_or("No active trial.")?;
         let expected=if self.window_mode{LaunchStatus::FirstVisibleWindow}else{LaunchStatus::ExitedOk};
         if report.status!=expected{return Err("Readiness was not observed; repeat this trial.")}
@@ -71,6 +81,24 @@ impl GuidedCalibration {
         }
         file.sync_all()
     }
+    /// Save complete evidence and a matching policy. No overwrite; no policy from a
+    /// cancelled session, a changed target, or a failed evidence write.
+    pub fn save_profile(&self,evidence:&Path,policy:&Path,current:Option<u64>)->io::Result<Decision>{
+        if current!=Some(self.identity){return Err(io::Error::new(io::ErrorKind::InvalidInput,"application/settings changed; recalibrate"));}
+        let decision=self.decision().ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"calibration incomplete"))?;
+        if evidence==policy{return Err(io::Error::new(io::ErrorKind::InvalidInput,"choose two distinct outputs"));}
+        for path in [evidence,policy]{
+            match std::fs::symlink_metadata(path){
+                Ok(_)=>return Err(io::Error::new(io::ErrorKind::AlreadyExists,"choose a new filename")),
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+                Err(e)=>return Err(e),
+            }
+        }
+        self.save_evidence(evidence)?;
+        adaptive::save_policy(policy,self.identity,&decision)?;
+        Ok(decision)
+    }
+
 }
 #[cfg(test)]
 mod tests{
@@ -83,12 +111,12 @@ mod tests{
             launch_elapsed:Some(Duration::from_millis(total-1)),total_elapsed:Duration::from_millis(total),status}
     }
     #[test] fn both_orders_and_complete_decision(){
-        let mut cal=GuidedCalibration::new(8,true).unwrap();
+        let mut cal=GuidedCalibration::new(8,true,123).unwrap();
         assert_eq!(cal.next_action(),Some(Action::Measure));
         for i in 0..16{
             let warm=cal.next_action()==Some(Action::PrepareAndLaunch);
             assert_eq!(warm, [false,true,true,false][i%4]);
-            cal.record(&report(warm,if warm{400}else{500},LaunchStatus::FirstVisibleWindow)).unwrap();
+            cal.record(&report(warm,if warm{400}else{500},LaunchStatus::FirstVisibleWindow),Some(123)).unwrap();
             assert_eq!(cal.completed_pairs(),(i+1)/2);
             if i<15{assert!(cal.decision().is_none());}
         }
@@ -96,26 +124,49 @@ mod tests{
         assert!(cal.next_action().is_none());
     }
     #[test] fn timeout_and_wrong_mode_do_not_advance(){
-        let mut cal=GuidedCalibration::new(8,true).unwrap();
-        assert!(cal.record(&report(false,500,LaunchStatus::Timeout)).is_err());
-        assert!(cal.record(&report(true,400,LaunchStatus::FirstVisibleWindow)).is_err());
+        let mut cal=GuidedCalibration::new(8,true,123).unwrap();
+        assert!(cal.record(&report(false,500,LaunchStatus::Timeout),Some(123)).is_err());
+        assert!(cal.record(&report(true,400,LaunchStatus::FirstVisibleWindow),Some(123)).is_err());
         assert_eq!(cal.trial_count(),0);
-        cal.record(&report(false,500,LaunchStatus::FirstVisibleWindow)).unwrap();
+        cal.record(&report(false,500,LaunchStatus::FirstVisibleWindow),Some(123)).unwrap();
         let mut r=report(true,400,LaunchStatus::FirstVisibleWindow);r.warm.bytes=0;
-        assert!(cal.record(&r).is_err());
+        assert!(cal.record(&r,Some(123)).is_err());
         assert_eq!(cal.trial_count(),1);assert_eq!(cal.completed_pairs(),0);
     }
     #[test] fn negative_result_and_cancel_fail_closed(){
-        let mut cal=GuidedCalibration::new(8,true).unwrap();
+        let mut cal=GuidedCalibration::new(8,true,123).unwrap();
         for _ in 0..16 {
             let warm=cal.next_action()==Some(Action::PrepareAndLaunch);
-            cal.record(&report(warm,if warm{550}else{500},LaunchStatus::FirstVisibleWindow)).unwrap();
+            cal.record(&report(warm,if warm{550}else{500},LaunchStatus::FirstVisibleWindow),Some(123)).unwrap();
         }
         assert!(!cal.decision().unwrap().enable);
-        let mut partial=GuidedCalibration::new(8,true).unwrap();
-        partial.record(&report(false,500,LaunchStatus::FirstVisibleWindow)).unwrap();
+        let mut partial=GuidedCalibration::new(8,true,123).unwrap();
+        partial.record(&report(false,500,LaunchStatus::FirstVisibleWindow),Some(123)).unwrap();
         partial.cancel();
         assert!(partial.next_action().is_none()&&partial.decision().is_none());
         assert!(partial.save_evidence(Path::new("never-create.csv")).is_err());
     }
+    #[test] fn changed_identity_cancels_and_profile_roundtrip(){
+        let mut changed=GuidedCalibration::new(8,true,123).unwrap();
+        assert!(changed.verify_identity(Some(124)).is_err()&&changed.cancelled());
+        assert!(changed.decision().is_none());
+        let mut cal=GuidedCalibration::new(8,true,123).unwrap();
+        for _ in 0..16{
+            let warm=cal.next_action()==Some(Action::PrepareAndLaunch);
+            cal.record(&report(warm,if warm{400}else{500},LaunchStatus::FirstVisibleWindow),Some(123)).unwrap();
+        }
+        let dir=std::env::temp_dir().join(format!("lb-guided-profile-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let evidence=dir.join("pairs.csv");let policy=dir.join("test.policy");
+        assert!(cal.save_profile(&evidence,&policy,Some(124)).is_err());
+        assert!(!evidence.exists()&&!policy.exists());
+        let d=cal.save_profile(&evidence,&policy,Some(123)).unwrap();
+        assert!(d.enable&&adaptive::policy_allows(&policy,123)&&!adaptive::policy_allows(&policy,124));
+        assert_eq!(adaptive::read_pairs(&evidence).unwrap().len(),8);
+        let before=std::fs::read(&policy).unwrap();
+        assert!(cal.save_profile(&evidence,&policy,Some(123)).is_err());
+        assert_eq!(std::fs::read(&policy).unwrap(),before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
 }
