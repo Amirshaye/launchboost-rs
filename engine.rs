@@ -9,8 +9,9 @@ use std::thread;
 pub const HELP: &str = concat!("LaunchBoost ", env!("CARGO_PKG_VERSION"), "
 Usage: launchboost [--warm] [--prepare-only] [--neighbors] [--asset PATH]...
   [--budget-mib 1..512] [--warm-ms 1..10000] [--timeout-ms 1..600000]
-  [--mode window|exit] [--cwd ABSOLUTE_DIR] [--auto POLICY | --train PAIRS --policy POLICY] -- ABSOLUTE_EXE [ARGS...]
+  [--mode window|responsive|exit] [--cwd ABSOLUTE_DIR] [--auto POLICY | --train PAIRS --policy POLICY] -- ABSOLUTE_EXE [ARGS...]
 Windows window mode measures first visible top-level window of the launched PID.
+Responsive mode requires a visible, titled, ownerless responsive window stable for 200ms; still only a readiness proxy.
 Exit mode measures successful process completion (not GUI readiness).
 --prepare-only warms the cache without starting the application.
 --auto uses a recent matching profile; otherwise starts normally.
@@ -19,10 +20,10 @@ Output: one JSON object. No cache clearing, no injection, no process killing.");
 
 #[derive(Debug)]
 pub struct Config { warming: bool, prepare: bool, neighbors: bool, assets: Vec<PathBuf>,
-    budget: u64, warm_ms: u64, timeout_ms: u64, window: bool, cwd: Option<PathBuf>, exe: PathBuf, args: Vec<OsString>, auto: Option<PathBuf>, train: Option<PathBuf>, policy: Option<PathBuf> }
+    budget: u64, warm_ms: u64, timeout_ms: u64, window: bool, responsive:bool, cwd: Option<PathBuf>, exe: PathBuf, args: Vec<OsString>, auto: Option<PathBuf>, train: Option<PathBuf>, policy: Option<PathBuf> }
 pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
     let mut c = Config { warming:false, prepare:false, neighbors:false, assets:vec![],
-        budget:64*MIB, warm_ms:1500, timeout_ms:60000, window:cfg!(windows), cwd:None, exe:PathBuf::new(), args:vec![], auto:None, train:None, policy:None };
+        budget:64*MIB, warm_ms:1500, timeout_ms:60000, window:cfg!(windows), responsive:false,cwd:None, exe:PathBuf::new(), args:vec![], auto:None, train:None, policy:None };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.to_str() {
@@ -52,9 +53,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
                 }
             }
             Some("--mode") => match it.next().as_deref().and_then(|s| s.to_str()) {
-                Some("window") => c.window = true,
-                Some("exit") => c.window = false,
-                _ => return Err("mode must be window or exit".into()),
+                Some("window") => {c.window=true;c.responsive=false;},
+                Some("responsive") => {c.window=true;c.responsive=true;},
+                Some("exit") => {c.window=false;c.responsive=false;},
+                _ => return Err("mode must be window, responsive or exit".into()),
             },
             _ => return Err(format!("unknown option: {:?}", a)),
         }
@@ -76,7 +78,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
 impl Config { pub fn is_training(&self) -> bool { self.train.is_some() } }
 fn settings(c:&Config, files:Vec<PathBuf>) -> Result<Settings,String>{
     Ok(Settings{exe:c.exe.clone(),args:c.args.clone(),cwd:effective_cwd(c)?,
-        files,budget:c.budget,warm_ms:c.warm_ms,timeout_ms:c.timeout_ms,window:c.window,neighbors:c.neighbors})
+        files,budget:c.budget,warm_ms:c.warm_ms,timeout_ms:c.timeout_ms,window:c.window,responsive:c.responsive,neighbors:c.neighbors})
 }
 /// Capture the same application/configuration identity used by an adaptive profile.
 /// This is a metadata fingerprint, not a security or signature check.
@@ -125,6 +127,7 @@ pub enum LaunchStatus {
     ExitedOk,
     ExitedBeforeReady,
     FirstVisibleWindow,
+    ResponsiveWindow,
 }
 impl LaunchStatus {
     pub fn as_str(self) -> &'static str {
@@ -135,10 +138,11 @@ impl LaunchStatus {
             Self::ExitedOk => "exited_ok",
             Self::ExitedBeforeReady => "exited_before_ready",
             Self::FirstVisibleWindow => "first_visible_window",
+            Self::ResponsiveWindow => "responsive_window",
         }
     }
     pub fn success(self) -> bool {
-        matches!(self, Self::Prepared | Self::ExitedOk | Self::FirstVisibleWindow)
+        matches!(self, Self::Prepared | Self::ExitedOk | Self::FirstVisibleWindow | Self::ResponsiveWindow)
     }
 }
 #[derive(Debug)]
@@ -213,19 +217,25 @@ pub fn execute(c: Config) -> Result<LaunchReport,String> {
                 },
                 None=>{}
             }
-        }else{loop {
+        }else{
+            let mut stable=crate::readiness::StableWindow::default();
+            loop {
             if started.elapsed() >= timeout {break;}
             if child.try_wait().map_err(|e| e.to_string())?.is_some() {
                 if started.elapsed() < timeout { status = LaunchStatus::ExitedBeforeReady; }
                 break;
             }
-            if has_visible_window(pid) {
+            let ready=if c.responsive{
+                let target=crate::readiness::responsive_candidate(pid,timeout.saturating_sub(started.elapsed()));
+                stable.observe(target,Instant::now())
+            }else{has_visible_window(pid)};
+            if ready {
                 let observed=started.elapsed();
-                if observed<timeout {status = LaunchStatus::FirstVisibleWindow; elapsed=Some(observed);}
+                if observed<timeout {status=if c.responsive{LaunchStatus::ResponsiveWindow}else{LaunchStatus::FirstVisibleWindow};elapsed=Some(observed);}
                 break;
             }
             if started.elapsed() >= timeout { break; }
-            thread::sleep(Duration::from_millis(5).min(timeout.saturating_sub(started.elapsed())));
+            thread::sleep(Duration::from_millis(if c.responsive{25}else{5}).min(timeout.saturating_sub(started.elapsed())));
         }
         }
         // Read counters after the readiness timestamp, from this exact child only.

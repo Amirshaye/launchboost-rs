@@ -2,6 +2,9 @@
 
 ## 0.3.0-rc.3 (candidate)
 
+- Responsive-window readiness mode with 200 ms same-window confirmation, exact evidence identity, and real native fixture message loop. It remains a generic proxy.
+- Replaced process checks in benchmark harness with direct read-only Toolhelp snapshots and normalized only the dedicated controller in both arms, correcting a saturated CI tasklist timeout.
+
 - Explicit one-shot Smart Standby arm: starts an approved selected app only in a low-load idle window within five minutes, with cancellation and no persistent autostart.
 - Dedicated hosted Windows synthetic external CPU comparison records actual target priority, background CPU share and wall-to-exit time; real Adobe launch tests remain separate.
 

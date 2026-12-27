@@ -183,7 +183,7 @@ mod win {
         calibration:Option<GuidedCalibration>,calibration_window:bool,learning:bool,worker_learning:Option<String>,
         standby:Arc<Mutex<launchboost::standby::Standby>>,standby_worker:Option<Receiver<Result<launchboost::standby::StandbyStatus,String>>>,standby_estimate:u64,standby_armed:bool,standby_cancel:Option<Arc<AtomicBool>>,
         smart_profile:Option<(PathBuf,PathBuf,launchboost::smart_cache::Profile)>,cache_worker:Option<Receiver<Result<CacheWork,String>>>,cache_cancel:Option<Arc<AtomicBool>>,guided_test_marker:Option<PathBuf>,guided_preview:bool,
-        self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
+        self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,responsive_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
     fn wide(s:&str)->Vec<u16>{ s.encode_utf16().chain(Some(0)).collect() }
@@ -223,8 +223,8 @@ mod win {
         let working_directory=if cwd.is_empty(){path.parent().map(|p|p.to_path_buf())}else{Some(PathBuf::from(OsString::from_wide(&cwd)))};
         let seconds=get_text(c.timeout).trim().parse::<u64>().ok().filter(|v|(1..=600).contains(v)).ok_or("Timeout must be between 1 and 600 seconds.")?;
         let arguments=parse_arguments(&get_wide_text(c.arguments))?;
-        let preparation=STATE.with(|s|s.borrow().as_ref().map(|st|st.preparation.clone()).unwrap_or_default());
-        Ok(Request{working_directory,executable:path,arguments,action,window_mode,timeout_ms:seconds*1000,policy,preparation})
+        let (preparation,responsive_window)=STATE.with(|s|s.borrow().as_ref().map(|st|(st.preparation.clone(),window_mode&&st.responsive_mode)).unwrap_or_default());
+        Ok(Request{working_directory,executable:path,arguments,action,window_mode,responsive_window,timeout_ms:seconds*1000,policy,preparation})
     }
     fn refresh_series_context(){
         let data=STATE.with(|s|{let g=s.borrow();let st=g.as_ref()?;Some((st.controls,st.selected.clone(),!st.exit_mode,st.series_context.clone()?))});
@@ -310,7 +310,7 @@ mod win {
         let window=STATE.with(|s|!s.borrow().as_ref().unwrap().exit_mode);
         let req=match request(c,path,Action::Measure,window,None){Ok(r)=>r,Err(e)=>{text(c.result,&e);return}};
         let context=req.context();let identity=match req.calibration_identity(){Ok(id)=>id,Err(e)=>{text(c.result,&e);return}};
-        let Ok(cal)=GuidedCalibration::new(DEFAULT_PAIRS,window,identity) else{return};
+        let Ok(cal)=GuidedCalibration::new_with_readiness(DEFAULT_PAIRS,window,req.responsive_window,identity) else{return};
         let message=calibration_summary(&cal);
         STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.calibration=Some(cal);st.calibration_window=window;st.series.clear();st.series_context=Some(context);st.series_stale=false;});
         refresh_controls();text(c.progress,"0 / 8 pairs");text(c.result,&message);
@@ -820,9 +820,10 @@ mod win {
             Some((st.controls,st.self_test,st.asset_test,result,st.worker_learning.take()))
         });
         if let Some((c,self_test,asset_test,result,learning_note))=completed {
+            let responsive_test=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.responsive_mode));
             let test_pass=result.as_ref().map(|r|match self_test {
                 Some(Action::PrepareOnly)=>r.launch_elapsed.is_none()&&r.warm_requested&&matches!(r.status,engine::LaunchStatus::Prepared|engine::LaunchStatus::NoFilesPrepared)&&(!asset_test||(r.warm.files>=2&&r.warm.bytes>=1024*1024)),
-                Some(Action::Measure)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&!r.warm_requested,
+                Some(Action::Measure)=>r.status==(if responsive_test{engine::LaunchStatus::ResponsiveWindow}else{engine::LaunchStatus::FirstVisibleWindow})&&r.launch_elapsed.is_some()&&!r.warm_requested,
                 Some(Action::PrepareAndLaunch)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&r.warm_requested,
                 Some(Action::Adaptive)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&r.adaptive,
                 None=>false,
@@ -887,7 +888,7 @@ mod win {
                     if ok&&preview{
                         unsafe{SendMessageW(c.exit,BM_CLICK,0,0);}
                         let previous=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.series.len()==8&&st.series_stale&&st.series_context.as_ref().is_some_and(|ctx|ctx.window_mode)));
-                        unsafe{SendMessageW(c.exit,BM_CLICK,0,0);}
+                        unsafe{SendMessageW(c.exit,BM_CLICK,0,0);SendMessageW(c.exit,BM_CLICK,0,0);}
                         let restored=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.series.len()==8&&!st.series_stale&&st.series_context.as_ref().is_some_and(|ctx|ctx.window_mode)));
                         let learning_test=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.learning));
                         let history_ok=if learning_test{
@@ -1346,7 +1347,9 @@ mod win {
                         }
                     }
                     ID_CACHE_OPTIONS=>cache_options_menu(hwnd),
-                    ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None}st.exit_mode=!st.exit_mode;Some((st.controls.exit,st.exit_mode))});if let Some((h,exit))=changed{text(h,if exit{"Mode: process exit"}else{"Mode: first visible window"});refresh_series_context();}},
+                    ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None}
+                        if st.exit_mode{st.exit_mode=false;st.responsive_mode=false;}else if st.responsive_mode{st.exit_mode=true;st.responsive_mode=false;}else{st.responsive_mode=true;}
+                        Some((st.controls.exit,st.exit_mode,st.responsive_mode))});if let Some((h,exit,responsive))=changed{text(h,if exit{"Mode: process exit"}else if responsive{"Mode: responsive window"}else{"Mode: first visible window"});refresh_series_context();}},
                     ID_COPY=>{let c=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls));if let Some(c)=c{unsafe{SendMessageW(c.result,0x00b1,0,-1);SendMessageW(c.result,0x0301,0,0);SendMessageW(c.result,0x00b1,0,0);}}},
                     ID_CLEAR=>{let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));if let Some(c)=c{text(c.result,"Measurement log cleared. No app is started automatically.");}},
                     ID_MEASURE=>launch(Action::Measure,false),ID_WARM=>launch(Action::PrepareAndLaunch,false),ID_PREPARE=>launch(Action::PrepareOnly,false),
@@ -1380,6 +1383,7 @@ mod win {
     pub fn run()->i32 {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let asset_test=args.len()==3&&args[0]=="--self-test-assets";
+        let responsive_test=args.len()==2&&args[0]=="--self-test-responsive";
         let layout_test=args.len()==1&&args[0]=="--self-test-layout";
         let guided_test=args.len()==1&&args[0]=="--self-test-guided-controls";
         let guided_learning=args.len()==2&&args[0]=="--self-test-guided-learn-preview";
@@ -1392,7 +1396,7 @@ mod win {
             [flag,path] if flag=="--self-test-guided"||flag=="--self-test-guided-preview"||flag=="--self-test-guided-learn-preview"||flag=="--self-test-standby-cache"=>(None,Some(PathBuf::from(path))),
             []=>(None,None),
             [flag] if flag=="--self-test"=>(Some(Action::PrepareOnly),std::env::current_exe().ok()),
-            [flag,path] if flag=="--self-test-measure"=>(Some(Action::Measure),Some(PathBuf::from(path))),
+            [flag,path] if flag=="--self-test-measure"||flag=="--self-test-responsive"=>(Some(Action::Measure),Some(PathBuf::from(path))),
             [flag,path] if flag=="--self-test-warm"=>(Some(Action::PrepareAndLaunch),Some(PathBuf::from(path))),
             [flag,path,_asset] if flag=="--self-test-assets"=>(Some(Action::PrepareOnly),Some(PathBuf::from(path))),
             [flag,path,_cwd] if flag=="--self-test-settings"=>(Some(Action::Measure),Some(PathBuf::from(path))),
@@ -1471,7 +1475,7 @@ mod win {
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:guided_learning,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,standby_armed:false,standby_cancel:None,smart_profile:None,cache_worker:None,cache_cancel:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:guided_learning,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,standby_armed:false,standby_cancel:None,smart_profile:None,cache_worker:None,cache_cancel:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,responsive_mode:responsive_test,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
         if !high_contrast {
             let dark:i32=1;
             let no_border:u32=0xffff_fffe;
@@ -1579,6 +1583,7 @@ mod win {
                     text(c.arguments,r#"visible "marker file.done""#);
                     text(c.timeout,"20");
                 }
+                if responsive_test{text(c.arguments,"responsive");text(c.exit,"Mode: responsive window");}
                 if asset_test{
                     let ok=STATE.with(|s|s.borrow_mut().as_mut().unwrap().preparation.append_assets(vec![PathBuf::from(&args[2])]).is_ok());
                     if !ok{return 1}refresh_controls();

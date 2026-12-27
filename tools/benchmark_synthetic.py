@@ -69,6 +69,7 @@ def main():
     report_file=args.output/"synthetic-live-report.json"
     hashes=sha256_file(gui)
     probe=Probe()
+    probe.normalize_controller()
     report=dict(method="fixed zlib CPU work from external process start to successful exit, no app/window readiness",
                 gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=4,status="in_progress",rows=[])
     try:

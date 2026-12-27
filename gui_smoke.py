@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
     fixture=pathlib.Path(temp)/"test-window.exe"
     subprocess.run(["rustc","--edition=2021",str(fixture_src),"-o",str(fixture)],check=True,timeout=60)
     marker=fixture.with_suffix(".done")
-    for mode in ("--self-test-measure","--self-test-warm"):
+    for mode in ("--self-test-measure","--self-test-warm","--self-test-responsive"):
         subprocess.run([str(gui),mode,str(fixture)],check=True,timeout=30)
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:

@@ -8,6 +8,7 @@ pub const DEFAULT_PAIRS:usize=8;
 pub struct GuidedCalibration {
     target_pairs:usize,
     window_mode:bool,
+    responsive_window:bool,
     identity:u64,
     pairs:Vec<Pair>,
     pending:Option<(f64,f64)>,
@@ -16,8 +17,12 @@ pub struct GuidedCalibration {
 }
 impl GuidedCalibration {
     pub fn new(target_pairs:usize,window_mode:bool,identity:u64)->Result<Self,&'static str>{
+        Self::new_with_readiness(target_pairs,window_mode,false,identity)
+    }
+    pub fn new_with_readiness(target_pairs:usize,window_mode:bool,responsive_window:bool,identity:u64)->Result<Self,&'static str>{
         if !(8..=40).contains(&target_pairs){return Err("Choose 8 to 40 pairs.")}
-        Ok(Self{target_pairs,window_mode,identity,pairs:Vec::with_capacity(target_pairs),pending:None,trial:0,cancelled:false})
+        if responsive_window&&!window_mode{return Err("Responsive readiness requires window mode.")}
+        Ok(Self{target_pairs,window_mode,responsive_window,identity,pairs:Vec::with_capacity(target_pairs),pending:None,trial:0,cancelled:false})
     }
     /// The user must close the target themselves and explicitly invoke every trial.
     /// Alternate pair order to balance first/second effects; no system cache flush.
@@ -46,7 +51,7 @@ impl GuidedCalibration {
     pub fn record(&mut self,report:&LaunchReport,current:Option<u64>)->Result<(),&'static str>{
         self.verify_identity(current)?;
         let action=self.next_action().ok_or("No active trial.")?;
-        let expected=if self.window_mode{LaunchStatus::FirstVisibleWindow}else{LaunchStatus::ExitedOk};
+        let expected=if self.responsive_window{LaunchStatus::ResponsiveWindow}else if self.window_mode{LaunchStatus::FirstVisibleWindow}else{LaunchStatus::ExitedOk};
         if report.status!=expected{return Err("Readiness was not observed; repeat this trial.")}
         let warm=action==Action::PrepareAndLaunch;
         if report.warm_requested!=warm || report.adaptive || report.warm_enabled!=warm{
@@ -137,6 +142,13 @@ mod tests{
         }
         assert!(cal.decision().unwrap().enable);
         assert!(cal.next_action().is_none());
+    }
+    #[test] fn responsive_calibration_refuses_visible_only(){
+        let mut cal=GuidedCalibration::new_with_readiness(8,true,true,123).unwrap();
+        assert!(cal.record(&report(false,500,LaunchStatus::FirstVisibleWindow),Some(123)).is_err());
+        assert_eq!(cal.trial_count(),0);
+        cal.record(&report(false,500,LaunchStatus::ResponsiveWindow),Some(123)).unwrap();
+        assert_eq!(cal.trial_count(),1);
     }
     #[test] fn timeout_and_wrong_mode_do_not_advance(){
         let mut cal=GuidedCalibration::new(8,true,123).unwrap();

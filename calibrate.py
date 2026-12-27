@@ -53,7 +53,7 @@ def main():
     p.add_argument("--exe",required=True,type=pathlib.Path)
     p.add_argument("--output",required=True,type=pathlib.Path,help="New directory for evidence and policy")
     p.add_argument("--pairs",type=int,default=8)
-    p.add_argument("--mode",choices=["exit","window","manual"],default="manual")
+    p.add_argument("--mode",choices=["exit","window","responsive","manual"],default="manual")
     p.add_argument("--neighbors",action="store_true")
     p.add_argument("--asset",action="append",type=pathlib.Path,default=[])
     p.add_argument("--cwd",type=pathlib.Path,help="Working directory for the target application (default: inherited)")
@@ -67,7 +67,7 @@ def main():
     if not 1<=a.timeout_ms<=600000: p.error("timeout-ms must be 1..600000")
     if len(a.asset)>127 or any(not asset.is_file() for asset in a.asset): p.error("provide at most 127 existing asset files")
     if a.cwd is not None and not a.cwd.is_dir(): p.error("working directory does not exist")
-    if a.mode=="window" and os.name!="nt": p.error("window mode requires Windows; use exit or manual")
+    if a.mode in ("window","responsive") and os.name!="nt": p.error("window mode requires Windows; use exit or manual")
     if a.output.exists(): p.error("output already exists; choose a new directory")
     tool=a.tool.resolve(); exe=a.exe.resolve()
     if not tool.is_file() or not exe.is_file(): p.error("tool and exe must exist")
@@ -83,7 +83,7 @@ def main():
         print("Calibration cancelled before starting.")
         return 0
     a.output.mkdir(parents=True,exist_ok=False)
-    base=["--mode","window" if a.mode=="window" or (a.mode=="manual" and os.name=="nt") else "exit","--budget-mib",str(a.budget_mib),"--warm-ms",str(a.warm_ms),"--timeout-ms",str(a.timeout_ms)]
+    base=["--mode",a.mode if a.mode in ("window","responsive") else "window" if a.mode=="manual" and os.name=="nt" else "exit","--budget-mib",str(a.budget_mib),"--warm-ms",str(a.warm_ms),"--timeout-ms",str(a.timeout_ms)]
     if a.cwd is not None: base += ["--cwd",str(a.cwd.resolve())]
     settings=(["--neighbors"] if a.neighbors else [])+[v for asset in a.asset for v in ("--asset",str(asset.resolve()))]
     cmd=["--",str(exe),*args]
@@ -124,7 +124,7 @@ def main():
                     else:
                         flags=["--warm",*settings] if warming else []
                         d=run_tool([str(tool),*base,*flags,*cmd],(a.timeout_ms+a.warm_ms)/1000+30)
-                        expected="first_visible_window" if a.mode=="window" else "exited_ok"
+                        expected="responsive_window" if a.mode=="responsive" else "first_visible_window" if a.mode=="window" else "exited_ok"
                         launch,total=d.get("launch_ms"),d.get("total_ms")
                         if d.get("status")!=expected or not all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0.001<=v<=3600000 for v in (launch,total)) or total<launch:
                             raise CalibrationFailed("Launcher returned invalid readiness measurements")

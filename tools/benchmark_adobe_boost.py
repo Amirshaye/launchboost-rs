@@ -52,6 +52,8 @@ class Probe(Windows):
         super().__init__()
         self.k.GetPriorityClass.argtypes=[W.HANDLE]
         self.k.GetPriorityClass.restype=W.DWORD
+        self.k.SetPriorityClass.argtypes=[W.HANDLE,W.DWORD]
+        self.k.SetPriorityClass.restype=W.BOOL
         self.k.GetSystemTimes.argtypes=[C.POINTER(C.c_uint64)]*3
         self.k.GetSystemTimes.restype=W.BOOL
         self.u.GetDlgItem.argtypes=[W.HWND,C.c_int]
@@ -61,6 +63,14 @@ class Probe(Windows):
         self.u.IsIconic.restype=W.BOOL
         self.u.IsWindow.argtypes=[W.HWND]
         self.u.IsWindow.restype=W.BOOL
+
+    def normalize_controller(self):
+        # CI may start Below Normal. Normalize this dedicated benchmark
+        # controller ONLY, before both arms; never alter pre-existing apps.
+        own=W.HANDLE(-1)
+        if self.k.GetPriorityClass(own)!=NORMAL:
+            if not self.k.SetPriorityClass(own,NORMAL) or self.k.GetPriorityClass(own)!=NORMAL:
+                raise RuntimeError("Benchmark controller could not use Normal priority")
 
     def priority(self,p):
         c=self.k.GetPriorityClass(W.HANDLE(int(p._handle)))
@@ -148,6 +158,7 @@ def main():
     if running(exe) or any(running(p) for p in paths.values()):
         parser.error("Close Photoshop and LaunchBoost; existing processes are never touched")
     probe=Probe()
+    probe.normalize_controller()
     args.output.mkdir(parents=True,exist_ok=False)
     report_file=args.output/"adobe-boost-report.json"
     orders=[MODES] if args.pilot else trial_order(args.blocks)

@@ -144,10 +144,34 @@ class Windows:
             raise RuntimeError("Photoshop did not close normally; no forced terminate.") from e
 
 def running(exe):
-    # Filter only the precise image name; fail closed if tasklist is unavailable.
-    cp=subprocess.run(["tasklist","/FI",f"IMAGENAME eq {exe.name}","/FO","CSV","/NH"],
-                      check=True,capture_output=True,text=True,errors="replace",timeout=10)
-    return any(line.lstrip().casefold().startswith('"'+exe.name.casefold()+'"') for line in cp.stdout.splitlines())
+    """Fail closed on a process enumeration error, without tasklist/WMI.
+
+    A snapshot avoids launching another utility during CPU-saturated trials.
+    Only exact image basenames are compared; no command lines are inspected.
+    """
+    if os.name!="nt":
+        raise RuntimeError("Run on Windows.")
+    class Entry(C.Structure):
+        _fields_=[("size",W.DWORD),("usage",W.DWORD),("pid",W.DWORD),("heap",C.c_size_t),
+                  ("module",W.DWORD),("threads",W.DWORD),("parent",W.DWORD),("priority",W.LONG),
+                  ("flags",W.DWORD),("name",W.WCHAR*260)]
+    k=C.WinDLL("kernel32",use_last_error=True)
+    k.CreateToolhelp32Snapshot.argtypes=[W.DWORD,W.DWORD];k.CreateToolhelp32Snapshot.restype=W.HANDLE
+    k.Process32FirstW.argtypes=[W.HANDLE,C.POINTER(Entry)];k.Process32FirstW.restype=W.BOOL
+    k.Process32NextW.argtypes=[W.HANDLE,C.POINTER(Entry)];k.Process32NextW.restype=W.BOOL
+    k.CloseHandle.argtypes=[W.HANDLE];k.CloseHandle.restype=W.BOOL
+    h=k.CreateToolhelp32Snapshot(2,0)
+    if not h or h==C.c_void_p(-1).value:raise OSError("Unable to create process snapshot")
+    try:
+        e=Entry();e.size=C.sizeof(e)
+        if not k.Process32FirstW(h,C.byref(e)):raise OSError("Process snapshot unavailable")
+        while True:
+            if e.name.casefold()==exe.name.casefold():return True
+            if not k.Process32NextW(h,C.byref(e)):
+                if C.get_last_error()!=18:raise OSError("Incomplete process snapshot")
+                return False
+    finally:
+        k.CloseHandle(h)
 
 def sha256_file(path):
     h=hashlib.sha256()
