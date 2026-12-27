@@ -195,3 +195,6 @@ pub mod glass;
 
 #[cfg(windows)]
 pub mod live;
+
+#[cfg(any(windows, test))]
+mod live_policy;

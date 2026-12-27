@@ -1,0 +1,23 @@
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+spec=importlib.util.spec_from_file_location("adobe",Path(__file__).resolve().parents[1]/"tools"/"benchmark_adobe.py")
+adobe=importlib.util.module_from_spec(spec); spec.loader.exec_module(adobe)
+
+class AdobeBenchmark(unittest.TestCase):
+    def test_prepared_click_is_not_all_in(self):
+        rows=[dict(pair=0,mode="normal",ready_ms=10000,prepare_ms=0,private_mib=0,working_set_mib=0),
+              dict(pair=0,mode="standby",ready_ms=1000,prepare_ms=10000,private_mib=2000,working_set_mib=1000)]
+        result=adobe.summary(rows)
+        self.assertEqual(result["paired_median_pct"],90)
+        self.assertAlmostEqual(result["total_delta_pct"],-10)
+    def test_incomplete_pairs_refused(self):
+        with self.assertRaises(ValueError):
+            adobe.summary([dict(pair=0,mode="normal",ready_ms=100)])
+    def test_synthetic_png(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"test.png"
+            adobe.png(p,(1,2,3))
+            self.assertTrue(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))

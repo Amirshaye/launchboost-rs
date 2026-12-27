@@ -2,6 +2,7 @@
 //! Observe new interactive children during contention. Own each priority change
 //! through a process HANDLE, never through a PID that could later be recycled.
 use std::collections::{HashMap, HashSet};
+use crate::live_policy;
 use std::mem::{size_of, zeroed};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -11,7 +12,6 @@ type Handle = isize;
 const NORMAL: u32 = 0x20;
 const ABOVE: u32 = 0x8000;
 const MAX_ACTIVE: usize = 4;
-const BOOST_TIME: Duration = Duration::from_secs(5);
 const RECENT: Duration = Duration::from_secs(3);
 const TICKS_PER_SEC: u64 = 10_000_000;
 
@@ -67,6 +67,11 @@ fn born(h: Handle) -> Option<u64> {
     // SAFETY: four independent, initialized FILETIME outputs.
     (unsafe { GetProcessTimes(h,&mut a,&mut b,&mut c,&mut d) } != 0).then_some(a.ticks())
 }
+fn cpu_time(h: Handle) -> Option<u64> {
+    let [mut a,mut b,mut k,mut u] = [FileTime::default(); 4];
+    (unsafe { GetProcessTimes(h,&mut a,&mut b,&mut k,&mut u) } != 0)
+        .then(|| k.ticks().saturating_add(u.ticks()))
+}
 fn usage() -> Option<(u64,u64)> {
     let [mut i,mut k,mut u] = [FileTime::default(); 3];
     (unsafe { GetSystemTimes(&mut i,&mut k,&mut u) } != 0).then_some((i.ticks(), k.ticks()+u.ticks()))
@@ -115,8 +120,21 @@ fn processes() -> Option<Vec<(u32,u32)>> {
     Some(out)
 }
 
-struct Lease { process: Owned, until: Instant, pending: bool }
+struct Lease { process: Owned, started: Instant, sampled: Instant, cpu: u64, pending: bool, restoring: bool }
 impl Lease {
+    fn should_retain(&mut self, now: Instant, loaded: bool) -> bool {
+        let age = now.saturating_duration_since(self.started);
+        let elapsed = now.saturating_duration_since(self.sampled);
+        if !loaded || age >= live_policy::MAX_LEASE { return false; }
+        if elapsed < live_policy::SAMPLE { return true; }
+        // During probation, refresh the sample too, so continuation is
+        // based on current activity and not a burst at process start.
+        let Some(cpu) = cpu_time(self.process.0) else { return false; };
+        let delta = cpu.checked_sub(self.cpu);
+        self.cpu = cpu;
+        self.sampled = now;
+        live_policy::retain(age, loaded, elapsed, delta)
+    }
     fn restore(&mut self) -> bool {
         if !self.pending { return true; }
         let h = self.process.0;
@@ -177,8 +195,9 @@ impl Watch {
             || logon(h) != Some(self.account) {return;}
         self.roots.insert(pid,now);
         // SAFETY: only touch new, same-logon, normal-class children.
+        let Some(cpu) = cpu_time(h) else { return; };
         if unsafe { GetPriorityClass(h) == NORMAL && SetPriorityClass(h,ABOVE) != 0 } {
-            self.leases.push(Lease{process,until:now+BOOST_TIME,pending:true});
+            self.leases.push(Lease{process,started:now,sampled:now,cpu,pending:true,restoring:false});
             self.stats.boosted+=1;
         }
     }
@@ -187,7 +206,8 @@ impl Watch {
         self.stats.busy=loaded;
         self.leases.retain_mut(|lease| {
             if unsafe { WaitForSingleObject(lease.process.0 as *mut _,0) }==0 {lease.pending=false; return false;}
-            if now < lease.until {return true;}
+            if !lease.restoring && lease.should_retain(now, loaded) {return true;}
+            lease.restoring=true;
             if lease.restore() {return false;}
             self.stats.errors+=1;
             true
@@ -292,6 +312,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(70));
             watch.boost(pid,Instant::now());
             assert_eq!(watch.stats.boosted,1,"{}",std::io::Error::last_os_error());
+            assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
+            // A load drop must release the lease without waiting 12 seconds.
+            watch.tick(false);
+            assert_eq!(watch.stats.active,0);
+            assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
+            // Explicit shutdown also restores a CPU-contended lease.
+            watch.boost(pid,Instant::now());
             assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
             drop(watch);
             assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);

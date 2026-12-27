@@ -13,7 +13,7 @@ The v0.2.5 and later desktop interface provides a responsive glass-style dashboa
 3. **Active** counts current boosts. **Total** counts priority changes since you switched it on. Neither number measures time saved.
 4. Click the button to pause and restore priorities. A normal close stops the monitor. It starts enabled the next time you open the GUI.
 
-When the CPU is busy, Live Boost gives eligible new processes up to five seconds of Above Normal scheduling priority. Other CPU-heavy work may slow down briefly. Windows can deny a change. Very short launches and launches through detached helpers can be missed. Use the manual panels below only when you want to measure an app or experiment with file preparation.
+When the CPU is busy, Live Boost gives eligible new processes temporary Above Normal scheduling priority, capped at 12 seconds and released when CPU demand subsides. Other CPU-heavy work may slow down briefly. Windows can deny a change. Very short launches and launches through detached helpers can be missed. Use the manual panels below only when you want to measure an app or experiment with file preparation.
 
 ## Integrated window controls
 

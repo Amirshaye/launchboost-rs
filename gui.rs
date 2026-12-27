@@ -1118,7 +1118,7 @@ mod win {
         refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         if args.is_empty() {
-            text(c.result,"Live Boost works while this window is open or minimized. Start apps and games as usual.\r\nWhen the CPU is busy, eligible new launches get up to five seconds of Above Normal priority.\r\nClick Live Boost to switch it off. The file picker is only for manual tests.");
+            text(c.result,"Live Boost works while this window is open or minimized. Start apps and games as usual.\r\nWhen the CPU is busy, eligible new launches get temporary Above Normal priority, up to 12 seconds only under sustained CPU activity.\r\nClick Live Boost to switch it off. The file picker is only for manual tests.");
             switch_live();
         }
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}

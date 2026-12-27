@@ -20,7 +20,7 @@
 
 | Feature | What it does for you |
 | :--- | :--- |
-| Live Boost | Minimize the dashboard and start apps normally. Under CPU contention, eligible launches get up to five seconds of Above Normal priority. |
+| Live Boost | Minimize the dashboard and start apps normally. Under CPU contention, eligible launches get temporary Above Normal priority, capped at 12 seconds and released when CPU demand subsides. |
 | App startup profiler | Measure launch time to the first visible window. |
 | On-demand file prefetching | Prepare selected application files using the Windows file cache. |
 | Before-and-after benchmarks | Compare launch-only and total time on your own hardware. |
