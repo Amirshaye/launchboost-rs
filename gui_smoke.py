@@ -22,6 +22,7 @@ get_dc=proto(user,"GetDC",H,W.HWND)
 release_dc=proto(user,"ReleaseDC",C.c_int,W.HWND,H)
 print_window=proto(user,"PrintWindow",W.BOOL,W.HWND,H,W.UINT)
 post=proto(user,"PostMessageW",W.BOOL,W.HWND,W.UINT,W.WPARAM,W.LPARAM)
+show=proto(user,"ShowWindow",W.BOOL,W.HWND,C.c_int)
 make_dc=proto(gdi,"CreateCompatibleDC",H,H)
 make_bitmap=proto(gdi,"CreateCompatibleBitmap",H,H,C.c_int,C.c_int)
 select=proto(gdi,"SelectObject",H,H,H)
@@ -73,6 +74,7 @@ def capture(hwnd,path):
         release_dc(hwnd,dc)
 
 subprocess.run([str(gui),"--self-test"],check=True,timeout=30)
+subprocess.run([str(gui),"--self-test-layout"],check=True,timeout=30)
 subprocess.run([str(gui),"--self-test-guided-controls"],check=True,timeout=30)
 with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
     fixture=pathlib.Path(temp)/"test-window.exe"
@@ -86,6 +88,16 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
             time.sleep(.025)
         assert marker.read_text().strip()=="done","target did not exit normally"
         marker.unlink()
+    settings_dir=pathlib.Path(temp)/"working folder"
+    settings_dir.mkdir()
+    settings_marker=settings_dir/"marker file.done"
+    subprocess.run([str(gui),"--self-test-settings",str(fixture),str(settings_dir)],check=True,timeout=30)
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        if settings_marker.is_file() and settings_marker.read_text()=="done":break
+        time.sleep(.025)
+    assert settings_marker.read_text()=="done","quoted argument or working directory was not passed to target"
+    settings_marker.unlink()
     guided=subprocess.Popen([str(gui),"--self-test-guided-preview",str(fixture)])
     guided_hwnd=None
     try:
@@ -134,6 +146,10 @@ try:
         time.sleep(.05)
     assert hwnd,"desktop window did not appear"
     capture(hwnd,pathlib.Path("gui-preview.bmp"))
+    show(hwnd,3)
+    time.sleep(.2)
+    capture(hwnd,pathlib.Path("gui-maximized-preview.bmp"))
+    show(hwnd,9)
 finally:
     if hwnd:post(hwnd,0x10,0,0) # WM_CLOSE; close only this test-owned GUI.
     p.wait(timeout=15)

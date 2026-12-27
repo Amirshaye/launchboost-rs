@@ -21,9 +21,13 @@ mod win {
     #[repr(C)]
     struct Point { x:i32,y:i32 }
     #[repr(C)]
+    struct Size { cx:i32,cy:i32 }
+    #[repr(C)]
     struct Msg { hwnd:Handle,message:u32,wparam:usize,lparam:isize,time:u32,point:Point,private:u32 }
     #[repr(C)]
     struct Rect { left:i32,top:i32,right:i32,bottom:i32 }
+    #[repr(C)]
+    struct MinMaxInfo { reserved:Point,max_size:Point,max_position:Point,min_track:Point,max_track:Point }
     #[repr(C)]
     struct DrawItem { ctl_type:u32,ctl_id:u32,item_id:u32,action:u32,state:u32,hwnd:Handle,dc:Handle,rect:Rect,data:usize }
     #[repr(C)]
@@ -74,6 +78,9 @@ mod win {
         fn SetProcessDPIAware()->i32;
         fn GetDpiForSystem()->u32;
         fn GetParent(hwnd:Handle)->Handle;
+        fn GetDC(hwnd:Handle)->Handle;
+        fn ReleaseDC(hwnd:Handle,dc:Handle)->i32;
+        fn MoveWindow(hwnd:Handle,x:i32,y:i32,w:i32,h:i32,repaint:i32)->i32;
         fn DrawTextW(dc:Handle,text:*const u16,count:i32,rect:*mut Rect,format:u32)->i32;
         fn DrawFocusRect(dc:Handle,rect:*const Rect)->i32;
         fn InvalidateRect(hwnd:Handle,rect:*const Rect,erase:i32)->i32;
@@ -99,6 +106,9 @@ mod win {
         fn GetStockObject(index:i32)->Handle;
         fn SelectObject(dc:Handle,object:Handle)->Handle;
         fn CreatePen(style:i32,width:i32,color:u32)->Handle;
+        fn GetTextExtentPoint32W(dc:Handle,text:*const u16,count:i32,size:*mut Size)->i32;
+        fn CreateRoundRectRgn(l:i32,t:i32,r:i32,b:i32,w:i32,h:i32)->Handle;
+        fn ExtSelectClipRgn(dc:Handle,region:Handle,mode:i32)->i32;
         fn RoundRect(dc:Handle,left:i32,top:i32,right:i32,bottom:i32,w:i32,h:i32)->i32;
         fn Ellipse(dc:Handle,left:i32,top:i32,right:i32,bottom:i32)->i32;
         fn MoveToEx(dc:Handle,x:i32,y:i32,prev:*mut Point)->i32;
@@ -122,6 +132,8 @@ mod win {
     const CYAN:u32=rgb(64,204,242);
     const VIOLET:u32=rgb(167,138,255);
     const WM_DRAWITEM:u32=0x002b;
+    const WM_SIZE:u32=0x0005;
+    const WM_GETMINMAXINFO:u32=0x0024;
     const WM_CTLCOLOREDIT:u32=0x0133;
     const ID_CHART:usize=111;
     const ID_COPY:usize=112;
@@ -137,6 +149,8 @@ mod win {
     const WS_CAPTION:u32=0x00c00000;
     const WS_SYSMENU:u32=0x00080000;
     const WS_MINIMIZEBOX:u32=0x00020000;
+    const WS_MAXIMIZEBOX:u32=0x00010000;
+    const WS_THICKFRAME:u32=0x00040000;
     const WS_CLIPCHILDREN:u32=0x02000000;
     const WS_BORDER:u32=0x00800000;
     const ID_BROWSE:usize=100;
@@ -152,10 +166,12 @@ mod win {
 
     #[derive(Clone,Copy)]
     struct Controls { heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle }
+    #[derive(Clone,Copy)]
+    struct Placement { handle:Handle,rect:(i32,i32,i32,i32),heading:bool }
     struct State {
         controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
         calibration:Option<GuidedCalibration>,calibration_window:bool,guided_test_marker:Option<PathBuf>,guided_preview:bool,
-        self_test:Option<Action>,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,
+        self_test:Option<Action>,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,placements:Vec<Placement>,client:(i32,i32),
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
     fn wide(s:&str)->Vec<u16>{ s.encode_utf16().chain(Some(0)).collect() }
@@ -216,8 +232,8 @@ mod win {
             text(c.finish,if active&&next.is_none(){"Finish"}else{"Cancel"});
             unsafe{InvalidateRect(c.chart,null(),0);}
             text(c.next,match next {
-                Some(Action::Measure)=>"Next: normal launch",
-                Some(Action::PrepareAndLaunch)=>"Next: prepare + launch",
+                Some(Action::Measure)=>"Next: normal",
+                Some(Action::PrepareAndLaunch)=>"Next: prepared",
                 _=>"Next trial",
             });
         }
@@ -323,7 +339,7 @@ mod win {
             Ok(d)=>{
                 STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.profile=Some(policy);st.calibration=None;});
                 refresh_controls();text(c.progress,"Saved 8 pairs and policy");
-                text(c.result,&format!("Evidence and policy saved.\r\n{}\r\nSelect Launch with profile to use this decision. It falls back safely if the settings or files change.",
+                text(c.result,&format!("Evidence and policy saved.\r\n{}\r\nSelect Launch profile to use this decision. It falls back safely if the settings or files change.",
                     if d.enable{"Preparation enabled by calibration."}else{"No meaningful benefit: the saved policy selects normal launch."}));true
             },
             Err(e)=>{refresh_controls();text(c.result,&format!("Not saved: {e}. If a CSV was written, no new policy is usable unless saving succeeded."));false}
@@ -333,7 +349,7 @@ mod win {
         let controls=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()&&st.selected.is_some()).map(|st|st.controls));
         if let Some(c)=controls{
             match pick(owner,true,false){
-                Ok(Some(p))=>{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.profile=Some(p);});refresh_controls();text(c.result,"Profile selected. Launch with profile checks the current application and configuration before preparing.");},
+                Ok(Some(p))=>{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.profile=Some(p);});refresh_controls();text(c.result,"Profile selected. Launch profile checks the current application and configuration before preparing.");},
                 Ok(None)=>{},Err(e)=>text(c.result,&e),
             }
         }
@@ -473,11 +489,30 @@ mod win {
             let ob=SelectObject(dc,b);let op=SelectObject(dc,p);RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
             SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(b);DeleteObject(p);}
     }
+    fn glass_button(dc:Handle,r:&Rect,base:u32,edge:u32,radius:i32){
+        let tint=|strength:u32| {
+            let channel=|shift:u32|{let x=(base>>shift)&255;(x+(255-x)*strength/100).min(255)};
+            rgb(channel(0),channel(8),channel(16))
+        };
+        unsafe{
+            let region=CreateRoundRectRgn(r.left,r.top,r.right,r.bottom,radius,radius);
+            let saved=SaveDC(dc);
+            if region==0||saved==0{if region!=0{DeleteObject(region);}if saved!=0{RestoreDC(dc,saved);}rounded(dc,r,base,edge,radius);return}
+            ExtSelectClipRgn(dc,region,1);DeleteObject(region);
+            for i in 0..12 {
+                let t=r.top+(r.bottom-r.top)*i/12;let b=r.top+(r.bottom-r.top)*(i+1)/12;
+                let strength=(12-i).max(0) as u32;
+                let brush=CreateSolidBrush(tint(strength));if brush!=0{FillRect(dc,&Rect{left:r.left,top:t,right:r.right,bottom:b},brush);DeleteObject(brush);}
+            }
+            RestoreDC(dc,saved);
+            let pen=CreatePen(0,1,edge);if pen!=0{let oldpen=SelectObject(dc,pen);let oldbrush=SelectObject(dc,GetStockObject(5));RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);SelectObject(dc,oldbrush);SelectObject(dc,oldpen);DeleteObject(pen);}
+        }
+    }
     fn draw_chart(item:&DrawItem,series:&[Pair],branded:bool,font:Handle,title_font:Handle){
         let dc=item.dc;let r=&item.rect;let w=r.right-r.left;let h=r.bottom-r.top;
         let (bg,ink,muted,grid,c1,c2)=if branded{(DARK,INK,MUTED,rgb(53,77,104),CYAN,VIOLET)}else{
             unsafe{(GetSysColor(COLOR_WINDOW),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(16),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(13))}};
-        rounded(dc,r,bg,grid,12);
+        if branded{glass_button(dc,r,bg,grid,14);}else{rounded(dc,r,bg,grid,12);}
         let old=unsafe{SelectObject(dc,font)};
         let left=r.left+w/3;let right=r.right-w/30;let top=r.top+h/5;let bottom=r.bottom-h/5;
         let ring_cx=r.left+w/6;let ring_cy=r.top+h/2;let radius=(w/9).min(h/3);
@@ -533,14 +568,59 @@ mod win {
         else if item.hwnd==c.warm {(if pressed{rgb(18,126,169)}else{rgb(22,105,145)},CYAN,INK)}
         else if item.hwnd==c.finish {(rgb(53,36,50),rgb(153,73,81),rgb(255,173,178))}
         else {(if pressed{rgb(38,62,88)}else{rgb(40,57,80)},if item.hwnd==c.calibrate{CYAN}else{rgb(85,110,138)},INK)};
-        rounded(item.dc,&item.rect,fill,edge,(10*dpi/96).max(4));
+        if branded{glass_button(item.dc,&item.rect,fill,edge,(10*dpi/96).max(4));}else{rounded(item.dc,&item.rect,fill,edge,(10*dpi/96).max(4));}
         let old=unsafe{SelectObject(item.dc,font)};
         draw_label(item.dc,Rect{left:item.rect.left+3,top:item.rect.top,right:item.rect.right-3,bottom:item.rect.bottom},&get_text(item.hwnd),ink,0x25|0x8000);
         if focus&&!disabled{let r=Rect{left:item.rect.left+3,top:item.rect.top+3,right:item.rect.right-3,bottom:item.rect.bottom-3};unsafe{DrawFocusRect(item.dc,&r);}}
         unsafe{SelectObject(item.dc,old);}true
     }
+    fn make_fonts(dpi:i32)->(Handle,Handle){
+        let face=wide("Segoe UI");
+        unsafe{(CreateFontW(-(15*dpi/96).max(9),0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr()),
+            CreateFontW(-(28*dpi/96).max(16),0,0,0,600,0,0,0,1,0,0,5,0,face.as_ptr()))}
+    }
+    fn button_labels_fit(buttons:&[Handle])->bool{
+        let font=STATE.with(|s|s.borrow().as_ref().map(|st|st.font).unwrap_or(0));
+        buttons.iter().all(|&button|{
+            let mut rect=Rect{left:0,top:0,right:0,bottom:0};
+            if unsafe{GetClientRect(button,&mut rect)}==0{return false}
+            let txt=get_wide_text(button);let dc=unsafe{GetDC(button)};if dc==0{return false}
+            let mut size=Size{cx:0,cy:0};
+            let old=unsafe{SelectObject(dc,font)};let ok=unsafe{GetTextExtentPoint32W(dc,txt.as_ptr(),txt.len() as i32,&mut size)}!=0;
+            unsafe{SelectObject(dc,old);ReleaseDC(button,dc);}
+            ok&&size.cx+6<=rect.right&&size.cy<=rect.bottom
+        })
+    }
+    fn reflow(hwnd:Handle){
+        let mut rect=Rect{left:0,top:0,right:0,bottom:0};
+        if unsafe{GetClientRect(hwnd,&mut rect)}==0||rect.right<100||rect.bottom<100{return}
+        let (w,h)=(rect.right,rect.bottom);
+        let work=STATE.with(|s|{
+            let mut g=s.borrow_mut();let st=g.as_mut()?;
+            if st.client==(w,h){return None}
+            let dpi=((w as i64*96/glass::WIDTH as i64).min(h as i64*96/glass::HEIGHT as i64)).clamp(45,480) as i32;
+            let (mut old_font,mut old_title)=(0,0);
+            if dpi!=st.dpi {
+                let (f,t)=make_fonts(dpi);
+                if f!=0&&t!=0 {old_font=st.font;old_title=st.title_font;st.font=f;st.title_font=t;st.dpi=dpi;}
+                else{unsafe{if f!=0{DeleteObject(f);}if t!=0{DeleteObject(t);}}}
+            }
+            st.client=(w,h);
+            Some((st.placements.clone(),st.font,st.title_font,old_font,old_title))
+        });
+        if let Some((placements,font,title,old_font,old_title))=work{
+            for child in placements {
+                let (x,y,cw,ch)=glass::scale_rect(child.rect,w,h);
+                unsafe{SendMessageW(child.handle,WM_SETFONT,if child.heading{title}else{font} as usize,0);
+                    MoveWindow(child.handle,x,y,cw,ch,0);InvalidateRect(child.handle,null(),1);}
+            }
+            unsafe{if old_font!=0{DeleteObject(old_font);}if old_title!=0{DeleteObject(old_title);}InvalidateRect(hwnd,null(),1);}
+        }
+    }
     fn dispatch(hwnd:Handle,msg:u32,wparam:usize,lparam:isize)->isize{
         match msg{
+            WM_GETMINMAXINFO=>{if lparam!=0{let info=unsafe{&mut *(lparam as *mut MinMaxInfo)};info.min_track.x=720;info.min_track.y=480;}0},
+            WM_SIZE=>{if wparam!=1{reflow(hwnd);}0},
             WM_ERASEBKGND=>{
                 let painted=STATE.with(|s| {
                     let guard=s.borrow();let Some(st)=guard.as_ref() else{return false};
@@ -606,7 +686,7 @@ mod win {
         // Never unwind through the Win32 ABI.
         std::panic::catch_unwind(||dispatch(hwnd,msg,wparam,lparam)).unwrap_or_else(|_|{unsafe{PostQuitMessage(1);}0})
     }
-    struct Layout { hwnd:Handle,instance:Handle,dpi:i32,font:Handle,title_font:Handle }
+    struct Layout { hwnd:Handle,instance:Handle,dpi:i32,font:Handle,title_font:Handle,placements:RefCell<Vec<Placement>> }
     impl Layout {
         fn scale(&self,n:i32)->i32{n*self.dpi/96}
         fn child(&self,class:&str,label:&str,style:u32,xywh:(i32,i32,i32,i32),id:usize,heading:bool)->Handle{
@@ -614,22 +694,25 @@ mod win {
             let class=wide(class);let label=wide(label);let (x,y,w,h)=xywh;
             let handle=unsafe{CreateWindowExW(0,class.as_ptr(),label.as_ptr(),WS_CHILD|WS_VISIBLE|style,
                 self.scale(x),self.scale(y),self.scale(w),self.scale(h),self.hwnd,id as Handle,self.instance,null_mut())};
-            if handle!=0 {unsafe{SendMessageW(handle,WM_SETFONT,if heading{self.title_font}else{self.font} as usize,1);}}
+            if handle!=0 {self.placements.borrow_mut().push(Placement{handle,rect:xywh,heading});unsafe{SendMessageW(handle,WM_SETFONT,if heading{self.title_font}else{self.font} as usize,1);}}
             handle
         }
     }
     pub fn run()->i32 {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
+        let layout_test=args.len()==1&&args[0]=="--self-test-layout";
         let guided_test=args.len()==1&&args[0]=="--self-test-guided-controls";
         let guided_preview=args.len()==2&&args[0]=="--self-test-guided-preview";
         let guided_full_test=(args.len()==2&&args[0]=="--self-test-guided")||guided_preview;
         let (self_test,test_path)=match args.as_slice(){
+            [flag] if flag=="--self-test-layout"=>(None,None),
             [flag] if flag=="--self-test-guided-controls"=>(None,std::env::current_exe().ok()),
             [flag,path] if flag=="--self-test-guided"||flag=="--self-test-guided-preview"=>(None,Some(PathBuf::from(path))),
             []=>(None,None),
             [flag] if flag=="--self-test"=>(Some(Action::PrepareOnly),std::env::current_exe().ok()),
             [flag,path] if flag=="--self-test-measure"=>(Some(Action::Measure),Some(PathBuf::from(path))),
             [flag,path] if flag=="--self-test-warm"=>(Some(Action::PrepareAndLaunch),Some(PathBuf::from(path))),
+            [flag,path,_cwd] if flag=="--self-test-settings"=>(Some(Action::Measure),Some(PathBuf::from(path))),
             [flag,path,_policy] if flag=="--self-test-profile"=>(Some(Action::Adaptive),Some(PathBuf::from(path))),
             _=>return 2,
         };
@@ -646,16 +729,14 @@ mod win {
             cursor:unsafe{LoadCursorW(0,32512usize as *const u16)},background:6,menu:null(),class:class.as_ptr()};
         if unsafe{RegisterClassW(&wc)}==0{return 1}
         let title=wide("LaunchBoost RS");
-        let style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
+        let style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_THICKFRAME|WS_CLIPCHILDREN;
         let mut frame=Rect{left:0,top:0,right:glass::WIDTH*dpi/96,bottom:glass::HEIGHT*dpi/96};
         if unsafe{AdjustWindowRectEx(&mut frame,style,0,0)}==0{return 1}
         let hwnd=unsafe{CreateWindowExW(0,class.as_ptr(),title.as_ptr(),style,
             i32::MIN,i32::MIN,frame.right-frame.left,frame.bottom-frame.top,0,0,inst,null_mut())};
         if hwnd==0{return 1}
-        let face=wide("Segoe UI");
-        let font=unsafe{CreateFontW(-15*dpi/96,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr())};
-        let title_font=unsafe{CreateFontW(-28*dpi/96,0,0,0,600,0,0,0,1,0,0,5,0,face.as_ptr())};
-        let l=Layout{hwnd,instance:inst,dpi,font,title_font};
+        let (font,title_font)=make_fonts(dpi);
+        let l=Layout{hwnd,instance:inst,dpi,font,title_font,placements:RefCell::new(Vec::new())};
         let heading=l.child("STATIC","LaunchBoost RS",0,(28,12,600,36),0,true);
         let subtitle=l.child("STATIC","Measure first. Prepare only when it helps.",0,(30,54,650,22),0,false);
         let version=l.child("STATIC",concat!("v",env!("CARGO_PKG_VERSION"),"  •  WINDOWS LAUNCH PROFILER"),0,(814,32,330,26),0,false);
@@ -675,14 +756,14 @@ mod win {
         let calibration_label=l.child("STATIC","02   GUIDED BENCHMARK & TELEMETRY",0,(558,115,565,24),0,false);
         let chart=l.child("STATIC","",0x0000000d,(558,151,580,258),ID_CHART,false);
         let progress=l.child("STATIC","No active calibration",0,(558,420,580,22),0,false);
-        let calibrate=l.child("BUTTON","Start 8-pair benchmark",WS_TABSTOP|11,(558,456,151,42),ID_CALIBRATE,false);
+        let calibrate=l.child("BUTTON","Start 8 pairs",WS_TABSTOP|11,(558,456,151,42),ID_CALIBRATE,false);
         let next=l.child("BUTTON","Next trial",WS_TABSTOP|11,(720,456,148,42),ID_NEXT,false);
         let finish=l.child("BUTTON","Cancel",WS_TABSTOP|11,(879,456,103,42),ID_FINISH,false);
         let save=l.child("BUTTON","Save CSV + policy",WS_TABSTOP|11,(993,456,145,42),ID_SAVE,false);
         let profile_label=l.child("STATIC","03   SAVED PROFILE",0,(42,428,455,22),0,false);
         let profile_path=l.child("EDIT","No saved profile selected",WS_BORDER|WS_TABSTOP|0x0800|0x0080,(42,462,209,34),0,false);
         let profile_pick=l.child("BUTTON","Choose policy",WS_TABSTOP|11,(262,461,107,36),ID_PROFILE,false);
-        let adaptive=l.child("BUTTON","Launch with profile",WS_TABSTOP|11,(380,461,126,36),ID_ADAPTIVE,false);
+        let adaptive=l.child("BUTTON","Launch profile",WS_TABSTOP|11,(380,461,126,36),ID_ADAPTIVE,false);
         let label_result=l.child("STATIC","04   MEASUREMENT RESULT",0,(42,544,600,24),0,false);
         let copy=l.child("BUTTON","Copy",WS_TABSTOP|11,(962,540,82,26),ID_COPY,false);
         let clear=l.child("BUTTON","Clear",WS_TABSTOP|11,(1055,540,83,26),ID_CLEAR,false);
@@ -697,11 +778,20 @@ mod win {
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,guided_preview,self_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:glass::texture(),series:Vec::new(),exit_mode:false}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,guided_preview,self_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96)}));
         if !high_contrast{let dark:i32=1;unsafe{DwmSetWindowAttribute(hwnd,20,(&dark as *const i32).cast(),4);}}
         refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
+        if layout_test{
+            let buttons=[browse,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
+            let normal_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
+            unsafe{ShowWindow(hwnd,3);UpdateWindow(hwnd);}
+            let max_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
+            unsafe{ShowWindow(hwnd,9);UpdateWindow(hwnd);}
+            let restored_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
+            unsafe{PostQuitMessage(if normal_ok&&max_ok&&restored_ok{0}else{1});}
+        }
         if guided_full_test {
             if let Some(path)=test_path.clone(){
                 selected_text(c.path,&path);
@@ -735,6 +825,11 @@ mod win {
                 selected_text(c.path,&path);
                 STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);}});
                 refresh_controls();
+                if args.len()==3&&args[0]=="--self-test-settings"{
+                    selected_text(c.cwd,&PathBuf::from(&args[2]));
+                    text(c.arguments,r#"visible "marker file.done""#);
+                    text(c.timeout,"20");
+                }
                 // Routed through the real BUTTON control and WM_COMMAND handler.
                 let action_button=match action{Action::PrepareOnly=>c.prepare,Action::Measure=>c.measure,Action::PrepareAndLaunch=>c.warm,Action::Adaptive=>c.adaptive};
                 unsafe{SendMessageW(action_button,BM_CLICK,0,0);}
@@ -749,7 +844,8 @@ mod win {
                 unsafe{TranslateMessage(&msg);DispatchMessageW(&msg);}
             }
         };
-        unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}if brush!=0{DeleteObject(brush);}}
+        unsafe{DestroyWindow(hwnd);}
+        STATE.with(|s|if let Some(st)=s.borrow_mut().take(){unsafe{if st.font!=0{DeleteObject(st.font);}if st.title_font!=0{DeleteObject(st.title_font);}if st.header_brush!=0{DeleteObject(st.header_brush);}}});
         code
     }
 }
