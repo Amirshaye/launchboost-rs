@@ -4,7 +4,7 @@ The Windows desktop executable `launchboost-gui.exe` is a native front end
 to the same launch-measurement engine used by the CLI. It does not require
 Python, admin elevation, a browser, or additional runtime packages.
 
-The v0.2.2 portable download is CLI-only. The v0.2.3 package is being tested with both executables.
+The v0.2.2 portable download is CLI-only. The v0.2.3 pre-release package includes both executables. Extract the ZIP and double-click `launchboost-gui.exe` to begin.
 
 ## Build from source
 

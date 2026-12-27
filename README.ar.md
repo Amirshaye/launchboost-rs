@@ -1,6 +1,6 @@
 # LaunchBoost RS — أداة تحسين بدء تشغيل تطبيقات ويندوز
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.2/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.3/LaunchBoost-Windows-x64.zip)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -10,7 +10,9 @@
 
 هل تريد فتح تطبيقات ويندوز بسرعة أكبر؟ قِس وقت التشغيل واكتشف ما إذا كان تجهيز الملفات مسبقًا يساعد على جهازك.
 
-**[⬇ تنزيل لويندوز — v0.2.2 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.2/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [الدليل الفني والاختبارات الفعلية](TECHNICAL.md)
+**[⬇ تنزيل لويندوز — v0.2.3 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.3/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [الدليل الفني والاختبارات الفعلية](TECHNICAL.md)
+
+**ابدأ بواجهة سطح المكتب:** فك ضغط ملف ZIP وانقر نقراً مزدوجاً على `launchboost-gui.exe`. لا حاجة إلى Python أو الطرفية. [دليل الواجهة](GUI.md).
 
 ## لماذا تجربها؟
 
