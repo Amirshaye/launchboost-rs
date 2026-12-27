@@ -75,3 +75,14 @@ policy was chosen. A missing, damaged, expired, disabled or changed profile
 falls back to normal launch; a newer disabled result never resurrects an older
 enabled result. Learning uses only explicit measured trials, not browsing
 history or guessed performance. No applications start automatically.
+
+### Smart Standby (experimental)
+
+Select a trusted installed executable, open Cache options and choose **Smart
+Standby: start selected app now**. Confirm the ordinary start. Select a peak
+RAM estimate (2–16 GiB); admission checks both available physical memory and
+commit, preserving at least 2 GiB and 20% physical RAM. It does not enforce a
+working-set limit. Standby starts without launch arguments, never starts at
+dashboard startup, and never terminates an app. Check or detach its tracked
+process from the same menu. A running process is not proof of readiness: keep
+click-to-ready, prior preparation, memory and all-in times separate.

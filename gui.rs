@@ -10,7 +10,7 @@ fn main() { std::process::exit(win::run()); }
 #[cfg(windows)]
 mod win {
     use launchboost::{glass,adaptive::Pair,engine,guided::{GuidedCalibration,DEFAULT_PAIRS},gui_model::{self,Action,Request,PreparationOptions,MeasurementContext}};
-    use std::{cell::RefCell,ffi::{c_void,OsString},mem::{size_of,zeroed},os::windows::ffi::{OsStrExt,OsStringExt},path::PathBuf,ptr::{null,null_mut},sync::mpsc::{self,Receiver,TryRecvError},thread,time::{Duration,Instant}};
+    use std::{cell::RefCell,ffi::{c_void,OsString},mem::{size_of,zeroed},os::windows::ffi::{OsStrExt,OsStringExt},path::PathBuf,ptr::{null,null_mut},sync::{Arc,Mutex,mpsc::{self,Receiver,TryRecvError}},thread,time::{Duration,Instant}};
     type Handle = isize;
     type WndProc = extern "system" fn(Handle,u32,usize,isize)->isize;
     #[repr(C)]
@@ -175,7 +175,8 @@ mod win {
     struct Placement { handle:Handle,rect:(i32,i32,i32,i32),heading:bool }
     struct State {
         controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
-        calibration:Option<GuidedCalibration>,calibration_window:bool,learning:bool,worker_learning:Option<String>,guided_test_marker:Option<PathBuf>,guided_preview:bool,
+        calibration:Option<GuidedCalibration>,calibration_window:bool,learning:bool,worker_learning:Option<String>,
+        standby:Arc<Mutex<launchboost::standby::Standby>>,standby_worker:Option<Receiver<Result<launchboost::standby::StandbyStatus,String>>>,standby_estimate:u64,guided_test_marker:Option<PathBuf>,guided_preview:bool,
         self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
@@ -233,7 +234,7 @@ mod win {
             let guard=s.borrow();let state=guard.as_ref()?;
             let active=state.calibration.is_some();
             let next=state.calibration.as_ref().and_then(GuidedCalibration::next_action);
-            Some((state.controls,state.worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone(),state.learning))
+            Some((state.controls,state.worker.is_some()||state.standby_worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone(),state.learning))
         });
         if let Some((c,busy,has_path,active,next,complete,profile,preparation,learning))=data {
             text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else{"●  ENGINE READY"});
@@ -269,7 +270,7 @@ mod win {
     fn begin_calibration() {
         let data=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
-            if st.worker.is_some()||st.calibration.is_some(){return None}
+            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None}
             Some((st.controls,st.selected.clone()?))
         });
         let Some((c,path))=data else{return};
@@ -362,8 +363,8 @@ mod win {
         assert_eq!(selected_assets_buffer(&input).unwrap(),vec![PathBuf::from(r"C:\Folder with spaces\asset one.bin"),PathBuf::from(r"C:\Folder with spaces\asset two.dll")]);
     }
     fn cache_options_menu(hwnd:Handle){
-        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()&&st.selected.is_some()).map(|st|(st.controls,st.preparation.clone(),st.learning)));
-        let Some((c,p,learning))=state else{return};
+        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.standby_worker.is_none()&&st.calibration.is_none()&&st.selected.is_some()).map(|st|(st.controls,st.preparation.clone(),st.learning,st.standby_estimate)));
+        let Some((c,p,learning,standby_estimate))=state else{return};
         let menu=unsafe{CreatePopupMenu()};if menu==0{return}
         let item=|label:&str,id:usize,checked:bool,disabled:bool|unsafe{AppendMenuW(menu,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())};
         item("Add selected application files…",201,false,false);
@@ -377,11 +378,19 @@ mod win {
         item("Reset cache options",230,false,false);
         unsafe{AppendMenuW(menu,0x800,0,null());}
         item("Auto Learn: save and reuse verified local profiles",231,learning,false);
+        unsafe{AppendMenuW(menu,0x800,0,null());}
+        item("Smart Standby: start selected app now…",240,false,false);
+        item("Smart Standby: check tracked process",241,false,false);
+        item("Smart Standby: detach tracking (leave app open)",242,false,false);
+        for (i,v) in [2,4,8,16].into_iter().enumerate(){item(&format!("Standby peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
         let mut rect=Rect{left:0,top:0,right:0,bottom:0};
         if unsafe{GetWindowRect(c.cache_options,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
         let choice=unsafe{TrackPopupMenu(menu,0x0100|0x0080,rect.left,rect.bottom,0,hwnd,null())};
         unsafe{DestroyMenu(menu);}
         if choice==0{return}
+        if (240..=247).contains(&choice) {
+            standby_menu_action(hwnd,choice as usize);return
+        }
         if choice==231{
             let enabled=STATE.with(|s|{let mut guard=s.borrow_mut();let st=guard.as_mut().unwrap();st.learning=!st.learning;st.learning});
             text(c.result,if enabled{"Auto Learn enabled for this session. Completed matching calibration will be saved locally. Launch profile reuses verified evidence. No applications start automatically."}
@@ -409,6 +418,63 @@ mod win {
             Ok(format!("Cache options: {} selected file(s), adjacent DLLs {}, {} MiB, {} ms. Normal launch does not prepare files. Recalibrate to evaluate changed settings.",opts.assets.len(),if opts.neighbors{"enabled"}else{"disabled"},opts.budget_mib,opts.warm_ms))
         });
         text(c.result,&result.unwrap_or_else(|e|e));refresh_controls();
+    }
+    fn standby_text(status:launchboost::standby::StandbyStatus)->String{
+        use launchboost::standby::StandbyStatus::*;
+        match status {
+            Idle=>"Smart Standby: no process tracked.".into(),
+            AlreadyRunning{pid}=>format!("Smart Standby: PID {pid} already running. Readiness is not verified."),
+            ExistingOtherSession{pid}=>format!("Smart Standby: PID {pid} exists in another session. No new start."),
+            Started{pid}=>format!("Smart Standby: started PID {pid}. Application is open normally; readiness is not verified. Close it yourself when finished."),
+            Exited{pid,code}=>format!("Smart Standby: PID {pid} exited ({code:?}). No automatic restart."),
+        }
+    }
+    fn standby_menu_action(hwnd:Handle,choice:usize){
+        let data=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;
+            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None;}
+            Some((st.controls,st.selected.clone()?,Arc::clone(&st.standby),st.standby_estimate))});
+        let Some((c,path,controller,estimate))=data else{return};
+        if (244..=247).contains(&choice){
+            let v=[2,4,8,16][choice-244];
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_estimate=v;});
+            text(c.result,&format!("Smart Standby estimated peak RAM: {v} GiB. This is an admission estimate, not a memory cap."));return
+        }
+        if choice==241{
+            let message=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
+                .and_then(|mut standby|standby.observe().map(standby_text).map_err(|e|e.to_string()));
+            text(c.result,&message.unwrap_or_else(|e|e));return
+        }
+        if choice==242{
+            if let Ok(mut standby)=controller.lock(){standby.detach_tracking();text(c.result,"Smart Standby tracking detached. No application was closed.");}
+            else{text(c.result,"Standby controller unavailable.");}return
+        }
+        if choice!=240{return}
+        let prompt=format!("Start this trusted application normally now, without the launch arguments?\r\n\r\n{}\r\n\r\nEstimated peak RAM: {estimate} GiB. It stays open until you close it. This is earlier preparation, not faster closed-to-ready launch.",path.display());
+        if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Start Smart Standby now?").as_ptr(),0x124)}!=6{return;}
+        let (tx,rx)=mpsc::channel();
+        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=Some(rx);});
+        refresh_controls();text(c.result,"Smart Standby: verifying memory and existing process before ordinary start…");
+        let spawned=thread::Builder::new().name("launchboost-standby".into()).spawn(move||{
+            let result=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
+                .and_then(|mut standby|standby.start(&path,launchboost::standby::MemoryPolicy{estimated_peak_bytes:estimate*1024*1024*1024}).map_err(|e|e.to_string()));
+            let _=tx.send(result);
+        });
+        if let Err(e)=spawned{
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=None;});
+            refresh_controls();text(c.result,&format!("Could not start standby worker: {e}"));
+        }
+    }
+    fn poll_standby(){
+        let done=STATE.with(|s|{
+            let mut guard=s.borrow_mut();let st=guard.as_mut()?;
+            let result=match st.standby_worker.as_ref()?.try_recv(){
+                Ok(v)=>v,Err(TryRecvError::Empty)=>return None,
+                Err(TryRecvError::Disconnected)=>Err("Standby worker ended without reporting.".into())
+            };
+            st.standby_worker=None;
+            Some((st.controls,result))
+        });
+        if let Some((c,result))=done {text(c.result,&result.map(standby_text).unwrap_or_else(|e|e));refresh_controls();}
     }
     fn current_calibration_identity()->Option<u64>{
         let info=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?; st.calibration.as_ref()?;Some((st.controls,st.selected.clone()?,st.calibration_window))});
@@ -452,7 +518,7 @@ mod win {
     fn launch(action:Action,guided:bool) {
         let info=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
-            if st.worker.is_some(){return None}
+            if st.worker.is_some()||st.standby_worker.is_some(){return None}
             if guided {
                 if st.calibration.as_ref().and_then(GuidedCalibration::next_action)!=Some(action){return None}
             } else if st.calibration.is_some(){return None}
@@ -1022,7 +1088,7 @@ mod win {
                         }
                     }
                     ID_CACHE_OPTIONS=>cache_options_menu(hwnd),
-                    ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.calibration.is_some(){return None}st.exit_mode=!st.exit_mode;Some((st.controls.exit,st.exit_mode))});if let Some((h,exit))=changed{text(h,if exit{"Mode: process exit"}else{"Mode: first visible window"});refresh_series_context();}},
+                    ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None}st.exit_mode=!st.exit_mode;Some((st.controls.exit,st.exit_mode))});if let Some((h,exit))=changed{text(h,if exit{"Mode: process exit"}else{"Mode: first visible window"});refresh_series_context();}},
                     ID_COPY=>{let c=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls));if let Some(c)=c{unsafe{SendMessageW(c.result,0x00b1,0,-1);SendMessageW(c.result,0x0301,0,0);SendMessageW(c.result,0x00b1,0,0);}}},
                     ID_CLEAR=>{let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));if let Some(c)=c{text(c.result,"Measurement log cleared. No app is started automatically.");}},
                     ID_MEASURE=>launch(Action::Measure,false),ID_WARM=>launch(Action::PrepareAndLaunch,false),ID_PREPARE=>launch(Action::PrepareOnly,false),
@@ -1032,7 +1098,7 @@ mod win {
                 }
                 0
             },
-            WM_TIMER=>{caption_hover(hwnd);live_status();tick(hwnd);0},
+            WM_TIMER=>{caption_hover(hwnd);live_status();poll_standby();tick(hwnd);0},
             WM_DESTROY=>{unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
             _=>unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)},
         }
@@ -1144,7 +1210,7 @@ mod win {
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:false,worker_learning:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:false,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
         if !high_contrast {
             let dark:i32=1;
             let no_border:u32=0xffff_fffe;
