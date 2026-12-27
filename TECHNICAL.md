@@ -53,6 +53,21 @@ If preparation happens synchronously at click time, it may **increase** total la
 
 ## Verify and benchmark
 
+### From the downloaded Windows ZIP
+
+Extract the entire archive and open PowerShell in the extracted folder.
+Python 3 is optional: it is only needed for the bundled benchmark and calibration scripts.
+
+```powershell
+.\launchboost.exe --version
+python .\benchmark.py --tool .\launchboost.exe --pairs 8
+```
+
+### From a source checkout (developers)
+
+The smoke test is included in the repository, not the portable ZIP.
+Build with `cargo build --release --locked` before running:
+
 ```powershell
 python smoke_test.py target/release/launchboost.exe
 python benchmark.py --tool target/release/launchboost.exe --pairs 8
@@ -70,12 +85,16 @@ The project is an AI-assisted prototype, MIT licensed. See CONTRIBUTING.md.
 - Windows exit timing now uses a native process-handle wait instead of 5 ms polling; small timings from v0.1 are not directly comparable.
 - The calibration script allows manually measured game/menu readiness without automatically trusting human timings or closing games.
 
-### Calibrate a trusted Windows application
+### Calibrate a trusted Windows application from the ZIP
+
+Open PowerShell in the extracted folder; replace the example path with an installed application you trust. Choose a new output directory for each run.
 
 ```powershell
-python calibrate.py --tool target/release/launchboost.exe --exe 'C:\Path\App.exe' --output benchmarks/app --mode window --pairs 8 --neighbors
-.\target\release\launchboost.exe --auto benchmarks/app/launch.policy --mode window --neighbors -- 'C:\Path\App.exe'
+python .\calibrate.py --tool .\launchboost.exe --exe 'C:\Path\App.exe' --output benchmarks/app --mode window --pairs 8 --neighbors
+.\launchboost.exe --auto benchmarks/app/launch.policy --mode window --neighbors -- 'C:\Path\App.exe'
 ```
+
+Only run the second command if calibration created `launch.policy`. A disabled policy is a valid outcome. If working from a source checkout, replace `.\launchboost.exe` with `.\target\release\launchboost.exe`. When customizing `--timeout-ms`, use the same value in both commands.
 
 For real games, use `--mode manual` and specify a consistent ready event. Human reaction and focus-switch delays are included; manual results never produce an automatic policy. For unattended calibration use `--mode exit` only with repeatable, side-effect-free commands. Close GUI applications between trials. Profiles bind executable and asset metadata, arguments, working directory, platform, timeout, resource settings and tool version; environment and hardware changes may still invalidate the result. Policies from earlier tool versions must be recalibrated. A negative result is valid. No prediction or guaranteed improvement is claimed.
 

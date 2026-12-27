@@ -35,6 +35,9 @@ jobs:
       - name: Assemble verified Windows package
         if: runner.os == 'Windows'
         run: python package_release.py --exe target/release/launchboost.exe --output release-package --commit ${{ github.sha }}
+      - name: Test fresh portable download
+        if: runner.os == 'Windows'
+        run: python verify_portable.py release-package/LaunchBoost-Windows-x64.zip
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:

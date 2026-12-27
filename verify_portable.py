@@ -1,0 +1,44 @@
+"""Run the actual packaged Windows launcher and utilities from a clean extraction."""
+import hashlib
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+archive = pathlib.Path(sys.argv[1]).resolve()
+expected = (archive.parent / "SHA256SUMS.txt").read_text(encoding="ascii").split()[0]
+assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected
+
+with tempfile.TemporaryDirectory(prefix="LaunchBoost portable ") as tmp:
+    root = pathlib.Path(tmp)
+    with zipfile.ZipFile(archive) as z:
+        assert z.testzip() is None
+        # Only flat filenames from the packager are accepted.
+        assert all(pathlib.PurePosixPath(n).name == n and "\\" not in n and ":" not in n and n not in {".",".."} for n in z.namelist())
+        z.extractall(root)
+    meta = json.loads((root / "BUILD.json").read_text(encoding="utf-8"))
+    assert hashlib.sha256((root / "launchboost.exe").read_bytes()).hexdigest() == meta["executable_sha256"]
+
+    def run(args, timeout=90, input_text=None):
+        return subprocess.run(args, cwd=root, check=True, capture_output=True, text=True,
+                              timeout=timeout, input=input_text).stdout
+
+    assert run([str(root / "launchboost.exe"), "--version"]).strip() == "LaunchBoost " + meta["version"]
+    for script in ("benchmark.py", "calibrate.py"):
+        assert "--tool" in run([sys.executable, script, "--help"])
+    # Same relative paths as the portable documentation. No source checkout.
+    run([sys.executable, "benchmark.py", "--tool", "launchboost.exe", "--pairs", "8"], timeout=240)
+    reports = list((root / "benchmarks").glob("run-*/report.json"))
+    assert len(reports) == 1
+    report = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert report["summary"] and all(row["pairs"] == 8 for row in report["summary"])
+    # Exercise the actual calibration utility with a safe, repeatable process.
+    run([sys.executable, "calibrate.py", "--tool", "launchboost.exe", "--exe", sys.executable,
+         "--output", "calibration smoke", "--mode", "exit", "--pairs", "8", "--", "-c", "pass"],
+        timeout=180, input_text="RUN\n")
+    result = json.loads((root / "calibration smoke" / "calibration.json").read_text(encoding="utf-8"))
+    assert result["status"] == "complete" and result["pairs_completed"] == 8
+    assert (root / "calibration smoke" / "launch.policy").is_file()
+    print("Portable executable, benchmark and calibration passed from fresh extraction.")
