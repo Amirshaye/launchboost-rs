@@ -115,7 +115,7 @@ mod win {
         fn CreateRoundRectRgn(l:i32,t:i32,r:i32,b:i32,w:i32,h:i32)->Handle;
         fn ExtSelectClipRgn(dc:Handle,region:Handle,mode:i32)->i32;
         fn RoundRect(dc:Handle,left:i32,top:i32,right:i32,bottom:i32,w:i32,h:i32)->i32;
-        fn Ellipse(dc:Handle,left:i32,top:i32,right:i32,bottom:i32)->i32;
+        fn Arc(dc:Handle,left:i32,top:i32,right:i32,bottom:i32,x1:i32,y1:i32,x2:i32,y2:i32)->i32;
         fn MoveToEx(dc:Handle,x:i32,y:i32,prev:*mut Point)->i32;
         fn LineTo(dc:Handle,x:i32,y:i32)->i32;
         fn SaveDC(dc:Handle)->i32;
@@ -132,8 +132,8 @@ mod win {
     // COLORREF stores red in the low byte.
     const fn rgb(r:u32,g:u32,b:u32)->u32{r|(g<<8)|(b<<16)}
     const INK:u32=rgb(222,235,248);
-    const MUTED:u32=rgb(151,174,198);
-    const DARK:u32=rgb(17,29,48);
+    const MUTED:u32=rgb(188,207,228);
+    const DARK:u32=rgb(13,24,40);
     const CYAN:u32=rgb(64,204,242);
     const VIOLET:u32=rgb(167,138,255);
     const WM_DRAWITEM:u32=0x002b;
@@ -171,7 +171,7 @@ mod win {
     const ID_ADAPTIVE:usize=110;
 
     #[derive(Clone,Copy)]
-    struct Controls { heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle,cache_options:Handle }
+    struct Controls { footer_status:Handle,heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle,cache_options:Handle }
     #[derive(Clone,Copy)]
     struct Placement { handle:Handle,rect:(i32,i32,i32,i32),heading:bool }
     struct State {
@@ -237,6 +237,7 @@ mod win {
             Some((state.controls,state.worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone()))
         });
         if let Some((c,busy,has_path,active,next,complete,profile,preparation))=data {
+            text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else{"●  ENGINE READY"});
             enable(c.browse,!busy&&!active);enable(c.exit,!busy&&!active);
             for h in [c.cwd,c.arguments,c.timeout]{enable(h,!busy&&!active);}
             for h in [c.measure,c.warm,c.prepare,c.calibrate] {enable(h,!busy&&has_path&&!active);}
@@ -595,7 +596,7 @@ mod win {
             ExtSelectClipRgn(dc,region,1);DeleteObject(region);
             for i in 0..12 {
                 let t=r.top+(r.bottom-r.top)*i/12;let b=r.top+(r.bottom-r.top)*(i+1)/12;
-                let strength=(12-i).max(0) as u32;
+                let strength=if i==0 {18} else {(12-i) as u32};
                 let brush=CreateSolidBrush(tint(strength));if brush!=0{FillRect(dc,&Rect{left:r.left,top:t,right:r.right,bottom:b},brush);DeleteObject(brush);}
             }
             RestoreDC(dc,saved);
@@ -604,33 +605,49 @@ mod win {
     }
     fn draw_chart(item:&DrawItem,series:&[Pair],context:Option<&MeasurementContext>,stale:bool,active:bool,branded:bool,font:Handle,title_font:Handle){
         let dc=item.dc;let r=&item.rect;let w=r.right-r.left;let h=r.bottom-r.top;
-        let (bg,ink,muted,grid,c1,c2)=if branded{(DARK,INK,MUTED,rgb(53,77,104),CYAN,VIOLET)}else{
+        let (bg,ink,muted,grid,c1,c2)=if branded{(DARK,INK,MUTED,rgb(72,96,128),CYAN,VIOLET)}else{
             unsafe{(GetSysColor(COLOR_WINDOW),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(16),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(13))}};
-        if branded{glass_button(dc,r,bg,grid,14);}else{rounded(dc,r,bg,grid,12);}
+        if !branded { rounded(dc,r,bg,grid,12); }
         let old=unsafe{SelectObject(dc,font)};
         let left=r.left+w/3;let right=r.right-w/30;let top=r.top+h/5;let bottom=r.bottom-h/5;
-        let ring_cx=r.left+w/6;let ring_cy=r.top+h/2;let radius=(w/9).min(h/3);
-        unsafe{let brush=GetStockObject(5);let oldb=SelectObject(dc,brush);let pen=CreatePen(0,5,grid);let oldp=SelectObject(dc,pen);Ellipse(dc,ring_cx-radius,ring_cy-radius,ring_cx+radius,ring_cy+radius);SelectObject(dc,oldp);DeleteObject(pen);SelectObject(dc,oldb);}
-        // Ring progress uses completed pairs, never invented telemetry.
-        for i in 0..series.len().min(8) {
-            let a=-std::f64::consts::FRAC_PI_2+i as f64*std::f64::consts::TAU/8.0;
-            let b=a+std::f64::consts::TAU/8.0*0.83;
-            let point=|t:f64|(ring_cx+(radius as f64*t.cos()) as i32,ring_cy+(radius as f64*t.sin()) as i32);
-            for k in 0..8 {let t=a+(b-a)*k as f64/8.0;let t2=a+(b-a)*(k+1) as f64/8.0;line(dc,point(t),point(t2),c1,4);}
+        let ring_cx=r.left+w/6;let ring_cy=r.top+h/2;let radius=(w/9).min(h/4);
+        // Two pens per repaint, one arc for each measured pair or vacant slot.
+        for filled in [false,true] {
+            let color=if filled{c1}else if branded{rgb(91,121,174)}else{grid};
+            unsafe {
+                let pen=CreatePen(0,(radius/9).max(2),color);
+                if pen==0 {continue}
+                let previous=SelectObject(dc,pen);
+                for i in 0..8 {
+                    if (i<series.len())!=filled {continue}
+                    let a=-std::f64::consts::FRAC_PI_2+i as f64*std::f64::consts::FRAC_PI_4;
+                    let point=|t:f64|(ring_cx+(radius as f64*t.cos()) as i32,ring_cy+(radius as f64*t.sin()) as i32);
+                    let (x1,y1)=point(a+0.70);
+                    let (x2,y2)=point(a+0.08);
+                    Arc(dc,ring_cx-radius,ring_cy-radius,ring_cx+radius,ring_cy+radius,x1,y1,x2,y2);
+                }
+                SelectObject(dc,previous);DeleteObject(pen);
+            }
         }
         unsafe{SelectObject(dc,title_font);}
-        draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy-26,right:ring_cx+radius,bottom:ring_cy+4},&format!("{} / 8",series.len()),ink,0x25);
+        draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy-radius/2,right:ring_cx+radius,bottom:ring_cy+radius/10},&format!("{} / 8",series.len()),ink,0x25);
         unsafe{SelectObject(dc,font);}
-        draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy+5,right:ring_cx+radius,bottom:ring_cy+30},"PAIRS",muted,0x25);
+        draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy+radius/10,right:ring_cx+radius,bottom:ring_cy+radius/2},"PAIRS",muted,0x25);
         if let Some(context)=context{
             let label=format!("{}: {}",if active{"Run"}else{"Last"},context.readiness());
             draw_label(dc,Rect{left:r.left+3,top:r.top+4,right:left-3,bottom:r.top+23},&label,ink,0x25|0x8000);
-            if stale{draw_label(dc,Rect{left:r.left+3,top:r.top+24,right:left-3,bottom:r.top+42},"Settings changed",if branded{rgb(255,193,112)}else{ink},0x25|0x8000);}
+
         }
         let middle=(left+right)/2;
+        let status=if stale{"Settings changed"}else if series.len()==8{"Complete"}else if active{"In progress"}else{"Standby"};
+        draw_label(dc,Rect{left:r.left,top:bottom+3,right:left,bottom:r.bottom-2},status,
+            if branded {if active || series.len()==8 {CYAN}else{rgb(255,210,129)}}else{ink},0x25);
         draw_label(dc,Rect{left,top:r.top+8,right:middle,bottom:top},"● Normal total (ms)",c1,0x25);
         draw_label(dc,Rect{left:middle,top:r.top+8,right,bottom:top},"◇ Prepared total (ms)",c2,0x25);
-        for k in 0..5 {let y=top+(bottom-top)*k/4;line(dc,(left,y),(right,y),grid,1);}
+        for k in 0..5 {
+            let y=top+(bottom-top)*k/4;
+            line(dc,(left,y),(right,y),grid,1);
+        }
         for k in 0..8 {let x=left+(right-left)*k/7;line(dc,(x,top),(x,bottom),grid,1);}
         if series.is_empty(){
             draw_label(dc,Rect{left,top,right,bottom},"No measured pairs yet",muted,0x25);
@@ -665,17 +682,17 @@ mod win {
         if item.ctl_type==5 {
             let is_heading=item.hwnd==c.heading;
             let old=unsafe{SelectObject(item.dc,if is_heading{title_font}else{font})};
-            let ink=if branded{if item.hwnd==c.subtitle{MUTED}else{INK}}else{unsafe{GetSysColor(COLOR_WINDOWTEXT)}};
+            let ink=if branded{if item.hwnd==c.subtitle{MUTED}else if item.hwnd==c.footer_status{rgb(126,237,192)}else if item.hwnd==c.progress{rgb(255,216,151)}else{INK}}else{unsafe{GetSysColor(COLOR_WINDOWTEXT)}};
             draw_label(item.dc,Rect{left:item.rect.left,top:item.rect.top,right:item.rect.right,bottom:item.rect.bottom},&get_text(item.hwnd),ink,0x24|0x8000);
             unsafe{SelectObject(item.dc,old);}return true
         }
         if item.ctl_type!=4{return false}
         let disabled=item.state&4!=0;let pressed=item.state&1!=0;let focus=item.state&16!=0;
         let (fill,edge,ink)=if !branded {unsafe{(GetSysColor(15),GetSysColor(16),if disabled{GetSysColor(17)}else{GetSysColor(18)})}}
-        else if disabled {(rgb(27,39,57),rgb(50,66,86),rgb(116,136,158))}
-        else if item.hwnd==c.warm {(if pressed{rgb(18,126,169)}else{rgb(22,105,145)},CYAN,INK)}
+        else if disabled {(rgb(32,47,69),rgb(83,103,136),rgb(153,174,200))}
+        else if item.hwnd==c.warm {(if pressed{rgb(18,126,169)}else{rgb(13,125,163)},CYAN,INK)}
         else if item.hwnd==c.finish {(rgb(53,36,50),rgb(153,73,81),rgb(255,173,178))}
-        else {(if pressed{rgb(38,62,88)}else{rgb(40,57,80)},if item.hwnd==c.calibrate{CYAN}else{rgb(85,110,138)},INK)};
+        else {(if pressed{rgb(38,62,88)}else{rgb(55,78,110)},if item.hwnd==c.calibrate{CYAN}else{rgb(85,110,138)},INK)};
         if branded{glass_button(item.dc,&item.rect,fill,edge,(10*dpi/96).max(4));}else{rounded(item.dc,&item.rect,fill,edge,(10*dpi/96).max(4));}
         let old=unsafe{SelectObject(item.dc,font)};
         draw_label(item.dc,Rect{left:item.rect.left+3,top:item.rect.top,right:item.rect.right-3,bottom:item.rect.bottom},&get_text(item.hwnd),ink,0x25|0x8000);
@@ -735,7 +752,16 @@ mod win {
                     let mut rect=Rect{left:0,top:0,right:0,bottom:0};
                     if unsafe{GetClientRect(hwnd,&mut rect)}==0{return false}
                     if !st.branded{unsafe{FillRect(wparam as Handle,&rect,GetSysColorBrush(COLOR_WINDOW));}return true}
-                    paint_surface(wparam as Handle,&st.texture,&rect,0,0,rect.right,rect.bottom);
+                    let dc=wparam as Handle;
+                    paint_surface(dc,&st.texture,&rect,0,0,rect.right,rect.bottom);
+                    let (x,y,w,h)=glass::scale_rect((24,14,54,54),rect.right,rect.bottom);
+                    let size=w.min(h);
+                    let x=x+(w-size)/2;let y=y+(h-size)/2;
+                    rounded(dc,&Rect{left:x,top:y,right:x+size,bottom:y+size},rgb(29,55,74),rgb(62,117,145),size/3);
+                    let point=|(a,b):(i32,i32)|(x+a*size/54,y+b*size/54);
+                    for segment in [(30,10),(15,29),(26,29),(23,44),(40,23),(28,23),(30,10)].windows(2){
+                        line(dc,point(segment[0]),point(segment[1]),CYAN,(size/25).max(1));
+                    }
                     true
                 });
                 if painted{1}else{unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)}}
@@ -766,6 +792,17 @@ mod win {
             },
             WM_COMMAND if (wparam>>16)&0xffff==0 => {
                 match wparam&0xffff {
+                    id @ 115..=118=>{
+                        // Navigate by focus only. No shortcut launches a target.
+                        let target=STATE.with(|s|{
+                            let guard=s.borrow();let st=guard.as_ref()?;let c=st.controls;
+                            Some(if st.worker.is_some() || id==118 {c.result}
+                                else if let Some(cal)=&st.calibration {if cal.next_action().is_some(){c.next}else{c.save}}
+                                else if st.selected.is_none(){c.browse}
+                                else {match id {116=>c.calibrate,117=>c.profile_pick,_=>c.browse}})
+                        });
+                        if let Some(h)=target{unsafe{SetFocus(h);}}
+                    }
                     ID_BROWSE=>{
                         let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));
                         if let Some(c)=c {
@@ -852,9 +889,9 @@ mod win {
         if hwnd==0{return 1}
         let (font,title_font)=make_fonts(dpi);
         let l=Layout{hwnd,instance:inst,dpi,font,title_font,placements:RefCell::new(Vec::new())};
-        let heading=l.child("STATIC","LaunchBoost RS",0,(28,12,600,36),0,true);
-        let subtitle=l.child("STATIC","Measure first. Prepare only when it helps.",0,(30,54,650,22),0,false);
-        let version=l.child("STATIC",concat!("v",env!("CARGO_PKG_VERSION"),"  •  WINDOWS LAUNCH PROFILER"),0,(814,32,330,26),0,false);
+        let heading=l.child("STATIC","LaunchBoost RS",0,(94,11,232,36),0,true);
+        let subtitle=l.child("STATIC","Measure first. Prepare only when it helps.",0,(96,49,450,22),0,false);
+        let version=l.child("STATIC",concat!("●  v",env!("CARGO_PKG_VERSION"),"  •  WINDOWS LAUNCH PROFILER"),0,(348,18,335,26),0,false);
         let label=l.child("STATIC","01   TARGET & EXECUTION",0,(42,115,275,24),0,false);
         let cache_options=l.child("BUTTON","Cache options",WS_TABSTOP|11,(337,111,169,28),ID_CACHE_OPTIONS,false);
         let path=l.child("EDIT","Choose a trusted executable…",WS_BORDER|WS_TABSTOP|0x0800|0x0080,(42,151,347,33),0,false);
@@ -866,8 +903,8 @@ mod win {
         let exit=l.child("BUTTON","Mode: first visible window",WS_TABSTOP|11,(42,281,264,32),ID_MODE,false);
         let timeout_label=l.child("STATIC","Timeout (s)",0,(321,287,101,22),0,false);
         let timeout=l.child("EDIT","60",WS_BORDER|WS_TABSTOP|0x0080|0x2000,(423,282,83,30),0,false);
-        let measure=l.child("BUTTON","Measure normal launch",WS_TABSTOP|11,(42,339,177,45),ID_MEASURE,false);
-        let warm=l.child("BUTTON","Prepare and launch",WS_TABSTOP|11,(230,339,154,45),ID_WARM,false);
+        let measure=l.child("BUTTON","Measure normal launch",WS_TABSTOP|11,(207,339,177,45),ID_MEASURE,false);
+        let warm=l.child("BUTTON","Prepare and launch",WS_TABSTOP|11,(42,339,154,45),ID_WARM,false);
         let prepare=l.child("BUTTON","Prepare only",WS_TABSTOP|11,(395,339,111,45),ID_PREPARE,false);
         let calibration_label=l.child("STATIC","02   GUIDED BENCHMARK & TELEMETRY",0,(558,115,565,24),0,false);
         let chart=l.child("STATIC","",0x0000000d,(558,151,580,258),ID_CHART,false);
@@ -886,11 +923,15 @@ mod win {
         let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_BORDER|WS_TABSTOP|0x00200000|0x0800|0x0004|0x0040,(42,575,1096,116),0,false);
         let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(28,716,870,20),0,false);
         let footer_status=l.child("STATIC","●  LOCAL ENGINE  /  NO INJECTION",0,(902,716,250,20),0,false);
-        let children=[heading,subtitle,version,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
+        let profiler=l.child("BUTTON","Profiler",WS_TABSTOP|11,(708,23,93,36),115,false);
+        let calibration=l.child("BUTTON","Calibration",WS_TABSTOP|11,(805,23,119,36),116,false);
+        let policies=l.child("BUTTON","Policies",WS_TABSTOP|11,(928,23,101,36),117,false);
+        let telemetry=l.child("BUTTON","Telemetry",WS_TABSTOP|11,(1033,23,123,36),118,false);
+        let children=[profiler,calibration,policies,telemetry,heading,subtitle,version,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
         if children.contains(&0)||((self_test.is_some()||guided_test||guided_full_test)&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
-        let c=Controls{heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear,cache_options};
+        let c=Controls{footer_status,heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear,cache_options};
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
@@ -900,7 +941,7 @@ mod win {
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
         if layout_test{
-            let buttons=[browse,cache_options,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
+            let buttons=[profiler,calibration,policies,telemetry,browse,cache_options,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
             let normal_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
             unsafe{ShowWindow(hwnd,3);UpdateWindow(hwnd);}
             let max_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
