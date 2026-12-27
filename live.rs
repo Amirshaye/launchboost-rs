@@ -38,7 +38,7 @@ extern "system" {
     fn SetPriorityClass(h: Handle, class: u32) -> i32;
     fn CloseHandle(h: Handle) -> i32;
     fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
-    fn GetSystemTimeAsFileTime(t: *mut FileTime);
+    fn GetSystemTimePreciseAsFileTime(t: *mut FileTime);
     fn WaitForSingleObject(h: *mut std::ffi::c_void, ms: u32) -> u32;
 }
 #[link(name = "advapi32")]
@@ -59,7 +59,7 @@ impl Drop for Owned {
 
 fn clock() -> u64 {
     let mut t = FileTime::default();
-    unsafe { GetSystemTimeAsFileTime(&mut t); }
+    unsafe { GetSystemTimePreciseAsFileTime(&mut t); }
     t.ticks()
 }
 fn born(h: Handle) -> Option<u64> {
@@ -270,6 +270,33 @@ mod tests {
         assert!(busy((100,200),(135,300)));
         assert!(!busy((100,200),(136,300)));
         assert!(!busy((100,200),(100,200)));
+    }
+    #[test]
+    fn controlled_priority_roundtrip() {
+        use std::process::{Command, Stdio};
+        let mut watch=Watch::new().unwrap();
+        let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
+            .args(["/d","/q","/c","set /p gate="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let pid=child.id();
+        let h=unsafe {OpenProcess(0x101200,0,pid)};
+        assert_ne!(h,0,"{}",std::io::Error::last_os_error());
+        let process=Owned(h);
+        assert!(processes().unwrap().contains(&(pid,watch.me)));
+        assert!(logon(h)==Some(watch.account));
+        let class=unsafe{GetPriorityClass(h)};
+        eprintln!("test child class {class}, parent present {}, age {:?}",watch.parent!=0,clock().checked_sub(born(h).unwrap()));
+        if class==NORMAL {
+            std::thread::sleep(Duration::from_millis(70));
+            watch.boost(pid,Instant::now());
+            assert_eq!(watch.stats.boosted,1,"{}",std::io::Error::last_os_error());
+            assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
+            drop(watch);
+            assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
+        }
+        drop(process);
+        drop(child.stdin.take());
+        child.wait().unwrap();
     }
     #[test]
     fn current_token_is_queryable() {

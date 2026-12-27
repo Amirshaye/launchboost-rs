@@ -113,7 +113,12 @@ def verify_restore(ui):
         p = subprocess.Popen([sys.executable,"-c","import sys;sys.stdin.readline()"],stdin=subprocess.PIPE)
         priority=lambda:kernel.GetPriorityClass(c_void_p(int(p._handle)))
         try:
-            poll(lambda:priority()==0x8000, 3)
+            print("priority at creation",priority(),"dashboard",ui.caption(),flush=True)
+            try:
+                poll(lambda:priority()==0x8000, 3)
+            except TimeoutError:
+                print("priority after wait",priority(),"dashboard",ui.caption(),flush=True)
+                raise
             if early: ui.enable(False)
             poll(lambda:priority()==0x20, 2 if early else 7)
             if early:
@@ -192,10 +197,10 @@ root.destroy()
            ("OpenTTD JGR 0.74.0",game_command(game),game.parent)]
     rng=random.Random(SEED)
     report=dict(cpus=os.cpu_count(),seed=SEED,results=[])
-    for count in [0,min(os.cpu_count(),8)]:
+    for count in [min(os.cpu_count(),8),0]:
         with pressure(count,root) as workers, dashboard(gui) as (ui,process):
             if count:
-                # The first pressure context has already removed its own workers.
+                print("CPU workers",len(workers),[times(p)[1] for p in workers],flush=True)
                 verify_restore(ui)
             for name,cmd,cwd in cases:
                 report["results"].append(measure(name,cmd,cwd,ui,process,workers,rng))
