@@ -88,6 +88,19 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
             time.sleep(.025)
         assert marker.read_text().strip()=="done","target did not exit normally"
         marker.unlink()
+    # Generic Adobe readiness/close proxy smoke on an owned synthetic native
+    # fixture only. It never starts Adobe or reads user documents in CI.
+    sys.path.insert(0,str(pathlib.Path(__file__).parent/"tools"))
+    from benchmark_adobe_boost import Probe
+    proxy=Probe()
+    p=subprocess.Popen([str(fixture),"adobe-proxy",str(marker)])
+    hwnd=proxy.ready_proxy(p,"after effects",time.monotonic()+10)
+    close_start=time.monotonic()
+    proxy.close_proxy(p,hwnd,"after effects")
+    assert time.monotonic()-close_start<5,"proxy fixture should close through ordinary WM_CLOSE"
+    assert p.returncode==0 and marker.read_text()=="done"
+    marker.unlink()
+    print("Native application-window proxy fixture completed.",flush=True)
     asset=pathlib.Path(temp)/"selected cache file.bin"
     asset.write_bytes(b"X"*(1024*1024))
     subprocess.run([str(gui),"--self-test-assets",str(fixture),str(asset)],check=True,timeout=30)
@@ -207,6 +220,24 @@ try:
                          (w//20,h//20,2),(w//2,h//2,1)]:
         assert send(hwnd,0x0084,0,point(x+u,y+v))==expected,(u,v,expected)
     capture(hwnd,pathlib.Path("gui-preview.bmp"))
+    # Telemetry is useful even without a selected target; inspect only this
+    # owned dashboard's child controls, and keep the normal preview unchanged.
+    time.sleep(.25)
+    click(118)
+    enum_child=proto(user,"EnumChildWindows",W.BOOL,H,cbtype,W.LPARAM)
+    result=[]
+    @cbtype
+    def read_result(child,param):
+        cls=C.create_unicode_buffer(40);class_name(child,cls,len(cls))
+        if cls.value=="Edit" or cls.value=="EDIT":
+            value=C.create_unicode_buffer(8192)
+            send(child,13,len(value),C.addressof(value))
+            if "Performance Dashboard" in value.value:result.append(value.value)
+        return True
+    enum_child(hwnd,read_result,0)
+    assert len(result)==1 and "Live monitor: running" in result[0] and "Maximum sample gap" in result[0]
+    capture(hwnd,pathlib.Path("gui-telemetry-preview.bmp"))
+
     assert move(hwnd,x+5,y+5,w-10,h-10,True)
     assert frame()==(x+5,y+5,w-10,h-10)
     assert move(hwnd,x,y,w,h,True)

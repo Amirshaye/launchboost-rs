@@ -13,6 +13,7 @@ extern "system" {
     ) -> isize;
     fn ShowWindow(hwnd: isize, command: i32) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
+    fn IsWindow(hwnd: isize) -> i32;
     fn DestroyWindow(hwnd: isize) -> i32;
     fn PeekMessageW(msg:*mut Msg,hwnd:isize,min:u32,max:u32,remove:u32)->i32;
     fn TranslateMessage(msg:*const Msg)->i32;
@@ -25,13 +26,14 @@ fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     let mode = args.get(1).and_then(|s|s.to_str()).unwrap_or("visible");
     let marker = args.get(2).map(std::path::PathBuf::from).unwrap_or_else(||std::env::current_exe().unwrap().with_extension("done"));
-    assert!(matches!(mode, "visible" | "hidden" | "delayed" | "responsive"));
+    assert!(matches!(mode, "visible" | "hidden" | "delayed" | "responsive" | "adobe-proxy"));
     let class = wide("STATIC");
-    let title = wide("LaunchBoost smoke fixture");
+    let adobe_proxy=mode=="adobe-proxy";
+    let title = wide(if adobe_proxy {"Adobe After Effects synthetic smoke fixture"} else {"LaunchBoost smoke fixture"});
     // Built-in STATIC class, top-level window, no initial WS_VISIBLE.
     let hwnd = unsafe {
         CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0x00CF0000,
-            0, 0, 160, 90, 0, 0, 0, std::ptr::null_mut())
+            0, 0, if adobe_proxy {640}else{160}, if adobe_proxy {360}else{90}, 0, 0, 0, std::ptr::null_mut())
     };
     assert_ne!(hwnd, 0, "native fixture failed to create a window");
     assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
@@ -41,10 +43,10 @@ fn main() {
         unsafe { ShowWindow(hwnd, 4); }
         assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
         let standby_fixture=std::env::current_exe().ok().and_then(|p|p.file_stem().map(|n|n=="standby-window")).unwrap_or(false);
-        if mode=="responsive"{
-            let until=Instant::now()+Duration::from_millis(1000);
+        if mode=="responsive"||adobe_proxy{
+            let until=Instant::now()+Duration::from_millis(if adobe_proxy{8000}else{1000});
             let mut msg:Msg=unsafe{std::mem::zeroed()};
-            while Instant::now()<until {
+            while Instant::now()<until && unsafe{IsWindow(hwnd)}!=0 {
                 unsafe{while PeekMessageW(&mut msg,0,0,0,1)!=0{TranslateMessage(&msg);DispatchMessageW(&msg);}}
                 thread::sleep(Duration::from_millis(5));
             }
@@ -52,7 +54,7 @@ fn main() {
     } else {
         thread::sleep(Duration::from_millis(300));
     }
-    assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+    if unsafe{IsWindow(hwnd)}!=0{assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);}
     if args.len()==1 {
         use std::io::Write;
         let mut file=std::fs::OpenOptions::new().create(true).append(true).open(marker).unwrap();

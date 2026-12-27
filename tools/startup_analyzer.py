@@ -22,7 +22,7 @@ ARMS = {
     "warm": "warm", "off": "off", "on": "on", "candidate": "candidate",
     "original": "original", "v029": "original", "v0.2.9": "original",
 }
-CONTEXT_KEYS = ("case", "app", "workload", "workers", "condition", "load", "pressure", "pressure_level", "load_level", "pressure_workers")
+CONTEXT_KEYS = ("readiness_event", "case", "app", "workload", "workers", "condition", "load", "pressure", "pressure_level", "load_level", "pressure_workers")
 CLOCK_KEYS = ("ready_ms", "wall_ms", "launch_ms", "elapsed_ms")
 DISCLAIMER = [
     "This analysis describes observed timings and process activity; it does not identify a causal bottleneck.",
@@ -145,7 +145,7 @@ def containers(report):
 
 
 def declared_status(value):
-    return value if value in ("complete", "in_progress", "incomplete", "failed", "cancelled") else "not_declared"
+    return value if value in ("complete", "pilot", "in_progress", "incomplete", "failed", "cancelled") else "not_declared"
 
 
 def raw_groups(report):
@@ -334,10 +334,14 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
         # interrupted run is still not a complete comparative experiment.
         comparisons = {key: {"status": "unknown_incomplete_or_unclassified_source"}
                        for key in comparisons}
+    if parent_status=="pilot" or group_status=="pilot":
+        comparisons={key:{"status":"diagnostic_pilot_only"} for key in comparisons}
     stats = summarize_phases(phases)
+    event=rows[0].get("readiness_event")
     return {
         "group": ordinal,
         "clock_field": clock,
+        "readiness_event": event if event in ("application-window","photoshop-document") else "not_declared",
         "source_status": group_status,
         "pressure_level": pressure,
         "rows": len(rows),
@@ -350,11 +354,27 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
     }
 
 
+def transition_summary(report):
+    """Retain separately labelled, unpaired transition observations."""
+    rows=report.get("transition_probes",[])
+    if not isinstance(rows,list):return {"rows":0,"invalid":1,"wall_ms":metric([],0)}
+    if len(rows)>MAX_ROWS:raise ValueError("Too many transition probes.")
+    valid=[r for r in rows if isinstance(r,dict) and r.get("kind")=="first-loaded-transition" and row_arm(r)=="off"]
+    return {
+        "rows":len(rows),"invalid":len(rows)-len(valid),
+        "wall_ms":metric([number(r.get("wall_ms"),.001,MAX_MS) for r in valid],len(rows)),
+        "process_lifetime_ms":metric([number(r.get("process_lifetime_ms"),.001,MAX_MS) for r in valid],len(rows)),
+        "observations_by_arm":summarize_observations({"off":valid}) if valid else {},
+    }
+
+
 def analyze(report):
     if not isinstance(report, dict):
         raise ValueError("Expected a JSON report object.")
     source_kind, groups, count, discarded = raw_groups(report)
     source_status = declared_status(report.get("status"))
+    transitions=transition_summary(report)
+    if count+transitions["rows"]>MAX_ROWS:raise ValueError("Too many raw measurements.")
     evidence = [analyze_group(clock, rows, pairs, i, status, source_status, pressure)
                 for i, (clock, rows, pairs, status, pressure) in enumerate(groups, 1)]
     valid_timing = any(phase["elapsed_ms"]["samples"] for group in evidence
@@ -363,7 +383,9 @@ def analyze(report):
         evidence_status = "unknown_no_raw_measurements"
     elif not valid_timing:
         evidence_status = "unknown_no_valid_timings"
-    elif source_status in ("in_progress", "incomplete", "failed", "cancelled") or discarded or any(
+    elif source_status=="pilot":
+        evidence_status="diagnostic_pilot_only"
+    elif source_status in ("in_progress", "incomplete", "failed", "cancelled") or discarded or transitions["invalid"] or any(
             group["unknown_or_conflicting_arm_rows"] or group["source_status"] in
             ("in_progress", "incomplete", "failed", "cancelled") or
             any(phase["elapsed_ms"]["missing_or_invalid"] for phase in group["phases"].values()) or
@@ -377,6 +399,7 @@ def analyze(report):
         "source_shape": source_kind,
         "source_status": source_status,
         "raw_rows": count,
+        "unpaired_transition_probes": transitions,
         "discarded_records_or_blocks": discarded,
         "evidence_status": evidence_status,
         "groups": evidence,

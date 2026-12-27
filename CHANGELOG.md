@@ -1,5 +1,11 @@
 # LaunchBoost RS changelog
 
+## 0.3.1-rc.1 (development candidate)
+
+- Add explicit After Effects/Premiere responsive application-window pilots; retain Photoshop synthetic-document readiness. Native fixture verifies ordinary owned close, not Adobe readiness.
+- Preserve unpaired transition observations separately in sanitized reports and prevent single pilot comparisons from being presented as measured savings.
+- Display current monitor scan, timing, contention, guard and lease counts in Telemetry even without a selected application. No speed percentage inferred.
+
 ## 0.3.0 — feature preview
 
 The first numbered preview after v0.2.9 includes the feature foundation and

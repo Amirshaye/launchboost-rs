@@ -278,13 +278,16 @@ mod win {
             if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None;}
             Some((st.controls,st.selected.clone(),!st.exit_mode))});
         let Some((c,path,window))=data else{return};
-        let Some(path)=path else{text(c.result,"Performance Dashboard: choose an application to view matching local benchmark history.");return};
+        let live=LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.status().session_summary()))
+            .unwrap_or_else(||"Live monitor: off. No current monitor counters.".into());
+        let header=format!("Performance Dashboard · local session\r\n{live}\r\n\r\n");
+        let Some(path)=path else{text(c.result,&format!("{header}Choose an application to view matching local benchmark history."));return};
         let result=request(c,path,Action::Measure,window,None).and_then(|r|r.calibration_identity())
             .and_then(|id|launchboost::learning::Bank::local().and_then(|bank|bank.history(id)).map_err(|e|e.to_string()));
         match result{
-            Ok(rows) if rows.is_empty()=>text(c.result,"Performance Dashboard: no local history for these settings. Enable Auto Learn and complete a paired calibration."),
+            Ok(rows) if rows.is_empty()=>text(c.result,&format!("{header}No local paired history for these settings. Enable Auto Learn and complete a paired calibration.")),
             Ok(rows)=>{
-                let mut out=String::from("Performance Dashboard · local paired evidence\r\nNewest first; includes preparation time. No user paths.\r\n");
+                let mut out=format!("{header}Local paired evidence — newest first; includes preparation time. No user paths.\r\n");
                 let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_secs());
                 for (i,entry) in rows.into_iter().enumerate(){
                     let age=now.and_then(|t|t.checked_sub(entry.recorded_unix_secs)).map(|d|format!("{} h ago",d/3600)).unwrap_or("time unknown".into());
@@ -295,7 +298,7 @@ mod win {
                 }
                 text(c.result,&out);
             }
-            Err(e)=>text(c.result,&format!("Performance history unavailable: {e}")),
+            Err(e)=>text(c.result,&format!("{header}Performance history unavailable: {e}")),
         }
     }
     fn begin_calibration() {
@@ -894,7 +897,7 @@ mod win {
                         let history_ok=if learning_test{
                             unsafe{SendMessageW(hwnd,WM_COMMAND,118,0);}
                             let shown=get_text(c.result);
-                            shown.contains("Performance Dashboard")&&shown.contains("Normal ")&&shown.contains("Median paired saving")
+                            shown.contains("Performance Dashboard")&&shown.contains("Live monitor:")&&shown.contains("Normal ")&&shown.contains("Median paired saving")
                         }else{true};
                         if previous&&restored&&history_ok{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
                         else{unsafe{PostQuitMessage(1);}}

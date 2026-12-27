@@ -62,6 +62,24 @@ class StartupAnalyzer(unittest.TestCase):
             comparison = result["groups"][0]["comparisons"]["off_vs_on"]
             self.assertNotIn("median_paired_saving_pct", comparison)
 
+    def test_pilot_never_claims_paired_savings(self):
+        r=analyzer.analyze(dict(status="pilot",rows=[sample(0,"off"),sample(0,"candidate",50)]))
+        self.assertEqual(r["evidence_status"],"diagnostic_pilot_only")
+        self.assertEqual(r["groups"][0]["comparisons"]["off_vs_candidate"],{"status":"diagnostic_pilot_only"})
+    def test_readiness_scope_and_transition_kept_separate(self):
+        rows=[sample(0,"off",100,readiness_event="application-window"),
+              sample(0,"candidate",90,readiness_event="application-window"),
+              sample(0,"off",100,readiness_event="photoshop-document"),
+              sample(0,"candidate",50,readiness_event="photoshop-document")]
+        transition=dict(kind="first-loaded-transition",enabled=False,wall_ms=6000,process_lifetime_ms=5900,
+                        priority_samples=1,target_above_normal_samples=0,private_path="secret")
+        result=analyzer.analyze(dict(status="complete",pairs=1,rows=rows,transition_probes=[transition]))
+        self.assertEqual(len(result["groups"]),2)
+        self.assertEqual(result["groups"][0]["readiness_event"],"application-window")
+        self.assertEqual(result["groups"][0]["comparisons"]["off_vs_candidate"]["median_paired_saving_pct"],10)
+        self.assertEqual(result["unpaired_transition_probes"]["wall_ms"]["median"],6000)
+        self.assertEqual(result["raw_rows"],4)
+        self.assertNotIn("secret",json.dumps(result))
     def test_unknown_arm_no_data_is_not_success(self):
         report = analyzer.analyze(dict(rows=[dict(pair=0, mode="unknown", ready_ms=100)]))
         self.assertEqual(report["evidence_status"], "unknown_no_valid_timings")

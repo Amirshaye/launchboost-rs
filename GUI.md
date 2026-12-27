@@ -126,3 +126,13 @@ window to respond consistently for at least 200 ms. It is an improved generic
 proxy, not proof of document readiness. Use the same mode for every paired
 trial; changing it invalidates reused evidence. Adobe-specific tests retain
 their stronger requested-document marker.
+
+### Live session telemetry (development)
+
+Click Telemetry without selecting an application to inspect the active
+monitor's local-only session counters: total/active leases, actual process
+snapshot count, errors, busy and Render Guard ticks, late sample count, and
+maximum sample gap and scan duration in milliseconds. These are counts and
+wall-clock intervals, not startup savings. Selecting an application also
+shows matching local paired calibration history. Closing/restarting the
+monitor resets session counters.

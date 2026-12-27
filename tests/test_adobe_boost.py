@@ -21,3 +21,15 @@ class ComparisonTest(unittest.TestCase):
         self.assertIsNone(bench.system_cpu_pct((100,100),(99,200)))
         self.assertIsNone(bench.system_cpu_pct((100,100),(100,99)))
         self.assertIsNone(bench.system_cpu_pct((100,100),(300,200)))
+
+    def test_application_mode_is_explicit_and_limited(self):
+        self.assertEqual(bench.app_readiness(Path("AfterFX.exe"),"application-window"),"after effects")
+        self.assertEqual(bench.app_readiness(Path("Adobe Premiere Pro.exe"),"application-window"),"premiere pro")
+        self.assertEqual(bench.app_readiness(Path("Photoshop.exe"),"photoshop-document"),"photoshop")
+        for path,mode in [("AfterFX.exe","photoshop-document"),("Photoshop.exe","application-window"),("Other.exe","application-window")]:
+            with self.assertRaises(ValueError):bench.app_readiness(Path(path),mode)
+    def test_window_proxy_refuses_obvious_splash_and_dialog(self):
+        self.assertTrue(bench.proxy_window_title("Adobe After Effects 2025","AE_CApplication","after effects"))
+        self.assertFalse(bench.proxy_window_title("Adobe After Effects Splash","AE_CApplication","after effects"))
+        self.assertFalse(bench.proxy_window_title("Adobe After Effects","SplashScreen","after effects"))
+        self.assertFalse(bench.proxy_window_title("Adobe After Effects 2025","#32770","after effects"))

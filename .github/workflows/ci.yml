@@ -54,6 +54,7 @@ jobs:
             target/release/launchboost.exe
             target/release/launchboost-gui.exe
             gui-preview.bmp
+            gui-telemetry-preview.bmp
             gui-measured-preview.bmp
             gui-maximized-preview.bmp
             benchmarks/

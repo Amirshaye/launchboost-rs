@@ -130,3 +130,19 @@ first loaded **OFF** workload is recorded in `transition_probes` before the
 balanced comparison begins. It is not discarded or reported as a paired
 result. This measurement is different from the normal comparison, which
 includes the first loaded trial; retain both results and label them separately.
+
+### Additional Adobe application-window pilots (development)
+
+The existing Photoshop synthetic-document readiness test stays the default.
+For After Effects or Premiere Pro, use the same three-arm runner with
+`--readiness application-window` and an exact supported installed executable.
+This recognizes a unique, enabled, non-minimized, ownerless titled window
+that responds repeatedly; it refuses obvious splash/dialog classes and
+aborts if the window or owned process identity changes. It is an **application
+window proxy**, not editing-ready or document-ready evidence. The test
+starts without a document and uses ordinary WM_CLOSE only for its verified
+own window; if the app does not close normally, stop and inspect, never force
+terminate. Close all Adobe editors and Media Encoder first. The pilot has no
+paired savings claim; the analyzer treats pilot results as diagnostic only.
+Separately recorded first-loaded transition probes are visible in sanitized
+output without being included in matched pairs.

@@ -249,6 +249,17 @@ impl Drop for Lease {
 pub struct Stats {
     pub active: usize, pub boosted: u64, pub scans: u64, pub errors: u64,
     pub busy: bool, pub running: bool, pub render_guard: bool,
+    pub ticks: u64, pub busy_ticks: u64, pub guarded_ticks: u64,
+    pub delayed_samples: u64, pub max_sample_gap_ms: u64, pub max_scan_ms: u64,
+    pub uptime_ms: u64,
+}
+impl Stats {
+    pub fn session_summary(self)->String{
+        format!("Live monitor: {} | {:.1}s observed\r\n{} active / {} total priority leases | {} scan(s) | {} error(s)\r\n{} CPU samples, {} busy, {} render-guarded; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms\r\nCounts and wall-time intervals, not a measured launch speedup.",
+            if self.running{"running"}else{"stopped"},self.uptime_ms as f64/1000.,
+            self.active,self.boosted,self.scans,self.errors,self.ticks,self.busy_ticks,self.guarded_ticks,
+            self.delayed_samples,self.max_sample_gap_ms,self.max_scan_ms)
+    }
 }
 struct Watch {
     account: (u64,u32,u32),
@@ -338,7 +349,13 @@ impl Watch {
     fn tick(&mut self, loaded:bool, learning:bool) {
         let now = Instant::now();
         self.stats.busy=loaded;
-        let snapshot=if loaded {processes()} else {None};
+        if loaded{self.stats.busy_ticks=self.stats.busy_ticks.saturating_add(1);}
+        let snapshot=if loaded {
+            let start=Instant::now();
+            let result=processes();
+            self.stats.max_scan_ms=self.stats.max_scan_ms.max(start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+            result
+        } else {None};
         if loaded {
             if let Some(list)=snapshot.as_ref() {
                 self.stats.scans+=1;
@@ -351,6 +368,7 @@ impl Watch {
         }
         let guarded=loaded && self.render_guard.active(now);
         self.stats.render_guard=guarded;
+        if guarded{self.stats.guarded_ticks=self.stats.guarded_ticks.saturating_add(1);}
         // A failed process snapshot also fails closed for lease extension.
         let safe_to_boost=loaded && !guarded && snapshot.is_some() && now.elapsed()<=Duration::from_millis(250);
         self.leases.retain_mut(|lease| {
@@ -414,12 +432,20 @@ impl Monitor {
             let start=Instant::now();
             let mut gate=live_policy::PressureGate::default();
             gate.update(Duration::ZERO,Some(initial));
+            let mut last_sample=Duration::ZERO;
             loop {
                 let wait=if watch.stats.busy {50} else {160};
                 if !matches!(rx.recv_timeout(Duration::from_millis(wait)),Err(mpsc::RecvTimeoutError::Timeout)) {break;}
                 let sample=usage();
+                let now=start.elapsed();
+                let gap=now.saturating_sub(last_sample);
+                last_sample=now;
+                watch.stats.ticks=watch.stats.ticks.saturating_add(1);
+                watch.stats.uptime_ms=now.as_millis().min(u128::from(u64::MAX)) as u64;
+                watch.stats.max_sample_gap_ms=watch.stats.max_sample_gap_ms.max(gap.as_millis().min(u128::from(u64::MAX)) as u64);
+                if gap>Duration::from_millis(500){watch.stats.delayed_samples=watch.stats.delayed_samples.saturating_add(1);}
                 if sample.is_none(){watch.stats.errors=watch.stats.errors.saturating_add(1);}
-                watch.tick(gate.update(start.elapsed(),sample),learn.load(Ordering::Relaxed));
+                watch.tick(gate.update(now,sample),learn.load(Ordering::Relaxed));
                 if std::mem::take(&mut watch.usage_changed) {
                     if let Ok(mut list)=observed.lock(){*list=watch.usage_history.summary();}
                 }
@@ -435,6 +461,8 @@ impl Monitor {
             watch.stats.active=watch.leases.len();
             watch.stats.errors=watch.stats.errors.saturating_add(watch.stats.active as u64);
             watch.stats.running=false;
+            watch.stats.uptime_ms=start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+            if let Ok(mut out)=state.lock(){*out=watch.stats;}
             watch.stats
         }).map_err(|_|"Could not start Live Boost.")?;
         Ok(Self{stats,stop,thread:Some(worker),learning,suggestions})
@@ -469,6 +497,15 @@ mod tests {
         assert!(busy((100,200),(135,300)));
         assert!(!busy((100,200),(136,300)));
         assert!(!busy((100,200),(100,200)));
+    }
+    #[test]
+    fn session_summary_reports_observed_counters_not_savings() {
+        let s=Stats{running:true,ticks:9,busy_ticks:4,guarded_ticks:2,delayed_samples:1,
+            max_sample_gap_ms:550,max_scan_ms:17,uptime_ms:2000,..Stats::default()};
+        let text=s.session_summary();
+        assert!(text.contains("9 CPU samples, 4 busy, 2 render-guarded"));
+        assert!(text.contains("Maximum sample gap 550 ms | Maximum scan time 17 ms"));
+        assert!(text.contains("not a measured launch speedup"));
     }
     #[test]
     fn controlled_priority_roundtrip() {
