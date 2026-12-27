@@ -248,7 +248,15 @@ pub fn load_local(path:&Path,root:&Path)->io::Result<Profile>{
 pub enum Stop { Complete, Budget, Deadline, Busy, Unsupported, NoBudget, Stale, ReadError, Cancelled }
 #[derive(Debug)]
 pub struct Report { pub files:usize, pub bytes:u64, pub elapsed:Duration, pub budget:u64, pub stop:Stop }
-impl Report { fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete}} }
+impl Report {
+    fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete}}
+    /// Local machine-readable preparation observation. Deliberately excludes
+    /// paths and never substitutes bytes read for cached pages or speedup.
+    pub fn to_json(&self)->String {
+        format!("{{\"stop\":\"{:?}\",\"files\":{},\"bytes_read\":{},\"effective_budget_bytes\":{},\"elapsed_ms\":{:.3}}}",
+            self.stop,self.files,self.bytes,self.budget,self.elapsed.as_secs_f64()*1000.)
+    }
+}
 
 #[cfg(any(windows,test))]
 fn credible_idle(now:u32, input:u32)->bool {
@@ -584,6 +592,10 @@ mod tests {
         fn file(&self,name:&str,size:usize)->PathBuf {let p=self.0.join(name);fs::write(&p,vec![42u8;size]).unwrap();p}
     }
     impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test] fn preparation_json_is_observed_data_only(){
+        let r=Report{files:2,bytes:512,elapsed:Duration::from_micros(1234),budget:600,stop:Stop::Budget};
+        assert_eq!(r.to_json(),r#"{"stop":"Budget","files":2,"bytes_read":512,"effective_budget_bytes":600,"elapsed_ms":1.234}"#);
+    }
     #[test] fn idle_wrap_and_resource_reserve_fail_closed(){
         assert!(!credible_idle(10000,11000));
         assert!(credible_idle(70_000,0));

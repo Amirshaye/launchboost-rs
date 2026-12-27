@@ -54,3 +54,10 @@ Background preparation remains bounded, cancellable, and opt-in.
 Microsoft's [file caching hint explanation](https://devblogs.microsoft.com/oldnewthing/20120120-00/?p=8493%2F)
 describes the Windows 7 heuristics explicitly as non-contractual; it is the
 motivation for testing this change, not evidence of a current Adobe speedup.
+
+For automated local experiments, the new explicit `warm-for` subcommand
+requires the intended executable in addition to the approved installation and
+private profile. It refuses a mismatch and prints a JSON observation with
+stop reason, files, read bytes, effective budget, and preparation milliseconds.
+A Busy/zero-byte result is not successful warming. The output contains no
+private paths, no claim of cached pages, and no inferred launch improvement.
