@@ -19,8 +19,8 @@ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
 
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
-    let mode = args[1].to_str().unwrap();
-    let marker = &args[2];
+    let mode = args.get(1).and_then(|s|s.to_str()).unwrap_or("visible");
+    let marker = args.get(2).map(std::path::PathBuf::from).unwrap_or_else(||std::env::current_exe().unwrap().with_extension("done"));
     assert!(matches!(mode, "visible" | "hidden" | "delayed"));
     let class = wide("STATIC");
     let title = wide("LaunchBoost smoke fixture");

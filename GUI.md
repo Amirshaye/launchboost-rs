@@ -4,7 +4,7 @@ The Windows desktop executable `launchboost-gui.exe` is a native front end
 to the same launch-measurement engine used by the CLI. It does not require
 Python, admin elevation, a browser, or additional runtime packages.
 
-This feature is in development; the v0.2.2 portable download is CLI-only.
+The v0.2.2 portable download is CLI-only. The v0.2.3 package is being tested with both executables.
 
 ## Build from source
 
@@ -36,6 +36,8 @@ advanced configuration; the desktop interface intentionally starts simple.
 On Windows, `launchboost-gui.exe --self-test` opens a temporary actual window,
 exercises the prepare-only button with its own executable, validates reported
 result and enabled controls, then exits. It does not start a target application.
+
+The Windows CI additionally tests all three actions using an isolated native fixture, checks control bounds, and captures only its own app window for visual review.
 
 The tests do not establish full accessibility, visual quality on every DPI,
 or a speed improvement. Those require further testing on actual PCs.

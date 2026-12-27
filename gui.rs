@@ -57,6 +57,9 @@ mod win {
         fn SetFocus(hwnd:Handle)->Handle;
         fn LoadCursorW(instance:Handle,name:*const u16)->Handle;
         fn AdjustWindowRectEx(rect:*mut Rect,style:u32,menu:i32,exstyle:u32)->i32;
+        fn GetClientRect(hwnd:Handle,rect:*mut Rect)->i32;
+        fn GetWindowRect(hwnd:Handle,rect:*mut Rect)->i32;
+        fn ClientToScreen(hwnd:Handle,point:*mut Point)->i32;
         fn SetProcessDPIAware()->i32;
         fn GetDpiForSystem()->u32;
     }
@@ -94,7 +97,7 @@ mod win {
     struct Controls { path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,result:Handle }
     struct State {
         controls:Controls,selected:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
-        self_test:bool,test_start:Instant,
+        self_test:Option<Action>,test_start:Instant,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
     fn wide(s:&str)->Vec<u16>{ s.encode_utf16().chain(Some(0)).collect() }
@@ -113,6 +116,18 @@ mod win {
     fn set_busy(c:Controls,busy:bool,has_path:bool) {
         enable(c.browse,!busy);enable(c.exit,!busy);
         for h in [c.measure,c.warm,c.prepare] {enable(h,!busy&&has_path);}
+    }
+    fn layout_fits(hwnd:Handle,children:&[Handle])->bool {
+        let mut client=Rect{left:0,top:0,right:0,bottom:0};
+        let mut origin=Point{x:0,y:0};
+        if unsafe{GetClientRect(hwnd,&mut client)}==0 || unsafe{ClientToScreen(hwnd,&mut origin)}==0{return false;}
+        children.iter().all(|child|{
+            let mut r=Rect{left:0,top:0,right:0,bottom:0};
+            (unsafe{GetWindowRect(*child,&mut r)})!=0 &&
+                r.left>=origin.x && r.top>=origin.y &&
+                r.right<=origin.x+client.right && r.bottom<=origin.y+client.bottom &&
+                r.right>r.left && r.bottom>r.top
+        })
     }
     fn pick(owner:Handle)->Result<Option<PathBuf>,String>{
         let mut file=vec![0u16;32768];
@@ -168,17 +183,22 @@ mod win {
             Some((st.controls,st.self_test,result))
         });
         if let Some((c,self_test,result))=completed {
-            let test_pass=result.as_ref().map(|r|r.launch_elapsed.is_none()&&matches!(r.status,engine::LaunchStatus::Prepared|engine::LaunchStatus::NoFilesPrepared)).unwrap_or(false);
+            let test_pass=result.as_ref().map(|r|match self_test {
+                Some(Action::PrepareOnly)=>r.launch_elapsed.is_none()&&r.warm_requested&&matches!(r.status,engine::LaunchStatus::Prepared|engine::LaunchStatus::NoFilesPrepared),
+                Some(Action::Measure)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&!r.warm_requested,
+                Some(Action::PrepareAndLaunch)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&r.warm_requested,
+                None=>false,
+            }).unwrap_or(false);
             text(c.result,&result.map(|r|gui_model::summary(&r)).unwrap_or_else(|e|e));set_busy(c,false,true);
-            if self_test {
+            if let Some(action)=self_test {
                 // Verify the actual visible result control and re-enabled actions.
                 let shown=get_text(c.result);
-                let ui_ok=shown.contains("Launch: Not measured") && shown.contains("Total:") &&
+                let ui_ok=shown.contains("Total:") && (shown.contains("Launch: Not measured")== (action==Action::PrepareOnly)) &&
                     [c.measure,c.warm,c.prepare,c.browse].iter().all(|h|unsafe{IsWindowEnabled(*h)}!=0);
                 unsafe{KillTimer(hwnd,1);PostQuitMessage(if test_pass&&ui_ok{0}else{1});}
             }
         } else {
-            let expired=STATE.with(|s|s.borrow().as_ref().map(|st|st.self_test&&st.test_start.elapsed()>Duration::from_secs(15)).unwrap_or(false));
+            let expired=STATE.with(|s|s.borrow().as_ref().map(|st|st.self_test.is_some()&&st.test_start.elapsed()>Duration::from_secs(15)).unwrap_or(false));
             if expired {unsafe{PostQuitMessage(1);}}
         }
     }
@@ -226,8 +246,13 @@ mod win {
     }
     pub fn run()->i32 {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
-        let self_test=args.len()==1&&args[0]=="--self-test";
-        if !args.is_empty()&&!self_test{return 2}
+        let (self_test,test_path)=match args.as_slice(){
+            []=>(None,None),
+            [flag] if flag=="--self-test"=>(Some(Action::PrepareOnly),std::env::current_exe().ok()),
+            [flag,path] if flag=="--self-test-measure"=>(Some(Action::Measure),Some(PathBuf::from(path))),
+            [flag,path] if flag=="--self-test-warm"=>(Some(Action::PrepareAndLaunch),Some(PathBuf::from(path))),
+            _=>return 2,
+        };
         unsafe{SetProcessDPIAware();}
         let dpi=unsafe{GetDpiForSystem()}.clamp(96,480) as i32;
         let inst=unsafe{GetModuleHandleW(null())};
@@ -257,7 +282,8 @@ mod win {
         let prepare=l.child("BUTTON","Prepare only",WS_TABSTOP,(452,202,204,38),ID_PREPARE,false);
         let label_result=l.child("STATIC","Result",0,(24,256,620,20),0,false);
         let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_BORDER|WS_TABSTOP|0x00200000|0x0800|0x0004|0x0040,(24,278,632,130),0,false);
-        if [heading,subtitle,label,path,browse,exit,measure,warm,prepare,label_result,result].contains(&0){
+        let children=[heading,subtitle,label,path,browse,exit,measure,warm,prepare,label_result,result];
+        if children.contains(&0)||(self_test.is_some()&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
         let c=Controls{path,browse,measure,warm,prepare,exit,result};
@@ -265,14 +291,15 @@ mod win {
         set_busy(c,false,false);
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
-        if self_test {
-            if let Ok(path)=std::env::current_exe(){
+        if let Some(action)=self_test {
+            if let Some(path)=test_path {
                 if [c.measure,c.warm,c.prepare].iter().any(|h|unsafe{IsWindowEnabled(*h)}!=0){return 1}
                 selected_text(c.path,&path);
                 STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);}});
                 set_busy(c,false,true);
                 // Routed through the real BUTTON control and WM_COMMAND handler.
-                unsafe{SendMessageW(c.prepare,BM_CLICK,0,0);}
+                let action_button=match action{Action::PrepareOnly=>c.prepare,Action::Measure=>c.measure,Action::PrepareAndLaunch=>c.warm};
+                unsafe{SendMessageW(action_button,BM_CLICK,0,0);}
                 if [c.browse,c.measure,c.warm,c.prepare].iter().any(|h|unsafe{IsWindowEnabled(*h)}!=0){return 1}
             } else {unsafe{PostQuitMessage(1);}}
         }
