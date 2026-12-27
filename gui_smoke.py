@@ -6,6 +6,7 @@ import pathlib, struct, subprocess, sys, tempfile, time
 gui=pathlib.Path(sys.argv[1]).resolve()
 fixture_src=pathlib.Path(__file__).parent/"tests"/"fixtures"/"windows_window.rs"
 subprocess.run([str(gui),"--self-test"],check=True,timeout=30)
+subprocess.run([str(gui),"--self-test-guided-controls"],check=True,timeout=30)
 with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
     fixture=pathlib.Path(temp)/"test-window.exe"
     subprocess.run(["rustc","--edition=2021",str(fixture_src),"-o",str(fixture)],check=True,timeout=60)
@@ -14,10 +15,13 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
         subprocess.run([str(gui),mode,str(fixture)],check=True,timeout=30)
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
-            if marker.exists() and marker.read_text()=="done": break
+            if marker.exists() and marker.read_text().strip()=="done": break
             time.sleep(.025)
-        assert marker.read_text()=="done","target did not exit normally"
+        assert marker.read_text().strip()=="done","target did not exit normally"
         marker.unlink()
+    subprocess.run([str(gui),"--self-test-guided",str(fixture)],check=True,timeout=100)
+    assert marker.read_text().splitlines()==["done"]*16,"guided trials did not naturally finish"
+    marker.unlink()
     # The marker is written immediately before natural process exit.
     deadline=time.monotonic()+5
     while True:

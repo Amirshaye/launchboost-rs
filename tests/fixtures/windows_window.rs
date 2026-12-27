@@ -41,5 +41,11 @@ fn main() {
         thread::sleep(Duration::from_millis(300));
     }
     assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
-    std::fs::write(marker, b"done").unwrap();
+    if args.len()==1 {
+        use std::io::Write;
+        let mut file=std::fs::OpenOptions::new().create(true).append(true).open(marker).unwrap();
+        writeln!(file,"done").unwrap();
+    } else {
+        std::fs::write(marker,b"done").unwrap();
+    }
 }

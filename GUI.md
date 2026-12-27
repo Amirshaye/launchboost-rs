@@ -27,6 +27,8 @@ selected executable's parent as its working directory.
 The first visible window is not necessarily full application readiness. Close
 the target yourself between independent trials; the tool never kills your app.
 Compare total time, not only the launch segment. Cache preparation may be slower.
+The guided benchmark performs eight alternating pairs only after each explicit Next click. Close the target fully before the next trial; the tool reports the median **total** improvement and recommends normal launch when benefit is not established. Cancel never creates a profile.
+
 The CLI remains available for assets, arguments, calibrated policies and
 advanced configuration; the desktop interface intentionally starts simple.
 

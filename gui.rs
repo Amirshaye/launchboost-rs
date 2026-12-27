@@ -9,7 +9,7 @@ fn main() { std::process::exit(win::run()); }
 
 #[cfg(windows)]
 mod win {
-    use launchboost::{engine,gui_model::{self,Action,Request}};
+    use launchboost::{engine,guided::{GuidedCalibration,DEFAULT_PAIRS},gui_model::{self,Action,Request}};
     use std::{cell::RefCell,ffi::{c_void,OsString},mem::{size_of,zeroed},os::windows::ffi::{OsStrExt,OsStringExt},path::PathBuf,ptr::{null,null_mut},sync::mpsc::{self,Receiver,TryRecvError},thread,time::{Duration,Instant}};
     type Handle = isize;
     type WndProc = extern "system" fn(Handle,u32,usize,isize)->isize;
@@ -110,11 +110,15 @@ mod win {
     const ID_MEASURE:usize=101;
     const ID_WARM:usize=102;
     const ID_PREPARE:usize=103;
+    const ID_CALIBRATE:usize=105;
+    const ID_NEXT:usize=106;
+    const ID_FINISH:usize=107;
 
     #[derive(Clone,Copy)]
-    struct Controls { heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,result:Handle }
+    struct Controls { heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle }
     struct State {
         controls:Controls,selected:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
+        calibration:Option<GuidedCalibration>,calibration_window:bool,guided_test_marker:Option<PathBuf>,
         self_test:Option<Action>,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
@@ -131,9 +135,59 @@ mod win {
         String::from_utf16_lossy(&w[..read])
     }
     fn enable(hwnd:Handle,on:bool){unsafe{EnableWindow(hwnd,i32::from(on));}}
-    fn set_busy(c:Controls,busy:bool,has_path:bool) {
-        enable(c.browse,!busy);enable(c.exit,!busy);
-        for h in [c.measure,c.warm,c.prepare] {enable(h,!busy&&has_path);}
+    fn refresh_controls() {
+        let data=STATE.with(|s|{
+            let guard=s.borrow();let state=guard.as_ref()?;
+            let active=state.calibration.is_some();
+            let next=state.calibration.as_ref().and_then(GuidedCalibration::next_action);
+            Some((state.controls,state.worker.is_some(),state.selected.is_some(),active,next))
+        });
+        if let Some((c,busy,has_path,active,next))=data {
+            enable(c.browse,!busy&&!active);enable(c.exit,!busy&&!active);
+            for h in [c.measure,c.warm,c.prepare,c.calibrate] {enable(h,!busy&&has_path&&!active);}
+            enable(c.next,!busy&&next.is_some());
+            enable(c.finish,!busy&&active);
+            text(c.finish,if active&&next.is_none(){"Finish"}else{"Cancel"});
+            text(c.next,match next {
+                Some(Action::Measure)=>"Next: normal launch",
+                Some(Action::PrepareAndLaunch)=>"Next: prepare + launch",
+                _=>"Next trial",
+            });
+        }
+    }
+    fn calibration_summary(cal:&GuidedCalibration)->String {
+        if let Some(d)=cal.decision() {
+            format!("Calibration complete: {} paired trials.\r\nMedian total saving: {:.1} ms ({:.1}%). Wins: {}/{}.\r\n{}",
+                d.pairs,d.median_saving_ms,d.median_saving_pct,d.wins,d.pairs,
+                if d.enable{"Preparation showed meaningful benefit in these trials."}else{"Normal launch is recommended; benefit was not established."})
+        } else {
+            format!("{} of {} pairs complete (trial {} of {}).\r\nClose the target completely yourself, then click Next. Nothing starts automatically.",
+                cal.completed_pairs(),cal.target_pairs(),cal.trial_count()+1,cal.target_pairs()*2)
+        }
+    }
+    fn begin_calibration() {
+        let controls=STATE.with(|s|s.borrow().as_ref().filter(|st|st.selected.is_some()&&st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));
+        let Some(c)=controls else{return};
+        let window=unsafe{SendMessageW(c.exit,BM_GETCHECK,0,0)}!=1;
+        let Ok(cal)=GuidedCalibration::new(DEFAULT_PAIRS,window) else{return};
+        let message=calibration_summary(&cal);
+        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.calibration=Some(cal);st.calibration_window=window;});
+        refresh_controls();text(c.progress,"0 / 8 pairs");text(c.result,&message);
+    }
+    fn finish_calibration() {
+        let finished=STATE.with(|s|{
+            let mut guard=s.borrow_mut();let st=guard.as_mut()?;
+            if st.worker.is_some(){return None}
+            let mut cal=st.calibration.take()?;
+            let completed=cal.decision().is_some();
+            let message=if completed{calibration_summary(&cal)}else{cal.cancel();format!("Calibration cancelled after {} complete pairs. No policy was created.",cal.completed_pairs())};
+            Some((st.controls,message))
+        });
+        if let Some((c,msg))=finished{refresh_controls();text(c.progress,"No active calibration");text(c.result,&msg);}
+    }
+    fn next_calibration() {
+        let action=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()).and_then(|st|st.calibration.as_ref()).and_then(GuidedCalibration::next_action));
+        if let Some(action)=action{launch(action,true);}
     }
     fn layout_fits(hwnd:Handle,children:&[Handle])->bool {
         let mut client=Rect{left:0,top:0,right:0,bottom:0};
@@ -165,27 +219,30 @@ mod win {
         let error=unsafe{CommDlgExtendedError()};
         if error==0 {Ok(None)} else {Err(format!("File picker failed (code {error})."))}
     }
-    fn launch(action:Action) {
+    fn launch(action:Action,guided:bool) {
         let info=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
             if st.worker.is_some(){return None}
-            Some((st.controls,st.selected.clone()?))
+            if guided {
+                if st.calibration.as_ref().and_then(GuidedCalibration::next_action)!=Some(action){return None}
+            } else if st.calibration.is_some(){return None}
+            Some((st.controls,st.selected.clone()?,if guided{Some(st.calibration_window)}else{None}))
         });
-        let Some((c,path))=info else{return};
-        let window_mode=unsafe{SendMessageW(c.exit,BM_GETCHECK,0,0)}!=1;
+        let Some((c,path,frozen_window))=info else{return};
+        let window_mode=frozen_window.unwrap_or_else(||unsafe{SendMessageW(c.exit,BM_GETCHECK,0,0)}!=1);
         let request=Request{working_directory:path.parent().map(|p|p.to_path_buf()),executable:path,
             action,window_mode,timeout_ms:60000};
         let config=match request.config(){Ok(v)=>v,Err(e)=>{text(c.result,&e);return;}};
         let (tx,rx)=mpsc::channel();
         STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=Some(rx);}});
-        set_busy(c,true,true);
+        refresh_controls();
         text(c.result,match action{Action::Measure=>"Measuring normal launch…",Action::PrepareAndLaunch=>"Preparing cache and measuring launch…",Action::PrepareOnly=>"Preparing selected file without launching…"});
         // The UI never waits on target processes; the engine never terminates them.
         match thread::Builder::new().name("launchboost-worker".into()).spawn(move||{let _=tx.send(engine::execute(config));}){
             Ok(_)=>{},
             Err(e)=>{
                 STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=None;}});
-                text(c.result,&format!("Could not start worker: {e}"));set_busy(c,false,true);
+                text(c.result,&format!("Could not start worker: {e}"));refresh_controls();
             }
         }
     }
@@ -207,7 +264,25 @@ mod win {
                 Some(Action::PrepareAndLaunch)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&r.warm_requested,
                 None=>false,
             }).unwrap_or(false);
-            text(c.result,&result.map(|r|gui_model::summary(&r)).unwrap_or_else(|e|e));set_busy(c,false,true);
+            let mut message=result.as_ref().map(gui_model::summary).unwrap_or_else(|e|e.clone());
+            let calibrated=STATE.with(|s|{
+                let mut guard=s.borrow_mut();let st=guard.as_mut()?;
+                let cal=st.calibration.as_mut()?;
+                let feedback=match &result {
+                    Ok(r)=>cal.record(r).err().map(str::to_owned),
+                    Err(e)=>Some(e.clone()),
+                };
+                Some((format!("{} / {} pairs",cal.completed_pairs(),cal.target_pairs()),calibration_summary(cal),feedback))
+            });
+            let guided_failed=STATE.with(|s|s.borrow().as_ref().map(|st|st.guided_test_marker.is_some()).unwrap_or(false))&&
+                calibrated.as_ref().map(|(_,_,feedback)|feedback.is_some()).unwrap_or(true);
+            if guided_failed{unsafe{PostQuitMessage(1);}}
+            if let Some((progress,summary,feedback))=calibrated{
+                if let Some(error)=feedback{message.push_str(&format!("\r\n{error}"));}
+                message.push_str(&format!("\r\n\r\n{summary}"));
+                text(c.progress,&progress);
+            }
+            text(c.result,&message);refresh_controls();
             if let Some(action)=self_test {
                 // Verify the actual visible result control and re-enabled actions.
                 let shown=get_text(c.result);
@@ -216,8 +291,25 @@ mod win {
                 unsafe{KillTimer(hwnd,1);PostQuitMessage(if test_pass&&ui_ok{0}else{1});}
             }
         } else {
-            let expired=STATE.with(|s|s.borrow().as_ref().map(|st|st.self_test.is_some()&&st.test_start.elapsed()>Duration::from_secs(15)).unwrap_or(false));
-            if expired {unsafe{PostQuitMessage(1);}}
+            let expired=STATE.with(|s|s.borrow().as_ref().map(|st|
+                (st.self_test.is_some()&&st.test_start.elapsed()>Duration::from_secs(15)) ||
+                (st.guided_test_marker.is_some()&&st.test_start.elapsed()>Duration::from_secs(90))).unwrap_or(false));
+            if expired {unsafe{PostQuitMessage(1);}return;}
+            // Only the explicit CI fixture mode advances automatically after the
+            // fixture's natural completion marker. Production mode never does.
+            let advance=STATE.with(|s|{
+                let guard=s.borrow();let st=guard.as_ref()?;
+                if st.worker.is_some(){return None;}
+                let marker=st.guided_test_marker.as_ref()?;
+                let cal=st.calibration.as_ref()?;
+                let count=std::fs::read_to_string(marker).ok()?.lines().filter(|x|*x=="done").count();
+                if count!=cal.trial_count(){return None;}
+                Some((st.controls,cal.decision().is_some()))
+            });
+            if let Some((c,done))=advance{
+                if done{unsafe{PostQuitMessage(if get_text(c.result).contains("Calibration complete"){0}else{1});}}
+                else{unsafe{SendMessageW(c.next,BM_CLICK,0,0);}}
+            }
         }
     }
     fn dispatch(hwnd:Handle,msg:u32,wparam:usize,lparam:isize)->isize{
@@ -257,19 +349,20 @@ mod win {
             WM_COMMAND if (wparam>>16)&0xffff==0 => {
                 match wparam&0xffff {
                     ID_BROWSE=>{
-                        let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()).map(|st|st.controls));
+                        let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));
                         if let Some(c)=c {
                             match pick(hwnd) {
                                 Ok(Some(path))=>{
                                     selected_text(c.path,&path);
                                     STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);}});
-                                    set_busy(c,false,true);text(c.result,"Ready. Choose an action; only Measure runs without cache preparation.");
+                                    refresh_controls();text(c.result,"Ready. Choose an action; only Measure runs without cache preparation.");
                                 }
                                 Ok(None)=>{},Err(e)=>text(c.result,&e),
                             }
                         }
                     }
-                    ID_MEASURE=>launch(Action::Measure),ID_WARM=>launch(Action::PrepareAndLaunch),ID_PREPARE=>launch(Action::PrepareOnly),
+                    ID_MEASURE=>launch(Action::Measure,false),ID_WARM=>launch(Action::PrepareAndLaunch,false),ID_PREPARE=>launch(Action::PrepareOnly,false),
+                    ID_CALIBRATE=>begin_calibration(),ID_NEXT=>next_calibration(),ID_FINISH=>finish_calibration(),
                     _=>return unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)},
                 }
                 0
@@ -296,13 +389,18 @@ mod win {
     }
     pub fn run()->i32 {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
+        let guided_test=args.len()==1&&args[0]=="--self-test-guided-controls";
+        let guided_full_test=args.len()==2&&args[0]=="--self-test-guided";
         let (self_test,test_path)=match args.as_slice(){
+            [flag] if flag=="--self-test-guided-controls"=>(None,std::env::current_exe().ok()),
+            [flag,path] if flag=="--self-test-guided"=>(None,Some(PathBuf::from(path))),
             []=>(None,None),
             [flag] if flag=="--self-test"=>(Some(Action::PrepareOnly),std::env::current_exe().ok()),
             [flag,path] if flag=="--self-test-measure"=>(Some(Action::Measure),Some(PathBuf::from(path))),
             [flag,path] if flag=="--self-test-warm"=>(Some(Action::PrepareAndLaunch),Some(PathBuf::from(path))),
             _=>return 2,
         };
+        let guided_marker=if guided_full_test{let marker=test_path.as_ref().unwrap().with_extension("done");if marker.exists(){return 2;}Some(marker)}else{None};
         unsafe{SetProcessDPIAware();}
         let dpi=unsafe{GetDpiForSystem()}.clamp(96,480) as i32;
         let inst=unsafe{GetModuleHandleW(null())};
@@ -312,7 +410,7 @@ mod win {
         if unsafe{RegisterClassW(&wc)}==0{return 1}
         let title=wide("LaunchBoost RS");
         let style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
-        let mut frame=Rect{left:0,top:0,right:680*dpi/96,bottom:480*dpi/96};
+        let mut frame=Rect{left:0,top:0,right:680*dpi/96,bottom:590*dpi/96};
         if unsafe{AdjustWindowRectEx(&mut frame,style,0,0)}==0{return 1}
         let hwnd=unsafe{CreateWindowExW(0,class.as_ptr(),title.as_ptr(),style,
             i32::MIN,i32::MIN,frame.right-frame.left,frame.bottom-frame.top,0,0,inst,null_mut())};
@@ -330,27 +428,54 @@ mod win {
         let measure=l.child("BUTTON","Measure normal launch",WS_TABSTOP,(24,228,203,42),ID_MEASURE,false);
         let warm=l.child("BUTTON","Prepare and launch",WS_TABSTOP,(238,228,203,42),ID_WARM,false);
         let prepare=l.child("BUTTON","Prepare only",WS_TABSTOP,(452,228,204,42),ID_PREPARE,false);
-        let label_result=l.child("STATIC","02  MEASUREMENT RESULT",0,(24,288,620,20),0,false);
-        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_BORDER|WS_TABSTOP|0x00200000|0x0800|0x0004|0x0040,(24,311,632,123),0,false);
-        let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(24,445,632,22),0,false);
-        let children=[heading,subtitle,label,path,browse,exit,measure,warm,prepare,label_result,result,footer];
-        if children.contains(&0)||(self_test.is_some()&&!layout_fits(hwnd,&children)){
+        let calibration_label=l.child("STATIC","02  GUIDED BENCHMARK",0,(24,288,400,20),0,false);
+        let progress=l.child("STATIC","No active calibration",0,(435,288,221,20),0,false);
+        let calibrate=l.child("BUTTON","Start 8-pair benchmark",WS_TABSTOP,(24,314,203,38),ID_CALIBRATE,false);
+        let next=l.child("BUTTON","Next trial",WS_TABSTOP,(238,314,203,38),ID_NEXT,false);
+        let finish=l.child("BUTTON","Cancel",WS_TABSTOP,(452,314,204,38),ID_FINISH,false);
+        let label_result=l.child("STATIC","03  MEASUREMENT RESULT",0,(24,368,620,20),0,false);
+        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_BORDER|WS_TABSTOP|0x00200000|0x0800|0x0004|0x0040,(24,392,632,154),0,false);
+        let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(24,558,632,22),0,false);
+        let children=[heading,subtitle,label,path,browse,exit,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,label_result,result,footer];
+        if children.contains(&0)||((self_test.is_some()||guided_test||guided_full_test)&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
-        let c=Controls{heading,subtitle,path,browse,measure,warm,prepare,exit,result};
+        let c=Controls{heading,subtitle,path,browse,measure,warm,prepare,exit,result,calibrate,next,finish,progress};
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(NAVY)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,worker:None,self_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi}));
-        set_busy(c,false,false);
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,self_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi}));
+        refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
+        if guided_full_test {
+            if let Some(path)=test_path.clone(){
+                selected_text(c.path,&path);
+                STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);});
+                refresh_controls();
+                unsafe{SendMessageW(c.calibrate,BM_CLICK,0,0);SendMessageW(c.next,BM_CLICK,0,0);}
+            }else{unsafe{PostQuitMessage(1);}}
+        }
+        if guided_test {
+            if let Some(path)=test_path.clone(){
+                selected_text(c.path,&path);
+                STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);});
+                refresh_controls();
+                unsafe{SendMessageW(c.calibrate,BM_CLICK,0,0);}
+                let active_ok=unsafe{IsWindowEnabled(c.next)}!=0&&unsafe{IsWindowEnabled(c.browse)}==0
+                    &&get_text(c.progress).contains("0 / 8");
+                unsafe{SendMessageW(c.finish,BM_CLICK,0,0);}
+                let cancelled_ok=unsafe{IsWindowEnabled(c.next)}==0&&unsafe{IsWindowEnabled(c.browse)}!=0
+                    &&get_text(c.result).contains("No policy was created");
+                unsafe{PostQuitMessage(if active_ok&&cancelled_ok{0}else{1});}
+            }else{unsafe{PostQuitMessage(1);}}
+        }
         if let Some(action)=self_test {
             if let Some(path)=test_path {
                 if [c.measure,c.warm,c.prepare].iter().any(|h|unsafe{IsWindowEnabled(*h)}!=0){return 1}
                 selected_text(c.path,&path);
                 STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);}});
-                set_busy(c,false,true);
+                refresh_controls();
                 // Routed through the real BUTTON control and WM_COMMAND handler.
                 let action_button=match action{Action::PrepareOnly=>c.prepare,Action::Measure=>c.measure,Action::PrepareAndLaunch=>c.warm};
                 unsafe{SendMessageW(action_button,BM_CLICK,0,0);}
