@@ -1,6 +1,6 @@
 # Code signing policy
 
-LaunchBoost RS is preparing to apply for free code signing from [SignPath.io](https://signpath.io/) with a certificate provided in the name of [SignPath Foundation](https://signpath.org/). The project is not yet approved or signed by SignPath Foundation. Existing releases are unsigned unless explicitly identified otherwise.
+LaunchBoost RS does not currently have approval for code signing through [SignPath.io](https://signpath.io/) or [SignPath Foundation](https://signpath.org/). We intend to build verifiable public adoption and consider a future application. Existing releases are unsigned unless explicitly identified otherwise; checksums and a verified Git commit are not Authenticode signatures.
 
 ## Ownership and roles
 
