@@ -259,7 +259,7 @@ pub struct Stats {
 }
 impl Stats {
     pub fn session_summary(self)->String{
-        format!("Live monitor: {} | {:.1}s observed\r\n{} active / {} total priority leases | {} scan(s) | {} error(s)\r\n{} CPU samples, {} busy, {} render-guarded; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms\r\nCounts and wall-time intervals, not a measured launch speedup.",
+        format!("Live monitor: {} | {:.1}s observed | {} active / {} total leases | {} scans | {} errors\r\n{} CPU samples, {} busy, {} render-guarded; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms — not a measured launch speedup.",
             if self.running{"running"}else{"stopped"},self.uptime_ms as f64/1000.,
             self.active,self.boosted,self.scans,self.errors,self.ticks,self.busy_ticks,self.guarded_ticks,
             self.delayed_samples,self.max_sample_gap_ms,self.max_scan_ms)

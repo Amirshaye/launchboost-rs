@@ -232,10 +232,13 @@ try:
         if cls.value=="Edit" or cls.value=="EDIT":
             value=C.create_unicode_buffer(8192)
             send(child,13,len(value),C.addressof(value))
-            if "Performance Dashboard" in value.value:result.append(value.value)
+            if "Performance Dashboard" in value.value:
+                style=proto(user,"GetWindowLongW",W.LONG,H,C.c_int)(child,-16)
+                result.append((value.value,bool(style&0x00200000)))
         return True
     enum_child(hwnd,read_result,0)
-    assert len(result)==1 and "Live monitor: running" in result[0] and "Maximum sample gap" in result[0]
+    assert len(result)==1 and "Live monitor: running" in result[0][0] and "Maximum sample gap" in result[0][0]
+    assert "Choose an application" in result[0][0] and result[0][1]
     capture(hwnd,pathlib.Path("gui-telemetry-preview.bmp"))
 
     assert move(hwnd,x+5,y+5,w-10,h-10,True)

@@ -280,7 +280,7 @@ mod win {
         let Some((c,path,window))=data else{return};
         let live=LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.status().session_summary()))
             .unwrap_or_else(||"Live monitor: off. No current monitor counters.".into());
-        let header=format!("Performance Dashboard · local session\r\n{live}\r\n\r\n");
+        let header=format!("Performance Dashboard · local session\r\n{live}\r\n");
         let Some(path)=path else{text(c.result,&format!("{header}Choose an application to view matching local benchmark history."));return};
         let result=request(c,path,Action::Measure,window,None).and_then(|r|r.calibration_identity())
             .and_then(|id|launchboost::learning::Bank::local().and_then(|bank|bank.history(id)).map_err(|e|e.to_string()));
@@ -1466,7 +1466,7 @@ mod win {
         let label_result=l.child("STATIC","04   MEASUREMENT RESULT",0,(42,544,600,24),0,false);
         let copy=l.child("BUTTON","Copy",WS_TABSTOP|11,(962,540,82,26),ID_COPY,false);
         let clear=l.child("BUTTON","Clear",WS_TABSTOP|11,(1055,540,83,26),ID_CLEAR,false);
-        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_TABSTOP|0x0800|0x0004|0x0040,(42,575,1096,116),0,false);
+        let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_TABSTOP|0x0800|0x0004|0x0040|0x00200000,(42,575,1096,116),0,false);
         let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(28,716,870,20),0,false);
         let footer_status=l.child("STATIC","●  LOCAL ENGINE  /  NO INJECTION",0,(902,716,250,20),0,false);
         let profiler=l.child("BUTTON","Profiler",WS_TABSTOP|11,(624,23,80,36),115,false);
