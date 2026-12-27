@@ -73,12 +73,15 @@ mod win {
         fn ClientToScreen(hwnd:Handle,point:*mut Point)->i32;
         fn SetProcessDPIAware()->i32;
         fn GetDpiForSystem()->u32;
+        fn GetParent(hwnd:Handle)->Handle;
         fn DrawTextW(dc:Handle,text:*const u16,count:i32,rect:*mut Rect,format:u32)->i32;
         fn DrawFocusRect(dc:Handle,rect:*const Rect)->i32;
         fn InvalidateRect(hwnd:Handle,rect:*const Rect,erase:i32)->i32;
     }
     #[link(name="kernel32")]
     extern "system" { fn GetModuleHandleW(name:*const u16)->Handle; fn LocalFree(mem:Handle)->Handle; }
+    #[link(name="dwmapi")]
+    extern "system" { fn DwmSetWindowAttribute(hwnd:Handle,attr:u32,value:*const c_void,size:u32)->i32; }
     #[link(name="shell32")]
     extern "system" { fn CommandLineToArgvW(cmd:*const u16,argc:*mut i32)->*mut *mut u16; }
     #[link(name="comdlg32")]
@@ -100,6 +103,10 @@ mod win {
         fn Ellipse(dc:Handle,left:i32,top:i32,right:i32,bottom:i32)->i32;
         fn MoveToEx(dc:Handle,x:i32,y:i32,prev:*mut Point)->i32;
         fn LineTo(dc:Handle,x:i32,y:i32)->i32;
+        fn SaveDC(dc:Handle)->i32;
+        fn RestoreDC(dc:Handle,saved:i32)->i32;
+        fn IntersectClipRect(dc:Handle,l:i32,t:i32,r:i32,b:i32)->i32;
+        fn SetStretchBltMode(dc:Handle,mode:i32)->i32;
         fn StretchDIBits(dc:Handle,x:i32,y:i32,w:i32,h:i32,sx:i32,sy:i32,sw:i32,sh:i32,bits:*const c_void,info:*const BitmapInfo,usage:u32,rop:u32)->i32;
     }
     const WM_COMMAND:u32=0x0111;
@@ -144,11 +151,11 @@ mod win {
     const ID_ADAPTIVE:usize=110;
 
     #[derive(Clone,Copy)]
-    struct Controls { subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle }
+    struct Controls { heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle }
     struct State {
         controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
-        calibration:Option<GuidedCalibration>,calibration_window:bool,guided_test_marker:Option<PathBuf>,
-        self_test:Option<Action>,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,
+        calibration:Option<GuidedCalibration>,calibration_window:bool,guided_test_marker:Option<PathBuf>,guided_preview:bool,
+        self_test:Option<Action>,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
     fn wide(s:&str)->Vec<u16>{ s.encode_utf16().chain(Some(0)).collect() }
@@ -428,11 +435,30 @@ mod win {
                 if done{
                     let evidence=STATE.with(|s|s.borrow().as_ref().unwrap().selected.as_ref().unwrap().with_extension("csv"));
                     let ok=get_text(c.result).contains("Calibration complete")&&save_calibration(hwnd,Some(evidence));
-                    unsafe{PostQuitMessage(if ok{0}else{1});}
+                    let preview=STATE.with(|s|s.borrow().as_ref().map(|st|st.guided_preview).unwrap_or(false));
+                    if ok&&preview{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
+                    else{unsafe{PostQuitMessage(if ok{0}else{1});}}
                 }
                 else{unsafe{SendMessageW(c.next,BM_CLICK,0,0);}}
             }
         }
+    }
+    fn paint_surface(dc:Handle,texture:&[u32],rect:&Rect,x:i32,y:i32,w:i32,h:i32){
+        let info=BitmapInfo{size:size_of::<BitmapInfo>() as u32,width:glass::TEX_W as i32,height:-(glass::TEX_H as i32),planes:1,bit_count:32,compression:0,size_image:0,xppm:0,yppm:0,used:0,important:0};
+        unsafe{let saved=SaveDC(dc);if saved==0{return}IntersectClipRect(dc,rect.left,rect.top,rect.right,rect.bottom);SetStretchBltMode(dc,4);
+            StretchDIBits(dc,x,y,w,h,0,0,glass::TEX_W as i32,glass::TEX_H as i32,texture.as_ptr().cast(),&info,0,0x00cc0020);
+            RestoreDC(dc,saved);}
+    }
+    fn paint_child_background(item:&DrawItem){
+        let parent=unsafe{GetParent(item.hwnd)};
+        let mut window=Rect{left:0,top:0,right:0,bottom:0};
+        let mut client=Rect{left:0,top:0,right:0,bottom:0};
+        let mut origin=Point{x:0,y:0};
+        if parent==0||unsafe{GetWindowRect(item.hwnd,&mut window)}==0||unsafe{ClientToScreen(parent,&mut origin)}==0||unsafe{GetClientRect(parent,&mut client)}==0{return}
+        STATE.with(|s|{let guard=s.borrow();let Some(st)=guard.as_ref()else{return};
+            if st.branded{paint_surface(item.dc,&st.texture,&item.rect,item.rect.left-(window.left-origin.x),item.rect.top-(window.top-origin.y),client.right,client.bottom)}
+            else{unsafe{FillRect(item.dc,&item.rect,GetSysColorBrush(COLOR_WINDOW));}}
+        });
     }
     fn draw_label(dc:Handle,rect:Rect,label:&str,color:u32,format:u32){
         let mut r=rect;let w=wide(label);
@@ -447,14 +473,14 @@ mod win {
             let ob=SelectObject(dc,b);let op=SelectObject(dc,p);RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
             SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(b);DeleteObject(p);}
     }
-    fn draw_chart(item:&DrawItem,series:&[Pair],branded:bool,font:Handle){
+    fn draw_chart(item:&DrawItem,series:&[Pair],branded:bool,font:Handle,title_font:Handle){
         let dc=item.dc;let r=&item.rect;let w=r.right-r.left;let h=r.bottom-r.top;
         let (bg,ink,muted,grid,c1,c2)=if branded{(DARK,INK,MUTED,rgb(53,77,104),CYAN,VIOLET)}else{
             unsafe{(GetSysColor(COLOR_WINDOW),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(16),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(13))}};
         rounded(dc,r,bg,grid,12);
         let old=unsafe{SelectObject(dc,font)};
         let left=r.left+w/3;let right=r.right-w/30;let top=r.top+h/5;let bottom=r.bottom-h/5;
-        let ring_cx=r.left+w/6;let ring_cy=r.top+h/2;let radius=(w/11).min(h/3);
+        let ring_cx=r.left+w/6;let ring_cy=r.top+h/2;let radius=(w/9).min(h/3);
         unsafe{let brush=GetStockObject(5);let oldb=SelectObject(dc,brush);let pen=CreatePen(0,5,grid);let oldp=SelectObject(dc,pen);Ellipse(dc,ring_cx-radius,ring_cy-radius,ring_cx+radius,ring_cy+radius);SelectObject(dc,oldp);DeleteObject(pen);SelectObject(dc,oldb);}
         // Ring progress uses completed pairs, never invented telemetry.
         for i in 0..series.len().min(8) {
@@ -463,8 +489,10 @@ mod win {
             let point=|t:f64|(ring_cx+(radius as f64*t.cos()) as i32,ring_cy+(radius as f64*t.sin()) as i32);
             for k in 0..8 {let t=a+(b-a)*k as f64/8.0;let t2=a+(b-a)*(k+1) as f64/8.0;line(dc,point(t),point(t2),c1,4);}
         }
-        draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy-24,right:ring_cx+radius,bottom:ring_cy+2},&format!("{} / 8",series.len()),ink,0x25);
-        draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy+3,right:ring_cx+radius,bottom:ring_cy+26},"PAIRS",muted,0x25);
+        unsafe{SelectObject(dc,title_font);}
+        draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy-26,right:ring_cx+radius,bottom:ring_cy+4},&format!("{} / 8",series.len()),ink,0x25);
+        unsafe{SelectObject(dc,font);}
+        draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy+5,right:ring_cx+radius,bottom:ring_cy+30},"PAIRS",muted,0x25);
         let middle=(left+right)/2;
         draw_label(dc,Rect{left,top:r.top+8,right:middle,bottom:top},"● Normal total (ms)",c1,0x25);
         draw_label(dc,Rect{left:middle,top:r.top+8,right,bottom:top},"● Prepared total (ms)",c2,0x25);
@@ -487,9 +515,17 @@ mod win {
         unsafe{SelectObject(dc,old);}
     }
     fn draw_item(item:&DrawItem)->bool{
-        let data=STATE.with(|s|s.borrow().as_ref().map(|st|(st.controls,st.branded,st.dpi,st.font,st.series.clone())));
-        let Some((c,branded,dpi,font,series))=data else{return false};
-        if item.ctl_id==ID_CHART as u32 {draw_chart(item,&series,branded,font);return true}
+        let data=STATE.with(|s|s.borrow().as_ref().map(|st|(st.controls,st.branded,st.dpi,st.font,st.title_font,st.series.clone())));
+        let Some((c,branded,dpi,font,title_font,series))=data else{return false};
+        paint_child_background(item);
+        if item.ctl_id==ID_CHART as u32 {draw_chart(item,&series,branded,font,title_font);return true}
+        if item.ctl_type==5 {
+            let is_heading=item.hwnd==c.heading;
+            let old=unsafe{SelectObject(item.dc,if is_heading{title_font}else{font})};
+            let ink=if branded{if item.hwnd==c.subtitle{MUTED}else{INK}}else{unsafe{GetSysColor(COLOR_WINDOWTEXT)}};
+            draw_label(item.dc,Rect{left:item.rect.left,top:item.rect.top,right:item.rect.right,bottom:item.rect.bottom},&get_text(item.hwnd),ink,0x24|0x8000);
+            unsafe{SelectObject(item.dc,old);}return true
+        }
         if item.ctl_type!=4{return false}
         let disabled=item.state&4!=0;let pressed=item.state&1!=0;let focus=item.state&16!=0;
         let (fill,edge,ink)=if !branded {unsafe{(GetSysColor(15),GetSysColor(16),if disabled{GetSysColor(17)}else{GetSysColor(18)})}}
@@ -499,7 +535,7 @@ mod win {
         else {(if pressed{rgb(38,62,88)}else{rgb(40,57,80)},if item.hwnd==c.calibrate{CYAN}else{rgb(85,110,138)},INK)};
         rounded(item.dc,&item.rect,fill,edge,(10*dpi/96).max(4));
         let old=unsafe{SelectObject(item.dc,font)};
-        draw_label(item.dc,Rect{left:item.rect.left+4,top:item.rect.top,right:item.rect.right-4,bottom:item.rect.bottom},&get_text(item.hwnd),ink,0x25|0x8000);
+        draw_label(item.dc,Rect{left:item.rect.left+3,top:item.rect.top,right:item.rect.right-3,bottom:item.rect.bottom},&get_text(item.hwnd),ink,0x25|0x8000);
         if focus&&!disabled{let r=Rect{left:item.rect.left+3,top:item.rect.top+3,right:item.rect.right-3,bottom:item.rect.bottom-3};unsafe{DrawFocusRect(item.dc,&r);}}
         unsafe{SelectObject(item.dc,old);}true
     }
@@ -511,8 +547,7 @@ mod win {
                     let mut rect=Rect{left:0,top:0,right:0,bottom:0};
                     if unsafe{GetClientRect(hwnd,&mut rect)}==0{return false}
                     if !st.branded{unsafe{FillRect(wparam as Handle,&rect,GetSysColorBrush(COLOR_WINDOW));}return true}
-                    let info=BitmapInfo{size:size_of::<BitmapInfo>() as u32,width:glass::TEX_W as i32,height:-(glass::TEX_H as i32),planes:1,bit_count:32,compression:0,size_image:0,xppm:0,yppm:0,used:0,important:0};
-                    unsafe{StretchDIBits(wparam as Handle,0,0,rect.right,rect.bottom,0,0,glass::TEX_W as i32,glass::TEX_H as i32,st.texture.as_ptr().cast(),&info,0,0x00cc0020);}
+                    paint_surface(wparam as Handle,&st.texture,&rect,0,0,rect.right,rect.bottom);
                     true
                 });
                 if painted{1}else{unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)}}
@@ -575,6 +610,7 @@ mod win {
     impl Layout {
         fn scale(&self,n:i32)->i32{n*self.dpi/96}
         fn child(&self,class:&str,label:&str,style:u32,xywh:(i32,i32,i32,i32),id:usize,heading:bool)->Handle{
+            let style=if class=="STATIC"{style|0x0d}else{style};
             let class=wide(class);let label=wide(label);let (x,y,w,h)=xywh;
             let handle=unsafe{CreateWindowExW(0,class.as_ptr(),label.as_ptr(),WS_CHILD|WS_VISIBLE|style,
                 self.scale(x),self.scale(y),self.scale(w),self.scale(h),self.hwnd,id as Handle,self.instance,null_mut())};
@@ -585,10 +621,11 @@ mod win {
     pub fn run()->i32 {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let guided_test=args.len()==1&&args[0]=="--self-test-guided-controls";
-        let guided_full_test=args.len()==2&&args[0]=="--self-test-guided";
+        let guided_preview=args.len()==2&&args[0]=="--self-test-guided-preview";
+        let guided_full_test=(args.len()==2&&args[0]=="--self-test-guided")||guided_preview;
         let (self_test,test_path)=match args.as_slice(){
             [flag] if flag=="--self-test-guided-controls"=>(None,std::env::current_exe().ok()),
-            [flag,path] if flag=="--self-test-guided"=>(None,Some(PathBuf::from(path))),
+            [flag,path] if flag=="--self-test-guided"||flag=="--self-test-guided-preview"=>(None,Some(PathBuf::from(path))),
             []=>(None,None),
             [flag] if flag=="--self-test"=>(Some(Action::PrepareOnly),std::env::current_exe().ok()),
             [flag,path] if flag=="--self-test-measure"=>(Some(Action::Measure),Some(PathBuf::from(path))),
@@ -616,7 +653,7 @@ mod win {
             i32::MIN,i32::MIN,frame.right-frame.left,frame.bottom-frame.top,0,0,inst,null_mut())};
         if hwnd==0{return 1}
         let face=wide("Segoe UI");
-        let font=unsafe{CreateFontW(-13*dpi/96,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr())};
+        let font=unsafe{CreateFontW(-15*dpi/96,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr())};
         let title_font=unsafe{CreateFontW(-28*dpi/96,0,0,0,600,0,0,0,1,0,0,5,0,face.as_ptr())};
         let l=Layout{hwnd,instance:inst,dpi,font,title_font};
         let heading=l.child("STATIC","LaunchBoost RS",0,(28,12,600,36),0,true);
@@ -656,11 +693,12 @@ mod win {
         if children.contains(&0)||((self_test.is_some()||guided_test||guided_full_test)&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
-        let c=Controls{subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear};
+        let c=Controls{heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear};
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,self_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,texture:glass::texture(),series:Vec::new(),exit_mode:false}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,guided_preview,self_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:glass::texture(),series:Vec::new(),exit_mode:false}));
+        if !high_contrast{let dark:i32=1;unsafe{DwmSetWindowAttribute(hwnd,20,(&dark as *const i32).cast(),4);}}
         refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}

@@ -23,9 +23,9 @@ pub fn texture()->Vec<u32>{
     for y in 0..TEX_H {
         for x in 0..TEX_W {
             let (fx,fy)=(x as f64*2.0+1.0,y as f64*2.0+1.0);
-            let g=glow(fx,fy,590.0,335.0,440.0,240.0)*0.68;
-            let g2=glow(fx,fy,330.0,620.0,270.0,110.0)*0.30;
-            let mut c=mix([9.0,16.0,29.0],[19.0,68.0,148.0],(g+g2).min(1.0));
+            let g=glow(fx,fy,590.0,335.0,440.0,240.0)*0.90;
+            let g2=glow(fx,fy,330.0,620.0,270.0,110.0)*0.42;
+            let mut c=mix([9.0,16.0,29.0],[18.0,73.0,174.0],(g+g2).min(1.0));
             if fy<88.0||fy>=712.0 {c=mix(c,[27.0,41.0,58.0],0.55);}
             for rect in PANEL_RECTS {
                 let d=rounded_distance(fx,fy,rect,12.0);

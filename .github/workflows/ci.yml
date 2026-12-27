@@ -54,6 +54,7 @@ jobs:
             target/release/launchboost.exe
             target/release/launchboost-gui.exe
             gui-preview.bmp
+            gui-measured-preview.bmp
             benchmarks/
   msrv:
     runs-on: ubuntu-latest
