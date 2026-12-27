@@ -12,6 +12,8 @@ class PairedReportTests(unittest.TestCase):
         r=paired_order_summary(rows)
         self.assertEqual(r["all_pairs"]["pairs"],2)
         self.assertEqual(r["all_pairs"]["wins"],1)
+        self.assertEqual(r["all_pairs"]["net_saving_ms"],0)
+        self.assertEqual(r["by_order"]["warm_first"]["net_saving_ms"],-20)
         self.assertEqual(r["all_pairs"]["median_saving_pct"],0)
         self.assertEqual(r["by_order"]["baseline_first"]["median_saving_pct"],20)
         self.assertEqual(r["by_order"]["warm_first"]["median_saving_pct"],-20)

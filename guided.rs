@@ -52,6 +52,9 @@ impl GuidedCalibration {
         if report.warm_requested!=warm || report.adaptive || report.warm_enabled!=warm{
             return Err("Trial mode did not match the calibration step.");
         }
+        if warm && report.warm.failed != 0 {
+            return Err("Preparation had read errors. Check the files and repeat this trial.");
+        }
         if warm&&report.warm.bytes==0{return Err("No files were prepared; cannot evaluate this warmed trial.")}
         let ms=|d:std::time::Duration| d.as_secs_f64()*1000.0;
         let launch=report.launch_elapsed.map(ms).ok_or("No launch time was measured.")?;
@@ -110,6 +113,17 @@ mod tests{
         LaunchReport{warm_requested:warm,warm_enabled:warm,adaptive:false,
             warm:WarmReport{bytes:if warm{4096}else{0},..WarmReport::default()},
             launch_elapsed:Some(Duration::from_millis(total-1)),total_elapsed:Duration::from_millis(total),status}
+    }
+    #[test] fn partial_read_does_not_consume_pending_baseline(){
+        let mut cal=GuidedCalibration::new(8,false,123).unwrap();
+        cal.record(&report(false,500,LaunchStatus::ExitedOk),Some(123)).unwrap();
+        let mut partial=report(true,350,LaunchStatus::ExitedOk);
+        partial.warm.failed=1;
+        assert!(cal.record(&partial,Some(123)).is_err());
+        assert_eq!(cal.trial_count(),1);
+        cal.record(&report(true,400,LaunchStatus::ExitedOk),Some(123)).unwrap();
+        assert_eq!(cal.measured_pairs()[0].baseline_total,500.0);
+        assert_eq!(cal.measured_pairs()[0].warm_total,400.0);
     }
     #[test] fn both_orders_and_complete_decision(){
         let mut cal=GuidedCalibration::new(8,true,123).unwrap();

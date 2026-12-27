@@ -30,6 +30,7 @@ pub struct Decision {
     pub enable: bool,
     pub pairs: usize,
     pub wins: usize,
+    pub net_saving_ms: f64,
     pub median_saving_ms: f64,
     pub median_saving_pct: f64,
 }
@@ -45,14 +46,16 @@ pub fn decide(pairs: &[Pair]) -> Decision {
     let valid = pairs.iter().all(|p| [p.baseline_launch,p.warm_launch,p.baseline_total,p.warm_total]
         .into_iter().all(|v| v.is_finite() && v>=MIN_MEASURED_MS && v<=3_600_000.0)
         && p.baseline_total >= p.baseline_launch && p.warm_total >= p.warm_launch);
-    if !valid || pairs.len()>100 { return Decision{enable:false,pairs:pairs.len(),wins:0,median_saving_ms:0.0,median_saving_pct:0.0}; }
+    if !valid || pairs.len()>100 { return Decision{enable:false,pairs:pairs.len(),wins:0,net_saving_ms:0.0,median_saving_ms:0.0,median_saving_pct:0.0}; }
     let savings: Vec<f64> = pairs.iter().map(|p|p.baseline_total-p.warm_total).collect();
     let wins = savings.iter().filter(|s|**s>0.0).count();
+    // A few slow trials can erase all gains despite a positive median.
+    let net_saving_ms = savings.iter().sum::<f64>();
     let saving_ms = median(savings);
     let saving_pct = median(pairs.iter().map(|p|100.0*(p.baseline_total-p.warm_total)/p.baseline_total).collect());
     let severe_regression = pairs.iter().any(|p| p.warm_total > p.baseline_total * 1.25 && p.warm_total-p.baseline_total > 30.0);
-    Decision{enable:pairs.len()>=8 && wins*4>=pairs.len()*3 && saving_ms>=10.0 && saving_pct>=5.0 && !severe_regression,
-        pairs:pairs.len(),wins,median_saving_ms:saving_ms,median_saving_pct:saving_pct}
+    Decision{enable:pairs.len()>=8 && wins*4>=pairs.len()*3 && saving_ms>=10.0 && saving_pct>=5.0 && net_saving_ms>0.0 && !severe_regression,
+        pairs:pairs.len(),wins,net_saving_ms,median_saving_ms:saving_ms,median_saving_pct:saving_pct}
 }
 pub fn read_pairs(path: &Path) -> io::Result<Vec<Pair>> {
     let mut s=String::new(); open_regular(path)?.take(MAX_EVIDENCE+1).read_to_string(&mut s)?;
@@ -107,6 +110,9 @@ fn read_policy(path:&Path)->Option<(u64,bool)> {
     };
     read()
 }
+pub fn enabled_fingerprint(path:&Path)->Option<u64> {
+    read_policy(path).and_then(|(id,enabled)| enabled.then_some(id))
+}
 pub fn policy_may_enable(path:&Path)->bool { read_policy(path).map(|(_,enable)|enable).unwrap_or(false) }
 pub fn policy_allows(path:&Path,fingerprint:u64)->bool {read_policy(path)==Some((fingerprint,true))}
 #[cfg(test)]
@@ -115,6 +121,19 @@ mod tests{
     fn p(b:f64,w:f64)->Pair{Pair{baseline_launch:b,warm_launch:w,baseline_total:b,warm_total:w}}
     #[test] fn enables_consistent_meaningful_savings(){assert!(decide(&[p(500.0,400.0);8]).enable);}
     #[test] fn denies_too_few(){assert!(!decide(&[p(500.0,400.0);7]).enable);}
+    #[test] fn losses_can_outweigh_six_wins(){
+        let mut v=[p(1000.0,940.0);8];
+        v[0]=p(1000.0,1200.0);
+        v[1]=p(1000.0,1200.0);
+        let d=decide(&v);
+        assert_eq!(d.wins,6);
+        assert_eq!(d.net_saving_ms,-40.0);
+        assert!(!d.enable);
+        v[1]=p(1000.0,1160.0);
+        assert!(!decide(&v).enable);
+        v[1]=p(1000.0,1150.0);
+        assert!(decide(&v).enable);
+    }
     #[test] fn denies_noise(){assert!(!decide(&[p(100.0,99.0);8]).enable);}
     #[test] fn denies_inline_overhead(){let v=Pair{baseline_launch:100.0,warm_launch:80.0,baseline_total:100.0,warm_total:110.0};assert!(!decide(&[v;8]).enable);}
     #[test] fn denies_severe_regression(){let mut v=[p(500.0,400.0);8];v[0]=p(500.0,800.0);assert!(!decide(&v).enable);}

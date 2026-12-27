@@ -9,9 +9,6 @@ pub const TEX_H:usize=740;
 fn mix(a:[f64;3],b:[f64;3],t:f64)->[f64;3]{
     [a[0]*(1.0-t)+b[0]*t,a[1]*(1.0-t)+b[1]*t,a[2]*(1.0-t)+b[2]*t]
 }
-fn glow(x:f64,y:f64,cx:f64,cy:f64,sx:f64,sy:f64)->f64{
-    (-((x-cx)/sx).powi(2)-((y-cy)/sy).powi(2)).exp()
-}
 fn rounded_distance(x:f64,y:f64,r:(i32,i32,i32,i32),radius:f64)->f64{
     let (l,t,w,h)=r;
     let dx=(x-(l as f64+w as f64/2.0)).abs()-(w as f64/2.0-radius);
@@ -26,27 +23,48 @@ pub fn scale_rect(rect:(i32,i32,i32,i32),width:i32,height:i32)->(i32,i32,i32,i32
     let sy=|v:i32| (v as i64*height.max(1) as i64/HEIGHT as i64) as i32;
     (sx(x),sy(y),(sx(x+w)-sx(x)).max(1),(sy(y+h)-sy(y)).max(1))
 }
+/// Separable light fields keep transcendental work out of the pixel loop.
+fn axis(n:usize,center:f64,spread:f64)->Vec<f64>{
+    (0..n).map(|v| (-((v as f64+0.5-center)/spread).powi(2)).exp()).collect()
+}
 pub fn texture()->Vec<u32>{
+    let lights=[
+        (axis(TEX_W,695.,152.),axis(TEX_H,182.,173.),[29.,74.,171.]),
+        (axis(TEX_W,384.,226.),axis(TEX_H,340.,114.),[26.,92.,181.]),
+        (axis(TEX_W,462.,151.),axis(TEX_H,515.,187.),[19.,42.,155.]),
+        (axis(TEX_W,250.,113.),axis(TEX_H,654.,145.),[12.,70.,150.]),
+        (axis(TEX_W,888.,98.),axis(TEX_H,582.,145.),[17.,56.,103.]),
+    ];
     let mut pixels=Vec::with_capacity(TEX_W*TEX_H);
     for y in 0..TEX_H {
         for x in 0..TEX_W {
             let (fx,fy)=(x as f64+0.5,y as f64+0.5);
-            let g=glow(fx,fy,590.0,295.0,325.0,220.0)*0.87;
-            let g2=glow(fx,fy,385.0,560.0,295.0,160.0)*0.65;
-            let mut c=mix([9.0,16.0,29.0],[24.0,81.0,191.0],(g+g2).min(1.0));
-            if fy<88.0||fy>=712.0 {c=mix(c,[27.0,41.0,58.0],0.55);}
+            let mut c=[6.,15.,28.];
+            for (xs,ys,tint) in &lights {
+                let t=xs[x]*ys[y];
+                for j in 0..3 { c[j]+=t*tint[j]; }
+            }
+            if !(82..712).contains(&y) { c=mix(c,[33.,44.,58.],0.63); }
+            if y==81 || y==712 { c=mix(c,[186.,215.,248.],0.27); }
             for rect in PANEL_RECTS {
-                let d=rounded_distance(fx,fy,rect,12.0);
-                if d<=0.8 {
-                    let cover=(0.8-d).clamp(0.0,1.0);
-                    let highlight=(1.0-(fy-rect.1 as f64)/rect.3 as f64).clamp(0.0,1.0);
-                    c=mix(c,[67.0,87.0,113.0],cover*(0.19+0.33*highlight));
-                    let edge=(1.0-(d+0.7).abs()).clamp(0.0,1.0);
-                    c=mix(c,[128.0,159.0,197.0],cover*edge*0.50);
+                let (l,t,w,h)=rect;
+                if fx<l as f64 || fx>f64::from(l+w) || fy<t as f64 || fy>f64::from(t+h) {continue}
+                let d=rounded_distance(fx,fy,rect,11.);
+                let cover=(0.5-d).clamp(0.,1.);
+                let dy=fy-t as f64;
+                let sheen=(1.-dy/h as f64)*0.065;
+                c=mix(c,[116.,141.,166.],cover*(0.14+sheen));
+                if dy<44. { c=mix(c,[220.,237.,255.],cover*0.085); }
+                if dy.floor()==43. || (t==100 && ((l==24 && y==325)||(l==540 && y==448))) {
+                    c=mix(c,[198.,222.,250.],cover*0.25);
                 }
+                let edge=(1.-(d+0.55).abs()).clamp(0.,1.);
+                c=mix(c,[201.,225.,255.],edge*0.39);
+                break;
             }
             // DIB 32-bit RGB is B,G,R,0 in little-endian memory.
-            pixels.push((c[0].round() as u32)<<16|(c[1].round() as u32)<<8|c[2].round() as u32);
+            let byte=|v:f64|v.round().clamp(0.,255.) as u32;
+            pixels.push(byte(c[0])<<16|byte(c[1])<<8|byte(c[2]));
         }
     }
     pixels

@@ -12,6 +12,18 @@ import calibrate
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_rejects_empty_partial_and_mismatched_preparation(self):
+        valid=dict(warm_enabled=True, warm_applied=True, adaptive=False, warm_bytes=12,
+                   budget_bytes=16, warm_errors=0, warm_files=1)
+        calibrate.validate_preparation(valid, True)
+        for field,value in (("warm_bytes",0),("warm_bytes",17),("warm_errors",1),
+                            ("warm_files",0),("warm_enabled",False),("warm_applied",False),
+                            ("adaptive",True),("warm_bytes",True),("budget_bytes",None)):
+            with self.subTest(field=field,value=value), self.assertRaises(calibrate.CalibrationFailed):
+                calibrate.validate_preparation({**valid,field:value}, True)
+        with self.assertRaises(calibrate.CalibrationFailed):
+            calibrate.validate_preparation(valid, False)
+
     def test_failure_does_not_echo_sensitive_arguments(self):
         result=subprocess.CompletedProcess(["secret"],1,'{"status":"timeout"}',"secret")
         with patch.object(calibrate.subprocess,"run",return_value=result):

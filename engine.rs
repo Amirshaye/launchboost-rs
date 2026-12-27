@@ -166,18 +166,25 @@ pub fn train(c: Config) -> Result<String,String> {
         let d=adaptive::decide(&pairs);
         let id=adaptive::fingerprint(&settings(&c,paths)?).map_err(|e|e.to_string())?;
         adaptive::save_policy(output,id,&d).map_err(|e|e.to_string())?;
-        return Ok(format!("{{\"enabled\":{},\"pairs\":{},\"wins\":{},\"median_saving_ms\":{:.3},\"median_saving_pct\":{:.3}}}",d.enable,d.pairs,d.wins,d.median_saving_ms,d.median_saving_pct));
+        return Ok(format!("{{\"enabled\":{},\"pairs\":{},\"wins\":{},\"net_saving_ms\":{:.3},\"median_saving_ms\":{:.3},\"median_saving_pct\":{:.3}}}",d.enable,d.pairs,d.wins,d.net_saving_ms,d.median_saving_ms,d.median_saving_pct));
     }
     Err("training requires evidence and output policy".into())
 }
 pub fn execute(c: Config) -> Result<LaunchReport,String> {
     if c.train.is_some() { return Err("training is not a launch operation".into()); }
     let all = Instant::now();
-    let possible = c.auto.as_deref().map(adaptive::policy_may_enable).unwrap_or(false);
-    let paths = if c.warming || possible { candidates(&c.exe,&c.assets,c.neighbors) } else { vec![] };
-    let allowed = if let Some(profile)=c.auto.as_ref().filter(|_|possible){
-        settings(&c,paths.clone()).ok().and_then(|s|adaptive::fingerprint(&s).ok()).map(|id|adaptive::policy_allows(profile,id)).unwrap_or(false)
-    }else{false};
+    // Read a single policy snapshot. A disabled profile needs no file discovery.
+    let expected = c.auto.as_deref().and_then(adaptive::enabled_fingerprint);
+    let paths = if c.warming || expected.is_some() { candidates(&c.exe,&c.assets,c.neighbors) } else { vec![] };
+    let (paths,allowed) = if let Some(id)=expected {
+        match settings(&c,paths) {
+            Ok(s) => {
+                let matches = adaptive::fingerprint(&s).ok()==Some(id);
+                (s.files,matches)
+            }
+            Err(_) => (Vec::new(),false),
+        }
+    } else { (paths,false) };
     let enabled=c.warming||allowed;
     let r = if enabled {
         warm(&paths, memory_budget(c.budget), Duration::from_millis(c.warm_ms))

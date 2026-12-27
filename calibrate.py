@@ -37,6 +37,16 @@ def run_tool(command, timeout):
         raise CalibrationFailed(f"Launcher trial failed: {status}")
     return data
 
+def validate_preparation(data, warming):
+    counts = [data.get(k) for k in ("warm_bytes", "budget_bytes", "warm_errors", "warm_files")]
+    if any(type(v) is not int or v < 0 for v in counts):
+        raise CalibrationFailed("Invalid preparation counters")
+    size, budget, errors, files = counts
+    if (data.get("warm_enabled") is not warming or data.get("warm_applied") is not warming
+            or data.get("adaptive") is not False or errors or size > budget
+            or (size > 0) != warming or (files > 0) != warming):
+        raise CalibrationFailed("Incomplete or unexpected preparation. Check files and repeat calibration.")
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tool",required=True,type=pathlib.Path)
@@ -100,6 +110,7 @@ def main():
                             started=time.perf_counter()
                             data=run_tool([str(tool),"--prepare-only",*base,*settings,*cmd],a.warm_ms/1000+60)
                             if data.get("status")!="prepared": raise CalibrationFailed("Cache preparation did not complete")
+                            validate_preparation(data, True)
                             prep=(time.perf_counter()-started)*1000
                         started=time.perf_counter()
                         try:
@@ -117,6 +128,7 @@ def main():
                         launch,total=d.get("launch_ms"),d.get("total_ms")
                         if d.get("status")!=expected or not all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0.001<=v<=3600000 for v in (launch,total)) or total<launch:
                             raise CalibrationFailed("Launcher returned invalid readiness measurements")
+                        validate_preparation(d, warming)
                         results[warming]=(launch,total)
                 pair=[results[False][0],results[True][0],results[False][1],results[True][1]]
                 writer.writerow(pair);f.flush();pairs.append(pair)
