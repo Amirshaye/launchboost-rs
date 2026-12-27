@@ -19,6 +19,8 @@ class PackagingTest(unittest.TestCase):
             with zipfile.ZipFile(archive) as z:
                 self.assertIsNone(z.testzip())
                 self.assertEqual(z.read('launchboost.exe'),exe.read_bytes())
+                for script in ('calibrate.py','benchmark.py'):
+                    self.assertEqual(z.read(script),pathlib.Path(__file__).with_name(script).read_bytes())
                 m=json.loads(z.read('BUILD.json'))
                 self.assertEqual(m['executable_sha256'],hashlib.sha256(exe.read_bytes()).hexdigest())
                 self.assertEqual(m['signature_status'],'not verified by packaging')

@@ -69,7 +69,7 @@ pub fn read_pairs(path: &Path) -> io::Result<Vec<Pair>> {
 }
 fn now() -> Option<u64> { SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d|d.as_secs()) }
 #[derive(Hash)]
-pub struct Settings { pub exe: PathBuf, pub args: Vec<OsString>, pub cwd: PathBuf, pub files: Vec<PathBuf>, pub budget: u64, pub warm_ms: u64, pub window: bool, pub neighbors: bool }
+pub struct Settings { pub exe: PathBuf, pub args: Vec<OsString>, pub cwd: PathBuf, pub files: Vec<PathBuf>, pub budget: u64, pub warm_ms: u64, pub timeout_ms: u64, pub window: bool, pub neighbors: bool }
 /// A non-cryptographic local configuration identifier, not an authentication mechanism.
 /// Refuses to authorize warming when file identity or metadata is unavailable.
 pub fn fingerprint(settings: &Settings) -> io::Result<u64> {

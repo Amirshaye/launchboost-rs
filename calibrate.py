@@ -1,9 +1,41 @@
 """Opt-in calibration on a real PC; no automatic game termination or cache flushing."""
-import argparse, csv, json, pathlib, random, subprocess, time, os
+import argparse, csv, json, pathlib, random, subprocess, time, os, math, sys
 
 def validate_windows_target(exe, windows):
     if windows and exe.suffix.lower() not in {".exe", ".com"}:
         raise ValueError("select the actual .exe or .com application, not a shortcut or script")
+
+class CalibrationStopped(Exception):
+    pass
+
+class CalibrationFailed(Exception):
+    pass
+
+def read_confirmation(prompt):
+    try:
+        return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        raise CalibrationStopped from None
+
+def run_tool(command, timeout):
+    # Do not echo argv/target arguments on failure: they may contain private data.
+    try:
+        r=subprocess.run(command,capture_output=True,text=True,timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise CalibrationFailed("Launcher did not report a result before its deadline") from None
+    except OSError:
+        raise CalibrationFailed("Could not run launcher; check the executable and permissions") from None
+    try:
+        data=json.loads(r.stdout)
+        if not isinstance(data,dict): raise ValueError()
+    except ValueError:
+        raise CalibrationFailed("Launcher returned no usable JSON result") from None
+    if r.returncode:
+        status=data.get("status")
+        if status not in {"timeout","exited_before_ready","no_files_prepared"}:
+            status="unknown failure"
+        raise CalibrationFailed(f"Launcher trial failed: {status}")
+    return data
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -17,10 +49,12 @@ def main():
     p.add_argument("--cwd",type=pathlib.Path,help="Working directory for the target application (default: inherited)")
     p.add_argument("--budget-mib",type=int,default=64)
     p.add_argument("--warm-ms",type=int,default=1500)
+    p.add_argument("--timeout-ms",type=int,default=60000,help="Automatic readiness timeout (1..600000 ms)")
     p.add_argument("app_args",nargs=argparse.REMAINDER)
     a=p.parse_args()
     if not 8<=a.pairs<=40: p.error("8..40 pairs required")
     if not 1<=a.budget_mib<=512 or not 1<=a.warm_ms<=10000: p.error("budget-mib must be 1..512 and warm-ms 1..10000")
+    if not 1<=a.timeout_ms<=600000: p.error("timeout-ms must be 1..600000")
     if len(a.asset)>127 or any(not asset.is_file() for asset in a.asset): p.error("provide at most 127 existing asset files")
     if a.cwd is not None and not a.cwd.is_dir(): p.error("working directory does not exist")
     if a.mode=="window" and os.name!="nt": p.error("window mode requires Windows; use exit or manual")
@@ -33,9 +67,13 @@ def main():
     if args and args[0]=="--":args=args[1:]
     print("Only launch trusted programs you authorize. Exit mode repeats execution; use side-effect-free workloads only.")
     print("Close the target fully before each trial. Leave system state comparable; do not clear global caches.")
-    if input("Type RUN to begin: ").strip()!="RUN":return
+    try:
+        if read_confirmation("Type RUN to begin: ")!="RUN": return 0
+    except CalibrationStopped:
+        print("Calibration cancelled before starting.")
+        return 0
     a.output.mkdir(parents=True,exist_ok=False)
-    base=["--mode","window" if a.mode=="window" or (a.mode=="manual" and os.name=="nt") else "exit","--budget-mib",str(a.budget_mib),"--warm-ms",str(a.warm_ms)]
+    base=["--mode","window" if a.mode=="window" or (a.mode=="manual" and os.name=="nt") else "exit","--budget-mib",str(a.budget_mib),"--warm-ms",str(a.warm_ms),"--timeout-ms",str(a.timeout_ms)]
     if a.cwd is not None: base += ["--cwd",str(a.cwd.resolve())]
     settings=(["--neighbors"] if a.neighbors else [])+[v for asset in a.asset for v in ("--asset",str(asset.resolve()))]
     cmd=["--",str(exe),*args]
@@ -43,37 +81,72 @@ def main():
     orders=[False,True]*(a.pairs//2)+([False] if a.pairs%2 else [])
     rng.shuffle(orders)
     pairs=[]
-    with (a.output/"paired.csv").open("x",newline="",encoding="utf-8") as f:
-        writer=csv.writer(f);writer.writerow(["baseline_launch_ms","warm_launch_ms","baseline_total_ms","warm_total_ms"])
-        for idx,order in enumerate(orders):
-            results={}
-            for warming in (order,not order):
-                print(f"Pair {idx+1}/{a.pairs}, {'warm' if warming else 'baseline'}")
-                if a.mode!="exit":
-                    if input("Confirm target is fully closed (Enter, or q to stop): ").lower()=="q":return
-                if a.mode=="manual":
-                    prep=0
-                    if warming:
+    state="failed"
+    reason=None
+    decision=None
+    try:
+        with (a.output/"paired.csv").open("x",newline="",encoding="utf-8") as f:
+            writer=csv.writer(f);writer.writerow(["baseline_launch_ms","warm_launch_ms","baseline_total_ms","warm_total_ms"])
+            for idx,order in enumerate(orders):
+                results={}
+                for warming in (order,not order):
+                    print(f"Pair {idx+1}/{a.pairs}, {'warm' if warming else 'baseline'}")
+                    if a.mode!="exit":
+                        if read_confirmation("Confirm target is fully closed (Enter, or q to stop): ").lower()=="q":
+                            raise CalibrationStopped()
+                    if a.mode=="manual":
+                        prep=0
+                        if warming:
+                            started=time.perf_counter()
+                            data=run_tool([str(tool),"--prepare-only",*base,*settings,*cmd],a.warm_ms/1000+60)
+                            if data.get("status")!="prepared": raise CalibrationFailed("Cache preparation did not complete")
+                            prep=(time.perf_counter()-started)*1000
                         started=time.perf_counter()
-                        subprocess.run([str(tool),"--prepare-only",*base,*settings,*cmd],check=True,capture_output=True,text=True,timeout=60)
-                        prep=(time.perf_counter()-started)*1000
-                    started=time.perf_counter()
-                    subprocess.Popen([str(exe),*args],cwd=a.cwd.resolve() if a.cwd else None)
-                    if input("When the agreed menu/working screen is ready, switch here and press Enter (or q to stop): ").strip().lower()=="q": return
-                    launch=(time.perf_counter()-started)*1000
-                    results[warming]=(launch,launch+prep)
-                else:
-                    flags=["--warm",*settings] if warming else []
-                    r=subprocess.run([str(tool),*base,*flags,*cmd],check=True,capture_output=True,text=True,timeout=90)
-                    d=json.loads(r.stdout)
-                    results[warming]=(d["launch_ms"],d["total_ms"])
-            pair=[results[False][0],results[True][0],results[False][1],results[True][1]]
-            writer.writerow(pair);f.flush();pairs.append(pair)
-    # Manual readiness has human reaction/focus bias; do not automatically enable based on it.
-    if a.mode=="manual":
-        print("Manual game/GUI timing evidence recorded. No automatic policy generated from human timing.")
-        return
-    r=subprocess.run([str(tool),"--train",str(a.output/"paired.csv"),"--policy",str(a.output/"launch.policy"),*base,*settings,*cmd],capture_output=True,text=True,check=True)
-    print(r.stdout.strip())
-    print("Use --auto with the identical options (including --cwd), executable, arguments and working directory.")
-if __name__=="__main__":main()
+                        try:
+                            subprocess.Popen([str(exe),*args],cwd=a.cwd.resolve() if a.cwd else None)
+                        except OSError:
+                            raise CalibrationFailed("Could not launch target application") from None
+                        if read_confirmation("When the agreed menu/working screen is ready, switch here and press Enter (or q to stop): ").lower()=="q":
+                            raise CalibrationStopped()
+                        launch=(time.perf_counter()-started)*1000
+                        results[warming]=(launch,launch+prep)
+                    else:
+                        flags=["--warm",*settings] if warming else []
+                        d=run_tool([str(tool),*base,*flags,*cmd],(a.timeout_ms+a.warm_ms)/1000+30)
+                        expected="first_visible_window" if a.mode=="window" else "exited_ok"
+                        launch,total=d.get("launch_ms"),d.get("total_ms")
+                        if d.get("status")!=expected or not all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0.001<=v<=3600000 for v in (launch,total)) or total<launch:
+                            raise CalibrationFailed("Launcher returned invalid readiness measurements")
+                        results[warming]=(launch,total)
+                pair=[results[False][0],results[True][0],results[False][1],results[True][1]]
+                writer.writerow(pair);f.flush();pairs.append(pair)
+        if a.mode=="manual":
+            print("Manual game/GUI timing evidence recorded. No automatic policy generated from human timing.")
+        else:
+            pending=a.output/"launch.policy.pending"
+            decision=run_tool([str(tool),"--train",str(a.output/"paired.csv"),"--policy",str(pending),*base,*settings,*cmd],30)
+            if not isinstance(decision.get("enabled"),bool) or not pending.is_file():
+                raise CalibrationFailed("Launcher returned an invalid policy decision")
+            pending.rename(a.output/"launch.policy")
+            print(json.dumps(decision,ensure_ascii=False))
+            print("Use --auto with the identical options (including --cwd and --timeout-ms), executable, arguments and working directory.")
+        state="complete"
+    except (CalibrationStopped,KeyboardInterrupt):
+        state="cancelled"
+        reason="Stopped by user; any running application was left alone."
+    except CalibrationFailed as e:
+        reason=str(e)
+    except OSError:
+        reason="Could not write calibration data; check available space and permissions."
+    # Missing report or incomplete status means the CSV is not a complete run.
+    summary={"status":state,"mode":a.mode,"pairs_requested":a.pairs,"pairs_completed":len(pairs),
+             "timeout_ms":a.timeout_ms,"budget_mib":a.budget_mib,"warm_ms":a.warm_ms,
+             "seed":26411,"policy_generated":state=="complete" and a.mode!="manual",
+             "decision":decision if state=="complete" else None,"reason":reason}
+    with (a.output/"calibration.json").open("x",encoding="utf-8") as f:
+        json.dump(summary,f,indent=2);f.write("\n")
+    if reason:
+        print(reason,file=sys.stderr)
+        print(f"Preserved {len(pairs)}/{a.pairs} complete pairs. Do not use an incomplete run as policy evidence.",file=sys.stderr)
+    return 1 if state=="failed" else 0
+if __name__=="__main__":sys.exit(main())
