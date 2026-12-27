@@ -183,7 +183,7 @@ mod win {
     struct State {
         controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
         calibration:Option<GuidedCalibration>,calibration_window:bool,learning:bool,worker_learning:Option<String>,
-        standby:Arc<Mutex<launchboost::standby::Standby>>,standby_worker:Option<Receiver<Result<launchboost::standby::StandbyStatus,String>>>,standby_estimate:u64,standby_armed:bool,standby_cancel:Option<Arc<AtomicBool>>,
+        standby:Arc<Mutex<launchboost::standby::Standby>>,standby_worker:Option<Receiver<Result<String,String>>>,standby_estimate:u64,standby_armed:bool,standby_cancel:Option<Arc<AtomicBool>>,
         smart_profile:Option<(PathBuf,PathBuf,launchboost::smart_cache::Profile)>,cache_worker:Option<Receiver<Result<CacheWork,String>>>,cache_cancel:Option<Arc<AtomicBool>>,guided_test_marker:Option<PathBuf>,guided_preview:bool,
         self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,responsive_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
     }
@@ -464,6 +464,7 @@ mod win {
             item(standby,"Start once at next safe idle window…",243,false,!has_path||cache_running||standby_armed);
             item(standby,"Cancel armed standby",248,false,!standby_armed);
             item(standby,"Check tracked process",241,false,standby_armed);
+            item(standby,"Probe own standby window (responsive only)",249,false,standby_armed);
             item(standby,"Detach tracking (leave app open)",242,false,standby_armed);
             for (i,v) in [2,4,8,16].into_iter().enumerate(){item(standby,&format!("Peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
         }
@@ -496,7 +497,7 @@ mod win {
             return
         }
         if (250..=255).contains(&choice)||choice==257||choice==258{smart_cache_action(hwnd,choice as usize);return}
-        if (240..=248).contains(&choice) {
+        if (240..=249).contains(&choice) {
             standby_menu_action(hwnd,choice as usize);return
         }
         if choice==231{
@@ -579,6 +580,30 @@ mod win {
             if let Ok(mut standby)=controller.lock(){standby.detach_tracking();text(c.result,"Smart Standby tracking detached. No application was closed.");}
             else{text(c.result,"Standby controller unavailable.");}return
         }
+        if choice==249{
+            let(tx,rx)=mpsc::channel();
+            let cancel=Arc::new(AtomicBool::new(false));let flag=Arc::clone(&cancel);
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=Some(rx);st.standby_armed=false;st.standby_cancel=Some(cancel);});
+            refresh_controls();text(c.result,"Checking an owned standby window for up to two seconds (no project/readiness claim)…");
+            let spawned=thread::Builder::new().name("launchboost-standby-probe".into()).spawn(move||{
+                use launchboost::standby::WindowProbe::*;
+                let result=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
+                    .and_then(|mut standby|standby.probe_owned_window(||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string()))
+                    .map(|r|match r{
+                        Responsive{pid,observation_ms}=>format!("PID {pid}: responsive titled window observed after {observation_ms} ms of this check. This is not launch time or document readiness."),
+                        NotObserved{pid}=>format!("PID {pid}: no stable responsive window observed within the check. It may still be loading or not expose a qualifying window."),
+                        Exited{pid}=>format!("PID {pid}: owned application exited. No restart."),
+                        NotOwned=>"No application started by this controller is tracked. Existing apps are not probed.".into(),
+                        Cancelled=>"Standby window check cancelled.".into()
+                    });
+                let _=tx.send(result);
+            });
+            if let Err(e)=spawned{
+                STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=None;st.standby_cancel=None;});
+                refresh_controls();text(c.result,&format!("Could not start window probe: {e}"));
+            }
+            return;
+        }
         if choice!=240&&choice!=243{return}
         let armed=choice==243;
         let Some(path)=path else{text(c.result,"Select a trusted application first.");return};
@@ -609,7 +634,7 @@ mod win {
                 controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())?
                     .start_cancellable(&path,launchboost::standby::MemoryPolicy{estimated_peak_bytes:estimate*1024*1024*1024},||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())
             })();
-            let _=tx.send(result);
+            let _=tx.send(result.map(standby_text));
         });
         if let Err(e)=spawned{
             STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=None;st.standby_armed=false;st.standby_cancel=None;});
@@ -626,7 +651,7 @@ mod win {
             st.standby_worker=None;st.standby_armed=false;st.standby_cancel=None;
             Some((st.controls,result))
         });
-        if let Some((c,result))=done {text(c.result,&result.map(standby_text).unwrap_or_else(|e|e));refresh_controls();}
+        if let Some((c,result))=done {text(c.result,&result.unwrap_or_else(|e|e));refresh_controls();}
     }
     fn cancel_smart_cache(){
         STATE.with(|s|if let Some(st)=s.borrow().as_ref(){
@@ -1416,7 +1441,7 @@ mod win {
                 0
             },
             WM_TIMER=>{caption_hover(hwnd);live_status();poll_standby();poll_smart_cache();tick(hwnd);0},
-            WM_DESTROY=>{cancel_smart_cache();cancel_standby_arm();unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
+            WM_DESTROY=>{cancel_smart_cache();STATE.with(|s|if let Some(flag)=s.borrow().as_ref().and_then(|st|st.standby_cancel.as_ref()).cloned(){flag.store(true,Ordering::Relaxed);});unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
             _=>unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)},
         }
     }
@@ -1589,12 +1614,18 @@ mod win {
                 if profile.file_count()==0{return Err("empty module profile".into());}
                 let cancel=smart_cache::prepare_cancellable(&profile,root,1024,Duration::from_secs(1),||true).map_err(|e|e.to_string())?;
                 if cancel.bytes!=0||cancel.stop!=smart_cache::Stop::Cancelled{return Err("cancellation read files".into());}
+                use launchboost::standby::WindowProbe;
+                if standby.probe_owned_window(||true).map_err(|e|e.to_string())?!=WindowProbe::Cancelled{return Err("cancelled window probe was not stopped".into());}
+                if !matches!(standby.probe_owned_window(||false).map_err(|e|e.to_string())?,WindowProbe::Responsive{pid:observed,..} if observed==pid){
+                    return Err("owned responsive window proxy not observed".into());
+                }
                 let until=Instant::now()+Duration::from_secs(10);
                 while Instant::now()<until {
                     match standby.observe().map_err(|e|e.to_string())?{
                         StandbyStatus::Exited{code:Some(0),..}=>{
                             if std::fs::read_to_string(&marker).map_err(|e|e.to_string())?.trim()!="done"{return Err("fixture completion marker missing".into())}
                             standby.detach_tracking();
+                            if standby.probe_owned_window(||false).map_err(|e|e.to_string())?!=WindowProbe::NotOwned{return Err("detached probe had a target".into());}
                             return Ok(());
                         }
                         StandbyStatus::Exited{..}=>return Err("fixture exited unexpectedly".into()),

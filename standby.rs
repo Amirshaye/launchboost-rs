@@ -100,6 +100,17 @@ pub enum StandbyStatus {
     Exited { pid: u32, code: Option<i32> },
 }
 
+/// Result of an explicitly requested short generic window probe. It does
+/// not verify project, document, plugin, render or editing readiness.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum WindowProbe {
+    Responsive { pid:u32, observation_ms:u64 },
+    NotObserved { pid:u32 },
+    Exited { pid:u32 },
+    NotOwned,
+    Cancelled,
+}
+
 #[derive(Debug)]
 pub enum StandbyError {
     UnsupportedPlatform,
@@ -170,6 +181,19 @@ impl Standby {
         { Ok(StandbyStatus::Idle) }
     }
 
+    /// Sample only the exact child previously started by this controller.
+    /// Pre-existing or other-session apps are never probed. A responsive
+    /// titled window is only a generic proxy; this does not prove a valid
+    /// document or an application ready for work. Cooperatively bounded.
+    pub fn probe_owned_window(&mut self,cancelled:impl FnMut()->bool)->Result<WindowProbe,StandbyError>{
+        #[cfg(windows)] {
+            match &mut self.tracked{
+                Some(t)=>t.probe_owned_window(cancelled).map_err(StandbyError::Probe),
+                None=>Ok(WindowProbe::NotOwned),
+            }
+        }
+        #[cfg(not(windows))] {let _=cancelled;Err(StandbyError::UnsupportedPlatform)}
+    }
     /// Read system memory and optional exact owned process counters only.
     /// Memory pressure is advisory: never evict, close or suspend an app.
     pub fn resources(&mut self)->Result<ResourceObservation,StandbyError>{
@@ -403,6 +427,27 @@ mod native {
         process: Process,
     }
     impl Tracked {
+        pub(super) fn probe_owned_window(&mut self,mut cancelled:impl FnMut()->bool)->io::Result<WindowProbe>{
+            let Process::Started(child)=&mut self.process else{return Ok(WindowProbe::NotOwned);};
+            let pid=child.id();let started=std::time::Instant::now();
+            let limit=std::time::Duration::from_secs(2);
+            let mut stable=crate::readiness::StableWindow::default();
+            while started.elapsed()<limit{
+                if cancelled(){return Ok(WindowProbe::Cancelled);}
+                if child.try_wait()?.is_some(){return Ok(WindowProbe::Exited{pid});}
+                let candidate=crate::readiness::responsive_candidate(pid,limit.saturating_sub(started.elapsed()));
+                let now=std::time::Instant::now();
+                // Recheck the still-owned child before returning a proxy
+                // result. Never interact with an exited/reused PID.
+                if child.try_wait()?.is_some(){return Ok(WindowProbe::Exited{pid});}
+                if cancelled(){return Ok(WindowProbe::Cancelled);}
+                if stable.observe(candidate,now)&&started.elapsed()<limit{
+                    return Ok(WindowProbe::Responsive{pid,observation_ms:started.elapsed().as_millis() as u64});
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25).min(limit.saturating_sub(started.elapsed())));
+            }
+            Ok(WindowProbe::NotObserved{pid})
+        }
         pub(super) fn metrics(&mut self)->Option<crate::metrics::ProcessMetrics>{
             match &mut self.process {
                 Process::Started(child)=>if matches!(child.try_wait(),Ok(None)){crate::metrics::collect(child)}else{None},

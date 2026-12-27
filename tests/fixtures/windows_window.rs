@@ -43,8 +43,8 @@ fn main() {
         unsafe { ShowWindow(hwnd, 4); }
         assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
         let standby_fixture=std::env::current_exe().ok().and_then(|p|p.file_stem().map(|n|n=="standby-window")).unwrap_or(false);
-        if mode=="responsive"||adobe_proxy{
-            let until=Instant::now()+Duration::from_millis(if adobe_proxy{8000}else{1000});
+        if mode=="responsive"||adobe_proxy||standby_fixture{
+            let until=Instant::now()+Duration::from_millis(if adobe_proxy{8000}else if standby_fixture{5000}else{1000});
             let mut msg:Msg=unsafe{std::mem::zeroed()};
             while Instant::now()<until && unsafe{IsWindow(hwnd)}!=0 {
                 unsafe{while PeekMessageW(&mut msg,0,0,0,1)!=0{TranslateMessage(&msg);DispatchMessageW(&msg);}}

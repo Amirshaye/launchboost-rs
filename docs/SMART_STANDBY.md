@@ -105,3 +105,13 @@ net **all-in** change, and maximum observed preparation memory (not a true
 process peak). Separate request-ready memory values are recorded for both
 arms. Reuse requires the exact original process to respond to the synthetic
 request and the ordinary second invocation to exit successfully.
+
+### Check the owned standby window (development)
+
+The optional short window probe inspects only the exact child process that
+this standby controller started. It never observes an existing/other-session
+application, activates a window, sends input, restarts or closes anything.
+A check lasts up to two seconds and reports a stable responsive titled
+window, no observed proxy, exit or cancellation. The elapsed time is the
+duration of this check, **not application launch time**; even a responsive
+window is not necessarily ready to edit, load a document or render.
