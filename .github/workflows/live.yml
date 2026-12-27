@@ -1,9 +1,6 @@
 name: External Windows launches
 on:
   workflow_dispatch:
-  push:
-    branches: ['feature/foreground-boost-028']
-    paths: ['tools/**', 'live.rs', '.github/workflows/live.yml']
 permissions:
   contents: read
 jobs:
