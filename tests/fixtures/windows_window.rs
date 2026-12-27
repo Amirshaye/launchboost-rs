@@ -36,7 +36,8 @@ fn main() {
         // SW_SHOWNOACTIVATE: don't steal foreground focus.
         unsafe { ShowWindow(hwnd, 4); }
         assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
-        thread::sleep(Duration::from_millis(750));
+        let standby_fixture=std::env::current_exe().ok().and_then(|p|p.file_stem().map(|n|n=="standby-window")).unwrap_or(false);
+        thread::sleep(Duration::from_millis(if standby_fixture{2500}else{750}));
     } else {
         thread::sleep(Duration::from_millis(300));
     }

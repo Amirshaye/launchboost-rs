@@ -49,6 +49,7 @@ def main():
 
         assert run([str(root / "launchboost.exe"), "--version"]).strip() == "LaunchBoost " + meta["version"]
         run([str(root / "launchboost-gui.exe"), "--self-test"],timeout=30)
+        assert run([str(root/"launchboost-smart-cache.exe"),"--version"]).strip()=="LaunchBoost Smart Cache "+meta["version"]
         assert subprocess.run([str(root/"launchboost-smart-cache.exe"),"--help"],cwd=root,check=True,capture_output=True,text=True,timeout=10).stderr.startswith("LaunchBoost Smart Cache")
         for script in ("benchmark.py", "calibrate.py"):
             assert "--tool" in run([sys.executable, script, "--help"])

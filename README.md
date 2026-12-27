@@ -70,3 +70,12 @@ Experimental desktop and command-line project. Results depend on the application
 [Technical guide & real benchmark results](TECHNICAL.md) · [MIT](LICENSE)
 
 [Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)
+
+## 0.9.0 candidate development
+
+The development branch contains seven experimental improvements; see
+[CHANGELOG.md](CHANGELOG.md) for scope and [GUI.md](GUI.md) for controls.
+The published download above remains the prior release until a candidate is
+validated. Adobe speedups, standby reuse and file-preparation benefit must be
+measured independently on real machines; no numerical improvement is claimed
+from build tests alone.

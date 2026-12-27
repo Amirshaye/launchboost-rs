@@ -25,6 +25,7 @@ fn run()->io::Result<()> {
     let args:Vec<_>=env::args_os().skip(1).collect();
     let Some(command)=args.first().and_then(|a|a.to_str()) else{usage();return Err(invalid("missing command"));};
     if ["-h","--help","help"].contains(&command) && args.len()==1 {usage();return Ok(());}
+    if ["-V","--version"].contains(&command)&&args.len()==1{println!("LaunchBoost Smart Cache {}",env!("CARGO_PKG_VERSION"));return Ok(());}
     if !cfg!(windows) {return Err(io::Error::new(io::ErrorKind::Unsupported,"Smart Cache CLI is Windows-only"));}
     let path=|i:usize|args.get(i).map(Path::new).ok_or_else(||invalid("missing path"));
     let num=|i:usize|args.get(i).and_then(|v|v.to_str()).and_then(|v|v.parse::<u64>().ok()).ok_or_else(||invalid("invalid number"));

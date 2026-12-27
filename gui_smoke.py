@@ -1,7 +1,7 @@
 """Windows-only integration test of the three desktop actions and own-window preview."""
 import ctypes as C
 from ctypes import wintypes as W
-import pathlib, struct, subprocess, sys, tempfile, time
+import os, pathlib, shutil, struct, subprocess, sys, tempfile, time
 
 gui=pathlib.Path(sys.argv[1]).resolve()
 fixture_src=pathlib.Path(__file__).parent/"tests"/"fixtures"/"windows_window.rs"
@@ -103,7 +103,20 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
         time.sleep(.025)
     assert settings_marker.read_text()=="done","quoted argument or working directory was not passed to target"
     settings_marker.unlink()
-    guided=subprocess.Popen([str(gui),"--self-test-guided-preview",str(fixture)])
+    standby_fixture=fixture.with_name("standby-window.exe")
+    standby_marker=standby_fixture.with_suffix(".done")
+    shutil.copyfile(fixture,standby_fixture)
+    subprocess.run([str(gui),"--self-test-standby-cache",str(standby_fixture)],check=True,timeout=30)
+    assert standby_marker.read_text().strip() in {"done","admission_skip"}
+    print("Native standby/cache probe:",standby_marker.read_text().strip(),flush=True)
+    standby_marker.unlink()
+    standby_fixture.unlink()
+    isolated_local=pathlib.Path(temp)/"isolated local appdata"
+    isolated_local.mkdir()
+    learning_env=os.environ.copy()
+    learning_env["LOCALAPPDATA"]=str(isolated_local)
+    learning_env["LB_GUI_SMOKE_LEARNING"]="isolated"
+    guided=subprocess.Popen([str(gui),"--self-test-guided-learn-preview",str(fixture)],env=learning_env)
     guided_hwnd=None
     try:
         deadline=time.monotonic()+100
@@ -120,6 +133,10 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
         guided.wait(timeout=15)
     assert guided.returncode==0
     assert marker.read_text().splitlines()==["done"]*16,"guided trials did not naturally finish"
+    bank=isolated_local/"LaunchBoostRS"/"learning"
+    learned=list(bank.glob("*.policy"))
+    assert len(learned)==1 and len(learned[0].with_suffix(".csv").read_text().splitlines())==9,"Auto Learn snapshot missing"
+    print("Native Auto Learn and Performance Dashboard passed.",flush=True)
     evidence=fixture.with_suffix(".csv")
     policy=fixture.with_suffix(".policy")
     assert len(evidence.read_text().splitlines())==9 and policy.read_text().startswith("launchboost-policy-v1")

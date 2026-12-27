@@ -26,6 +26,7 @@ fn block(key: &str, kind: u16, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
 fn string(key: &str, value: &str) -> Vec<u8> { block(key, 1, &wide(value), &[]) }
 fn resource(version: [u16; 4], internal: &str, filename: &str, description: &str) -> Vec<u8> {
     let v = format!("{}.{}.{}.{}", version[0], version[1], version[2], version[3]);
+    let product_version=env!("CARGO_PKG_VERSION");
     let hi = (u32::from(version[0]) << 16) | u32::from(version[1]);
     let lo = (u32::from(version[2]) << 16) | u32::from(version[3]);
     let mut fixed = Vec::new();
@@ -39,7 +40,7 @@ fn resource(version: [u16; 4], internal: &str, filename: &str, description: &str
         string("InternalName", internal),
         string("OriginalFilename", filename),
         string("ProductName", "LaunchBoost RS"),
-        string("ProductVersion", &v),
+        string("ProductVersion", product_version),
         string("LegalCopyright", "Copyright (c) 2026 LaunchBoost RS contributors"),
     ];
     let table = block("040904B0", 1, &[], &strings);

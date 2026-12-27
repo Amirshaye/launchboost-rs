@@ -761,7 +761,13 @@ mod win {
                         let previous=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.series.len()==8&&st.series_stale&&st.series_context.as_ref().is_some_and(|ctx|ctx.window_mode)));
                         unsafe{SendMessageW(c.exit,BM_CLICK,0,0);}
                         let restored=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.series.len()==8&&!st.series_stale&&st.series_context.as_ref().is_some_and(|ctx|ctx.window_mode)));
-                        if previous&&restored{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
+                        let learning_test=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.learning));
+                        let history_ok=if learning_test{
+                            unsafe{SendMessageW(hwnd,WM_COMMAND,118,0);}
+                            let shown=get_text(c.result);
+                            shown.contains("Performance Dashboard")&&shown.contains("Normal ")&&shown.contains("Median paired saving")
+                        }else{true};
+                        if previous&&restored&&history_ok{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
                         else{unsafe{PostQuitMessage(1);}}
                     }
                     else{unsafe{PostQuitMessage(if ok{0}else{1});}}
@@ -1247,12 +1253,14 @@ mod win {
         let asset_test=args.len()==3&&args[0]=="--self-test-assets";
         let layout_test=args.len()==1&&args[0]=="--self-test-layout";
         let guided_test=args.len()==1&&args[0]=="--self-test-guided-controls";
-        let guided_preview=args.len()==2&&args[0]=="--self-test-guided-preview";
+        let guided_learning=args.len()==2&&args[0]=="--self-test-guided-learn-preview";
+        let guided_preview=(args.len()==2&&args[0]=="--self-test-guided-preview")||guided_learning;
+        let standby_cache_test=args.len()==2&&args[0]=="--self-test-standby-cache";
         let guided_full_test=(args.len()==2&&args[0]=="--self-test-guided")||guided_preview;
         let (self_test,test_path)=match args.as_slice(){
             [flag] if flag=="--self-test-layout"=>(None,None),
             [flag] if flag=="--self-test-guided-controls"=>(None,std::env::current_exe().ok()),
-            [flag,path] if flag=="--self-test-guided"||flag=="--self-test-guided-preview"=>(None,Some(PathBuf::from(path))),
+            [flag,path] if flag=="--self-test-guided"||flag=="--self-test-guided-preview"||flag=="--self-test-guided-learn-preview"||flag=="--self-test-standby-cache"=>(None,Some(PathBuf::from(path))),
             []=>(None,None),
             [flag] if flag=="--self-test"=>(Some(Action::PrepareOnly),std::env::current_exe().ok()),
             [flag,path] if flag=="--self-test-measure"=>(Some(Action::Measure),Some(PathBuf::from(path))),
@@ -1262,6 +1270,7 @@ mod win {
             [flag,path,_policy] if flag=="--self-test-profile"=>(Some(Action::Adaptive),Some(PathBuf::from(path))),
             _=>return 2,
         };
+        if guided_learning && std::env::var_os("LB_GUI_SMOKE_LEARNING").as_deref()!=Some(std::ffi::OsStr::new("isolated")){return 2;}
         let guided_marker=if guided_full_test{let marker=test_path.as_ref().unwrap().with_extension("done");if marker.exists(){return 2;}Some(marker)}else{None};
         unsafe{SetProcessDPIAware();}
         let system_dpi=unsafe{GetDpiForSystem()}.clamp(96,480) as i32;
@@ -1333,7 +1342,7 @@ mod win {
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:false,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,smart_profile:None,cache_worker:None,cache_cancel:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:guided_learning,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,smart_profile:None,cache_worker:None,cache_cancel:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
         if !high_contrast {
             let dark:i32=1;
             let no_border:u32=0xffff_fffe;
@@ -1359,6 +1368,49 @@ mod win {
             unsafe{ShowWindow(hwnd,9);UpdateWindow(hwnd);}
             let restored_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
             unsafe{PostQuitMessage(if normal_ok&&max_ok&&restored_ok{0}else{1});}
+        }
+        if standby_cache_test {
+            let passed=(||->Result<(),String>{
+                use launchboost::{standby::{Standby,StandbyStatus,StandbyError,MemoryPolicy,MIN_ESTIMATE_BYTES},smart_cache};
+                let exe=test_path.as_ref().ok_or("missing fixture")?;
+                let root=exe.parent().ok_or("missing fixture folder")?;
+                let marker=exe.with_extension("done");
+                if marker.exists(){return Err("existing marker".into());}
+                let mut standby=Standby::default();
+                let started=standby.start(exe,MemoryPolicy{estimated_peak_bytes:MIN_ESTIMATE_BYTES});
+                let pid=match started {
+                    Ok(StandbyStatus::Started{pid})=>pid,
+                    Err(StandbyError::Admission(_))=>{
+                        // Hosted memory constraints are not a functional failure;
+                        // verify that no process started and report a safe skip.
+                        if standby.observe().map_err(|e|e.to_string())?!=StandbyStatus::Idle{return Err("admission refusal tracked a process".into())}
+                        std::fs::write(&marker,b"admission_skip").map_err(|e|e.to_string())?;
+                        return Ok(());
+                    },
+                    Ok(other)=>return Err(format!("unexpected standby state {other:?}")),
+                    Err(e)=>return Err(e.to_string()),
+                };
+                thread::sleep(Duration::from_millis(100));
+                let observed=smart_cache::observe_modules(root,exe,pid).map_err(|e|e.to_string())?;
+                let profile=smart_cache::learn(root,exe,&observed).map_err(|e|e.to_string())?;
+                if profile.file_count()==0{return Err("empty module profile".into());}
+                let cancel=smart_cache::prepare_cancellable(&profile,root,1024,Duration::from_secs(1),||true).map_err(|e|e.to_string())?;
+                if cancel.bytes!=0||cancel.stop!=smart_cache::Stop::Cancelled{return Err("cancellation read files".into());}
+                let until=Instant::now()+Duration::from_secs(10);
+                while Instant::now()<until {
+                    match standby.observe().map_err(|e|e.to_string())?{
+                        StandbyStatus::Exited{code:Some(0),..}=>{
+                            if std::fs::read_to_string(&marker).map_err(|e|e.to_string())?.trim()!="done"{return Err("fixture completion marker missing".into())}
+                            standby.detach_tracking();
+                            return Ok(());
+                        }
+                        StandbyStatus::Exited{..}=>return Err("fixture exited unexpectedly".into()),
+                        _=>thread::sleep(Duration::from_millis(25)),
+                    }
+                }
+                Err("fixture did not exit naturally".into())
+            })();
+            unsafe{PostQuitMessage(if passed.is_ok(){0}else{1});}
         }
         if guided_full_test {
             if let Some(path)=test_path.clone(){

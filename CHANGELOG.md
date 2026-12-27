@@ -1,0 +1,27 @@
+# LaunchBoost RS development changelog
+
+## 0.9.0-rc.1 (candidate, not a verified Adobe speed release)
+
+Seven feature areas have an initial implementation:
+
+- Adaptive Boost: identity-checked launch tree, capped CPU-scaled leases,
+  demand-sensitive duration and restoration, lower minimized UI polling.
+- Render Guard: give established creative workloads priority protection by
+  pausing only LaunchBoost's own boost under observed contention.
+- Auto Learn: session opt-in, complete local paired calibration records,
+  configuration matching, no automatic application start.
+- Startup Analyzer: offline sanitized reports of independent timing, process
+  counters and paired comparisons; no causal claim from aggregate counters.
+- Smart Standby: explicit ordinary start, estimated RAM admission and
+  process-status tracking, no automatic close/kill or cold-speed claim.
+- Smart Cache: observed installation modules only, opt-in one-shot idle warm,
+  bounded reads, cancellation and separate Windows CLI.
+- Performance Dashboard: current launch/preparation/total and available
+  exact-process metrics, local matching calibration history.
+
+Portable package adds Smart Cache CLI, startup analyzer, Photoshop benchmark
+tools and documentation. Native and portable regression tests are required
+before any release. Real Adobe launch-to-ready gains, hardware-specific cache
+benefits and resident-process reuse must be established on actual Windows
+installations. Version 0.2.9 remains the previous published build until a
+coherent candidate is validated; this is not a claim of 50–80% faster launch.
