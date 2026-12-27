@@ -1,4 +1,12 @@
-# LaunchBoost RS development changelog
+# LaunchBoost RS changelog
+
+## 0.3.0 — feature preview
+
+The first numbered preview after v0.2.9 includes the feature foundation and
+all of the candidate improvements below. See
+[release notes](docs/release-notes/v0.3.0.md). Actual Adobe speedups remain
+unverified; synthetic CPU-exit experiments must not be interpreted as
+document readiness.
 
 ## 0.3.0-rc.4 (candidate)
 
@@ -61,5 +69,4 @@ Portable package adds Smart Cache CLI, startup analyzer, Photoshop benchmark
 tools and documentation. Native and portable regression tests are required
 before any release. Real Adobe launch-to-ready gains, hardware-specific cache
 benefits and resident-process reuse must be established on actual Windows
-installations. Version 0.2.9 remains the previous published build until a
-coherent candidate is validated; this is not a claim of 50–80% faster launch.
+installations. This is not a claim of 50–80% faster launch.
