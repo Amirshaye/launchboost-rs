@@ -91,3 +91,5 @@ Windows Server 2025, eight paired trials per workload; uncontrolled mixed/warm c
 | whoami.exe | 12.31 | 12.01 | +2.43% | −1.67% |
 
 [Raw benchmark logs & artifacts](https://github.com/Amirshaye/launchboost-rs/actions/runs/51998473139) · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md)
+
+Exit and window-mode deadlines include process creation time. Readiness must be observed before the deadline; OS scheduling and process creation can delay return, so this is a cooperative timeout rather than an interruption guarantee. Timed-out applications continue to run.
