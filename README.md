@@ -71,7 +71,7 @@ Experimental desktop and command-line project. Results depend on the application
 
 [Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)
 
-## 0.9.0 candidate development
+## 0.3.0 candidate development
 
 The development branch contains seven experimental improvements; see
 [CHANGELOG.md](CHANGELOG.md) for scope and [GUI.md](GUI.md) for controls.
