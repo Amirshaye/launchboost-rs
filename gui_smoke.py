@@ -88,6 +88,11 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
             time.sleep(.025)
         assert marker.read_text().strip()=="done","target did not exit normally"
         marker.unlink()
+    asset=pathlib.Path(temp)/"selected cache file.bin"
+    asset.write_bytes(b"X"*(1024*1024))
+    subprocess.run([str(gui),"--self-test-assets",str(fixture),str(asset)],check=True,timeout=30)
+    assert not marker.exists(),"prepare-only unexpectedly launched target"
+    asset.unlink()
     settings_dir=pathlib.Path(temp)/"working folder"
     settings_dir.mkdir()
     settings_marker=settings_dir/"marker file.done"

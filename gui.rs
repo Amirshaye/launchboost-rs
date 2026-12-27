@@ -9,7 +9,7 @@ fn main() { std::process::exit(win::run()); }
 
 #[cfg(windows)]
 mod win {
-    use launchboost::{glass,adaptive::Pair,engine,guided::{GuidedCalibration,DEFAULT_PAIRS},gui_model::{self,Action,Request}};
+    use launchboost::{glass,adaptive::Pair,engine,guided::{GuidedCalibration,DEFAULT_PAIRS},gui_model::{self,Action,Request,PreparationOptions,MeasurementContext}};
     use std::{cell::RefCell,ffi::{c_void,OsString},mem::{size_of,zeroed},os::windows::ffi::{OsStrExt,OsStringExt},path::PathBuf,ptr::{null,null_mut},sync::mpsc::{self,Receiver,TryRecvError},thread,time::{Duration,Instant}};
     type Handle = isize;
     type WndProc = extern "system" fn(Handle,u32,usize,isize)->isize;
@@ -78,6 +78,11 @@ mod win {
         fn SetProcessDPIAware()->i32;
         fn GetDpiForSystem()->u32;
         fn GetParent(hwnd:Handle)->Handle;
+        fn CreatePopupMenu()->Handle;
+        fn DestroyMenu(menu:Handle)->i32;
+        fn AppendMenuW(menu:Handle,flags:u32,id:usize,text:*const u16)->i32;
+        fn TrackPopupMenu(menu:Handle,flags:u32,x:i32,y:i32,reserved:i32,hwnd:Handle,rect:*const Rect)->i32;
+        fn MessageBoxW(hwnd:Handle,text:*const u16,title:*const u16,kind:u32)->i32;
         fn GetDC(hwnd:Handle)->Handle;
         fn ReleaseDC(hwnd:Handle,dc:Handle)->i32;
         fn MoveWindow(hwnd:Handle,x:i32,y:i32,w:i32,h:i32,repaint:i32)->i32;
@@ -138,6 +143,7 @@ mod win {
     const ID_CHART:usize=111;
     const ID_COPY:usize=112;
     const ID_CLEAR:usize=113;
+    const ID_CACHE_OPTIONS:usize=114;
     const ID_MODE:usize=104;
     const WM_TIMER:u32=0x0113;
     const WM_DESTROY:u32=0x0002;
@@ -165,13 +171,13 @@ mod win {
     const ID_ADAPTIVE:usize=110;
 
     #[derive(Clone,Copy)]
-    struct Controls { heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle }
+    struct Controls { heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle,cache_options:Handle }
     #[derive(Clone,Copy)]
     struct Placement { handle:Handle,rect:(i32,i32,i32,i32),heading:bool }
     struct State {
         controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
         calibration:Option<GuidedCalibration>,calibration_window:bool,guided_test_marker:Option<PathBuf>,guided_preview:bool,
-        self_test:Option<Action>,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,placements:Vec<Placement>,client:(i32,i32),
+        self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
     fn wide(s:&str)->Vec<u16>{ s.encode_utf16().chain(Some(0)).collect() }
@@ -211,7 +217,16 @@ mod win {
         let working_directory=if cwd.is_empty(){path.parent().map(|p|p.to_path_buf())}else{Some(PathBuf::from(OsString::from_wide(&cwd)))};
         let seconds=get_text(c.timeout).trim().parse::<u64>().ok().filter(|v|(1..=600).contains(v)).ok_or("Timeout must be between 1 and 600 seconds.")?;
         let arguments=parse_arguments(&get_wide_text(c.arguments))?;
-        Ok(Request{working_directory,executable:path,arguments,action,window_mode,timeout_ms:seconds*1000,policy})
+        let preparation=STATE.with(|s|s.borrow().as_ref().map(|st|st.preparation.clone()).unwrap_or_default());
+        Ok(Request{working_directory,executable:path,arguments,action,window_mode,timeout_ms:seconds*1000,policy,preparation})
+    }
+    fn refresh_series_context(){
+        let data=STATE.with(|s|{let g=s.borrow();let st=g.as_ref()?;Some((st.controls,st.selected.clone(),!st.exit_mode,st.series_context.clone()?))});
+        let Some((c,path,window,previous))=data else{return};
+        let current=path.and_then(|p|request(c,p,Action::Measure,window,None).ok()).map(|r|r.context());
+        let stale=previous.differs_from(current.as_ref());
+        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.series_stale=stale});
+        unsafe{InvalidateRect(c.chart,null(),0);}
     }
     fn enable(hwnd:Handle,on:bool){unsafe{EnableWindow(hwnd,i32::from(on));}}
     fn refresh_controls() {
@@ -219,18 +234,20 @@ mod win {
             let guard=s.borrow();let state=guard.as_ref()?;
             let active=state.calibration.is_some();
             let next=state.calibration.as_ref().and_then(GuidedCalibration::next_action);
-            Some((state.controls,state.worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone()))
+            Some((state.controls,state.worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone()))
         });
-        if let Some((c,busy,has_path,active,next,complete,profile))=data {
+        if let Some((c,busy,has_path,active,next,complete,profile,preparation))=data {
             enable(c.browse,!busy&&!active);enable(c.exit,!busy&&!active);
             for h in [c.cwd,c.arguments,c.timeout]{enable(h,!busy&&!active);}
             for h in [c.measure,c.warm,c.prepare,c.calibrate] {enable(h,!busy&&has_path&&!active);}
             enable(c.next,!busy&&next.is_some());
             enable(c.finish,!busy&&active);enable(c.save,!busy&&complete);
-            enable(c.clear,!busy&&!active);enable(c.profile_pick,!busy&&has_path&&!active);enable(c.adaptive,!busy&&has_path&&!active&&profile.is_some());
+            enable(c.clear,!busy&&!active);enable(c.cache_options,!busy&&has_path&&!active);
+            let cache_label=if preparation.assets.is_empty()&&!preparation.neighbors&&preparation.budget_mib==64&&preparation.warm_ms==1500{"Cache options".to_owned()}else{format!("Cache: {} files",preparation.assets.len())};text(c.cache_options,&cache_label);enable(c.profile_pick,!busy&&has_path&&!active);enable(c.adaptive,!busy&&has_path&&!active&&profile.is_some());
             if let Some(path)=profile{selected_text(c.profile_path,&path);}else{text(c.profile_path,"No saved profile selected");}
             text(c.finish,if active&&next.is_none(){"Finish"}else{"Cancel"});
             unsafe{InvalidateRect(c.chart,null(),0);}
+            refresh_series_context();
             text(c.next,match next {
                 Some(Action::Measure)=>"Next: normal",
                 Some(Action::PrepareAndLaunch)=>"Next: prepared",
@@ -257,11 +274,11 @@ mod win {
         });
         let Some((c,path))=data else{return};
         let window=STATE.with(|s|!s.borrow().as_ref().unwrap().exit_mode);
-        let config=request(c,path,Action::Measure,window,None).and_then(Request::config);
-        let identity=match config.and_then(|c|engine::profile_fingerprint(&c)){Ok(id)=>id,Err(e)=>{text(c.result,&e);return}};
+        let req=match request(c,path,Action::Measure,window,None){Ok(r)=>r,Err(e)=>{text(c.result,&e);return}};
+        let context=req.context();let identity=match req.calibration_identity(){Ok(id)=>id,Err(e)=>{text(c.result,&e);return}};
         let Ok(cal)=GuidedCalibration::new(DEFAULT_PAIRS,window,identity) else{return};
         let message=calibration_summary(&cal);
-        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.calibration=Some(cal);st.calibration_window=window;st.series.clear();});
+        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.calibration=Some(cal);st.calibration_window=window;st.series.clear();st.series_context=Some(context);st.series_stale=false;});
         refresh_controls();text(c.progress,"0 / 8 pairs");text(c.result,&message);
     }
     fn finish_calibration() {
@@ -315,11 +332,81 @@ mod win {
         let error=unsafe{CommDlgExtendedError()};
         if error==0 {Ok(None)} else {Err(format!("File picker failed (code {error})."))}
     }
+    fn selected_assets_buffer(file:&[u16])->Result<Vec<PathBuf>,String>{
+        let fields:Vec<_>=file.split(|v|*v==0).take_while(|part|!part.is_empty()).collect();
+        if fields.is_empty(){return Err("No application files selected.".into());}
+        let root=PathBuf::from(OsString::from_wide(fields[0]));
+        if fields.len()==1{return Ok(vec![root]);}
+        if !root.is_absolute(){return Err("Invalid selection folder.".into());}
+        let mut out=Vec::new();
+        for name in fields.into_iter().skip(1){
+            let name=PathBuf::from(OsString::from_wide(name));
+            if name.components().count()!=1||name.file_name().is_none(){return Err("Invalid selected filename.".into());}
+            out.push(root.join(name));
+        }Ok(out)
+    }
+    fn pick_assets(owner:Handle)->Result<Option<Vec<PathBuf>>,String>{
+        let mut file=vec![0u16;32768];
+        let filter=wide("Application files (*.*)\0*.*\0\0");
+        let title=wide("Choose application files to prepare (optional)");
+        let mut ofn:OpenFileName=unsafe{zeroed()};
+        ofn.size=size_of::<OpenFileName>() as u32;ofn.owner=owner;ofn.filter=filter.as_ptr();ofn.filter_index=1;
+        ofn.file=file.as_mut_ptr();ofn.max_file=file.len() as u32;ofn.title=title.as_ptr();
+        ofn.flags=0x00080000|0x00000800|0x00000008|0x00000004|0x00001000|0x00000200;
+        if unsafe{GetOpenFileNameW(&mut ofn)}!=0{return selected_assets_buffer(&file).map(Some)}
+        let error=unsafe{CommDlgExtendedError()};if error==0{Ok(None)}else{Err(format!("File picker failed (code {error})."))}
+    }
+    #[cfg(test)]
+    #[test] fn multi_selection_parser_preserves_spaces(){
+        let input:Vec<u16>="C:\\Folder with spaces\0asset one.bin\0asset two.dll\0\0".encode_utf16().collect();
+        assert_eq!(selected_assets_buffer(&input).unwrap(),vec![PathBuf::from(r"C:\Folder with spaces\asset one.bin"),PathBuf::from(r"C:\Folder with spaces\asset two.dll")]);
+    }
+    fn cache_options_menu(hwnd:Handle){
+        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()&&st.selected.is_some()).map(|st|(st.controls,st.preparation.clone())));
+        let Some((c,p))=state else{return};
+        let menu=unsafe{CreatePopupMenu()};if menu==0{return}
+        let item=|label:&str,id:usize,checked:bool,disabled:bool|unsafe{AppendMenuW(menu,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())};
+        item("Add selected application files…",201,false,false);
+        item("Review selected files…",202,false,p.assets.is_empty());
+        item("Clear selected files (not from disk)",203,false,p.assets.is_empty());
+        item("Include adjacent DLLs",204,p.neighbors,false);
+        unsafe{AppendMenuW(menu,0x800,0,null());}
+        for (i,v) in [16,32,64,128,256,512].into_iter().enumerate(){item(&format!("Cache budget: {v} MiB"),210+i,p.budget_mib==v,false);}
+        unsafe{AppendMenuW(menu,0x800,0,null());}
+        for (i,v) in [500,1500,5000].into_iter().enumerate(){item(&format!("Preparation time limit: {v} ms"),220+i,p.warm_ms==v,false);}
+        item("Reset cache options",230,false,false);
+        let mut rect=Rect{left:0,top:0,right:0,bottom:0};
+        if unsafe{GetWindowRect(c.cache_options,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
+        let choice=unsafe{TrackPopupMenu(menu,0x0100|0x0080,rect.left,rect.bottom,0,hwnd,null())};
+        unsafe{DestroyMenu(menu);}
+        if choice==0{return}
+        if choice==202{
+            let summary=p.assets.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\r\n");
+            unsafe{MessageBoxW(hwnd,wide(&summary).as_ptr(),wide("Selected application files").as_ptr(),0);}
+            return
+        }
+        let files=if choice==201{match pick_assets(hwnd){Ok(Some(v))=>Some(v),Ok(None)=>return,Err(e)=>{text(c.result,&e);return}}}else{None};
+        let result=STATE.with(|s|{
+            let mut g=s.borrow_mut();let st=g.as_mut().ok_or("No application selected.")?;
+            if st.worker.is_some()||st.calibration.is_some(){return Err("Finish the current measurement first.".to_owned())}
+            let opts=&mut st.preparation;
+            match choice{
+                201=>{opts.append_assets(files.unwrap_or_default())?;},
+                203=>opts.assets.clear(),204=>opts.neighbors=!opts.neighbors,
+                210..=215=>opts.budget_mib=[16,32,64,128,256,512][(choice-210) as usize],
+                220..=222=>opts.warm_ms=[500,1500,5000][(choice-220) as usize],
+                230=>*opts=PreparationOptions::default(),
+                _=>return Err("Unrecognized cache option.".into())
+            }
+            Ok(format!("Cache options: {} selected file(s), adjacent DLLs {}, {} MiB, {} ms. Normal launch does not prepare files. Recalibrate to evaluate changed settings.",opts.assets.len(),if opts.neighbors{"enabled"}else{"disabled"},opts.budget_mib,opts.warm_ms))
+        });
+        text(c.result,&result.unwrap_or_else(|e|e));refresh_controls();
+    }
     fn current_calibration_identity()->Option<u64>{
         let info=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?; st.calibration.as_ref()?;Some((st.controls,st.selected.clone()?,st.calibration_window))});
         let (c,path,window_mode)=info?;
-        let conf=request(c,path,Action::Measure,window_mode,None).and_then(Request::config).ok()?;
-        engine::profile_fingerprint(&conf).ok()
+        let req=request(c,path,Action::Measure,window_mode,None).ok()?;
+        req.calibration_identity().ok()
     }
     fn save_calibration(owner:Handle,test_path:Option<PathBuf>)->bool{
         let ready=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;if st.worker.is_some(){return None}st.calibration.as_ref()?.decision()?;Some(st.controls)});
@@ -367,7 +454,7 @@ mod win {
         let window_mode=frozen_window.unwrap_or_else(||STATE.with(|s|!s.borrow().as_ref().unwrap().exit_mode));
         let config=match request(c,path,action,window_mode,profile).and_then(Request::config){Ok(v)=>v,Err(e)=>{text(c.result,&e);return;}};
         if guided {
-            let current=engine::profile_fingerprint(&config).ok();
+            let current=current_calibration_identity();
             let verified=STATE.with(|s|s.borrow_mut().as_mut().unwrap().calibration.as_mut().unwrap().verify_identity(current));
             if let Err(e)=verified{refresh_controls();text(c.result,e);return;}
         }
@@ -393,11 +480,11 @@ mod win {
                 Err(TryRecvError::Disconnected)=>Err("Worker ended without reporting.".into()),
             };
             st.worker=None;
-            Some((st.controls,st.self_test,result))
+            Some((st.controls,st.self_test,st.asset_test,result))
         });
-        if let Some((c,self_test,result))=completed {
+        if let Some((c,self_test,asset_test,result))=completed {
             let test_pass=result.as_ref().map(|r|match self_test {
-                Some(Action::PrepareOnly)=>r.launch_elapsed.is_none()&&r.warm_requested&&matches!(r.status,engine::LaunchStatus::Prepared|engine::LaunchStatus::NoFilesPrepared),
+                Some(Action::PrepareOnly)=>r.launch_elapsed.is_none()&&r.warm_requested&&matches!(r.status,engine::LaunchStatus::Prepared|engine::LaunchStatus::NoFilesPrepared)&&(!asset_test||(r.warm.files>=2&&r.warm.bytes>=1024*1024)),
                 Some(Action::Measure)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&!r.warm_requested,
                 Some(Action::PrepareAndLaunch)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&r.warm_requested,
                 Some(Action::Adaptive)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&r.adaptive,
@@ -452,7 +539,14 @@ mod win {
                     let evidence=STATE.with(|s|s.borrow().as_ref().unwrap().selected.as_ref().unwrap().with_extension("csv"));
                     let ok=get_text(c.result).contains("Calibration complete")&&save_calibration(hwnd,Some(evidence));
                     let preview=STATE.with(|s|s.borrow().as_ref().map(|st|st.guided_preview).unwrap_or(false));
-                    if ok&&preview{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
+                    if ok&&preview{
+                        unsafe{SendMessageW(c.exit,BM_CLICK,0,0);}
+                        let previous=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.series.len()==8&&st.series_stale&&st.series_context.as_ref().is_some_and(|ctx|ctx.window_mode)));
+                        unsafe{SendMessageW(c.exit,BM_CLICK,0,0);}
+                        let restored=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.series.len()==8&&!st.series_stale&&st.series_context.as_ref().is_some_and(|ctx|ctx.window_mode)));
+                        if previous&&restored{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
+                        else{unsafe{PostQuitMessage(1);}}
+                    }
                     else{unsafe{PostQuitMessage(if ok{0}else{1});}}
                 }
                 else{unsafe{SendMessageW(c.next,BM_CLICK,0,0);}}
@@ -508,7 +602,7 @@ mod win {
             let pen=CreatePen(0,1,edge);if pen!=0{let oldpen=SelectObject(dc,pen);let oldbrush=SelectObject(dc,GetStockObject(5));RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);SelectObject(dc,oldbrush);SelectObject(dc,oldpen);DeleteObject(pen);}
         }
     }
-    fn draw_chart(item:&DrawItem,series:&[Pair],branded:bool,font:Handle,title_font:Handle){
+    fn draw_chart(item:&DrawItem,series:&[Pair],context:Option<&MeasurementContext>,stale:bool,active:bool,branded:bool,font:Handle,title_font:Handle){
         let dc=item.dc;let r=&item.rect;let w=r.right-r.left;let h=r.bottom-r.top;
         let (bg,ink,muted,grid,c1,c2)=if branded{(DARK,INK,MUTED,rgb(53,77,104),CYAN,VIOLET)}else{
             unsafe{(GetSysColor(COLOR_WINDOW),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(16),GetSysColor(COLOR_WINDOWTEXT),GetSysColor(13))}};
@@ -528,9 +622,14 @@ mod win {
         draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy-26,right:ring_cx+radius,bottom:ring_cy+4},&format!("{} / 8",series.len()),ink,0x25);
         unsafe{SelectObject(dc,font);}
         draw_label(dc,Rect{left:ring_cx-radius,top:ring_cy+5,right:ring_cx+radius,bottom:ring_cy+30},"PAIRS",muted,0x25);
+        if let Some(context)=context{
+            let label=format!("{}: {}",if active{"Run"}else{"Last"},context.readiness());
+            draw_label(dc,Rect{left:r.left+3,top:r.top+4,right:left-3,bottom:r.top+23},&label,ink,0x25|0x8000);
+            if stale{draw_label(dc,Rect{left:r.left+3,top:r.top+24,right:left-3,bottom:r.top+42},"Settings changed",if branded{rgb(255,193,112)}else{ink},0x25|0x8000);}
+        }
         let middle=(left+right)/2;
         draw_label(dc,Rect{left,top:r.top+8,right:middle,bottom:top},"● Normal total (ms)",c1,0x25);
-        draw_label(dc,Rect{left:middle,top:r.top+8,right,bottom:top},"● Prepared total (ms)",c2,0x25);
+        draw_label(dc,Rect{left:middle,top:r.top+8,right,bottom:top},"◇ Prepared total (ms)",c2,0x25);
         for k in 0..5 {let y=top+(bottom-top)*k/4;line(dc,(left,y),(right,y),grid,1);}
         for k in 0..8 {let x=left+(right-left)*k/7;line(dc,(x,top),(x,bottom),grid,1);}
         if series.is_empty(){
@@ -538,11 +637,20 @@ mod win {
         }else{
             let max=series.iter().flat_map(|p|[p.baseline_total,p.warm_total]).fold(0.0_f64,f64::max).max(1.0)*1.1;
             for (warm,color) in [(false,c1),(true,c2)] {
-                let mut prev=None;
+                let mut prev:Option<(i32,i32)>=None;
                 for (i,p) in series.iter().enumerate() {
                     let val=if warm{p.warm_total}else{p.baseline_total};
                     let xy=(left+(right-left)*i as i32/7,bottom-((bottom-top) as f64*(val/max).clamp(0.0,1.0)) as i32);
-                    if let Some(a)=prev{line(dc,a,xy,color,2);}line(dc,(xy.0-2,xy.1),(xy.0+3,xy.1),color,4);prev=Some(xy);
+                    if let Some(a)=prev{
+                        if warm{
+                            for k in [0,2,4,6]{let at=|i:i32|(a.0+(xy.0-a.0)*i/8,a.1+(xy.1-a.1)*i/8);line(dc,at(k),at(k+1),color,2);}
+                        }else{line(dc,a,xy,color,2);}
+                    }
+                    if warm{
+                        let (x,y)=xy;line(dc,(x-4,y),(x,y-4),color,1);line(dc,(x,y-4),(x+4,y),color,1);
+                        line(dc,(x+4,y),(x,y+4),color,1);line(dc,(x,y+4),(x-4,y),color,1);
+                    }else{line(dc,(xy.0-2,xy.1),(xy.0+3,xy.1),color,4);}
+                    prev=Some(xy);
                 }
             }
             draw_label(dc,Rect{left,top:bottom+5,right,bottom:r.bottom-3},&format!("0–{:.0} ms  •  total includes preparation",max),muted,0x25);
@@ -550,10 +658,10 @@ mod win {
         unsafe{SelectObject(dc,old);}
     }
     fn draw_item(item:&DrawItem)->bool{
-        let data=STATE.with(|s|s.borrow().as_ref().map(|st|(st.controls,st.branded,st.dpi,st.font,st.title_font,st.series.clone())));
-        let Some((c,branded,dpi,font,title_font,series))=data else{return false};
+        let data=STATE.with(|s|s.borrow().as_ref().map(|st|(st.controls,st.branded,st.dpi,st.font,st.title_font,st.series.clone(),st.series_context.clone(),st.series_stale,st.calibration.is_some())));
+        let Some((c,branded,dpi,font,title_font,series,context,stale,active))=data else{return false};
         paint_child_background(item);
-        if item.ctl_id==ID_CHART as u32 {draw_chart(item,&series,branded,font,title_font);return true}
+        if item.ctl_id==ID_CHART as u32 {draw_chart(item,&series,context.as_ref(),stale,active,branded,font,title_font);return true}
         if item.ctl_type==5 {
             let is_heading=item.hwnd==c.heading;
             let old=unsafe{SelectObject(item.dc,if is_heading{title_font}else{font})};
@@ -652,6 +760,10 @@ mod win {
                 }
                 unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)}
             },
+            WM_COMMAND if (wparam>>16)&0xffff==0x300 => {
+                let relevant=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|[st.controls.cwd,st.controls.arguments,st.controls.timeout].contains(&lparam)));
+                if relevant{refresh_series_context();}0
+            },
             WM_COMMAND if (wparam>>16)&0xffff==0 => {
                 match wparam&0xffff {
                     ID_BROWSE=>{
@@ -660,14 +772,15 @@ mod win {
                             match pick(hwnd,false,false) {
                                 Ok(Some(path))=>{
                                     selected_text(c.path,&path);
-                                    STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);st.profile=None;st.series.clear();}});
+                                    STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);st.profile=None;st.preparation=PreparationOptions::default();}});
                                     text(c.cwd,"");text(c.arguments,"");refresh_controls();text(c.result,"Ready. Choose an action; only Measure runs without cache preparation.");
                                 }
                                 Ok(None)=>{},Err(e)=>text(c.result,&e),
                             }
                         }
                     }
-                    ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.calibration.is_some(){return None}st.exit_mode=!st.exit_mode;Some((st.controls.exit,st.exit_mode))});if let Some((h,exit))=changed{text(h,if exit{"Mode: process exit"}else{"Mode: first visible window"});}},
+                    ID_CACHE_OPTIONS=>cache_options_menu(hwnd),
+                    ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.calibration.is_some(){return None}st.exit_mode=!st.exit_mode;Some((st.controls.exit,st.exit_mode))});if let Some((h,exit))=changed{text(h,if exit{"Mode: process exit"}else{"Mode: first visible window"});refresh_series_context();}},
                     ID_COPY=>{let c=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls));if let Some(c)=c{unsafe{SendMessageW(c.result,0x00b1,0,-1);SendMessageW(c.result,0x0301,0,0);SendMessageW(c.result,0x00b1,0,0);}}},
                     ID_CLEAR=>{let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));if let Some(c)=c{text(c.result,"Measurement log cleared. No app is started automatically.");}},
                     ID_MEASURE=>launch(Action::Measure,false),ID_WARM=>launch(Action::PrepareAndLaunch,false),ID_PREPARE=>launch(Action::PrepareOnly,false),
@@ -700,6 +813,7 @@ mod win {
     }
     pub fn run()->i32 {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
+        let asset_test=args.len()==3&&args[0]=="--self-test-assets";
         let layout_test=args.len()==1&&args[0]=="--self-test-layout";
         let guided_test=args.len()==1&&args[0]=="--self-test-guided-controls";
         let guided_preview=args.len()==2&&args[0]=="--self-test-guided-preview";
@@ -712,6 +826,7 @@ mod win {
             [flag] if flag=="--self-test"=>(Some(Action::PrepareOnly),std::env::current_exe().ok()),
             [flag,path] if flag=="--self-test-measure"=>(Some(Action::Measure),Some(PathBuf::from(path))),
             [flag,path] if flag=="--self-test-warm"=>(Some(Action::PrepareAndLaunch),Some(PathBuf::from(path))),
+            [flag,path,_asset] if flag=="--self-test-assets"=>(Some(Action::PrepareOnly),Some(PathBuf::from(path))),
             [flag,path,_cwd] if flag=="--self-test-settings"=>(Some(Action::Measure),Some(PathBuf::from(path))),
             [flag,path,_policy] if flag=="--self-test-profile"=>(Some(Action::Adaptive),Some(PathBuf::from(path))),
             _=>return 2,
@@ -740,7 +855,8 @@ mod win {
         let heading=l.child("STATIC","LaunchBoost RS",0,(28,12,600,36),0,true);
         let subtitle=l.child("STATIC","Measure first. Prepare only when it helps.",0,(30,54,650,22),0,false);
         let version=l.child("STATIC",concat!("v",env!("CARGO_PKG_VERSION"),"  •  WINDOWS LAUNCH PROFILER"),0,(814,32,330,26),0,false);
-        let label=l.child("STATIC","01   TARGET & EXECUTION",0,(42,115,455,24),0,false);
+        let label=l.child("STATIC","01   TARGET & EXECUTION",0,(42,115,275,24),0,false);
+        let cache_options=l.child("BUTTON","Cache options",WS_TABSTOP|11,(337,111,169,28),ID_CACHE_OPTIONS,false);
         let path=l.child("EDIT","Choose a trusted executable…",WS_BORDER|WS_TABSTOP|0x0800|0x0080,(42,151,347,33),0,false);
         let browse=l.child("BUTTON","Browse…",WS_TABSTOP|11,(400,150,106,35),ID_BROWSE,false);
         let cwd_label=l.child("STATIC","Working folder",0,(42,202,132,21),0,false);
@@ -770,21 +886,21 @@ mod win {
         let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_BORDER|WS_TABSTOP|0x00200000|0x0800|0x0004|0x0040,(42,575,1096,116),0,false);
         let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(28,716,870,20),0,false);
         let footer_status=l.child("STATIC","●  LOCAL ENGINE  /  NO INJECTION",0,(902,716,250,20),0,false);
-        let children=[heading,subtitle,version,label,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
+        let children=[heading,subtitle,version,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
         if children.contains(&0)||((self_test.is_some()||guided_test||guided_full_test)&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
-        let c=Controls{heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear};
+        let c=Controls{heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear,cache_options};
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,guided_preview,self_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96)}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
         if !high_contrast{let dark:i32=1;unsafe{DwmSetWindowAttribute(hwnd,20,(&dark as *const i32).cast(),4);}}
         refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
         if layout_test{
-            let buttons=[browse,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
+            let buttons=[browse,cache_options,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
             let normal_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
             unsafe{ShowWindow(hwnd,3);UpdateWindow(hwnd);}
             let max_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
@@ -811,10 +927,10 @@ mod win {
                 text(c.timeout,"90");text(c.arguments,r#"--fixture "two words""#);
                 if let Some(parent)=test_path.as_ref().and_then(|p|p.parent()){selected_text(c.cwd,&parent.to_path_buf());}
                 unsafe{SendMessageW(c.calibrate,BM_CLICK,0,0);}
-                let active_ok=invalid_ok&&[c.cwd,c.arguments,c.timeout].iter().all(|h|unsafe{IsWindowEnabled(*h)}==0)&&unsafe{IsWindowEnabled(c.next)}!=0&&unsafe{IsWindowEnabled(c.browse)}==0
+                let active_ok=invalid_ok&&[c.cwd,c.arguments,c.timeout,c.cache_options].iter().all(|h|unsafe{IsWindowEnabled(*h)}==0)&&unsafe{IsWindowEnabled(c.next)}!=0&&unsafe{IsWindowEnabled(c.browse)}==0
                     &&get_text(c.progress).contains("0 / 8");
                 unsafe{SendMessageW(c.finish,BM_CLICK,0,0);}
-                let cancelled_ok=[c.cwd,c.arguments,c.timeout].iter().all(|h|unsafe{IsWindowEnabled(*h)}!=0)&&unsafe{IsWindowEnabled(c.next)}==0&&unsafe{IsWindowEnabled(c.browse)}!=0
+                let cancelled_ok=[c.cwd,c.arguments,c.timeout,c.cache_options].iter().all(|h|unsafe{IsWindowEnabled(*h)}!=0)&&unsafe{IsWindowEnabled(c.next)}==0&&unsafe{IsWindowEnabled(c.browse)}!=0
                     &&get_text(c.result).contains("No policy was created");
                 unsafe{PostQuitMessage(if active_ok&&cancelled_ok{0}else{1});}
             }else{unsafe{PostQuitMessage(1);}}
@@ -829,6 +945,10 @@ mod win {
                     selected_text(c.cwd,&PathBuf::from(&args[2]));
                     text(c.arguments,r#"visible "marker file.done""#);
                     text(c.timeout,"20");
+                }
+                if asset_test{
+                    let ok=STATE.with(|s|s.borrow_mut().as_mut().unwrap().preparation.append_assets(vec![PathBuf::from(&args[2])]).is_ok());
+                    if !ok{return 1}refresh_controls();
                 }
                 // Routed through the real BUTTON control and WM_COMMAND handler.
                 let action_button=match action{Action::PrepareOnly=>c.prepare,Action::Measure=>c.measure,Action::PrepareAndLaunch=>c.warm,Action::Adaptive=>c.adaptive};
