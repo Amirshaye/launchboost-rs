@@ -10,7 +10,7 @@ fn main() { std::process::exit(win::run()); }
 #[cfg(windows)]
 mod win {
     use launchboost::{glass,adaptive::Pair,engine,guided::{GuidedCalibration,DEFAULT_PAIRS},gui_model::{self,Action,Request,PreparationOptions,MeasurementContext}};
-    use std::{cell::RefCell,ffi::{c_void,OsString},mem::{size_of,zeroed},os::windows::ffi::{OsStrExt,OsStringExt},path::PathBuf,ptr::{null,null_mut},sync::mpsc::{self,Receiver,TryRecvError},thread,time::{Duration,Instant}};
+    use std::{cell::RefCell,ffi::{c_void,OsString},mem::{size_of,zeroed},os::windows::ffi::{OsStrExt,OsStringExt},path::PathBuf,ptr::{null,null_mut},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,TryRecvError}},thread,time::{Duration,Instant}};
     type Handle = isize;
     type WndProc = extern "system" fn(Handle,u32,usize,isize)->isize;
     #[repr(C)]
@@ -173,10 +173,17 @@ mod win {
     struct Controls { live:Handle,footer_status:Handle,heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle,cache_options:Handle }
     #[derive(Clone,Copy)]
     struct Placement { handle:Handle,rect:(i32,i32,i32,i32),heading:bool }
+    enum CacheWork{
+        Learned{exe:PathBuf,root:PathBuf,profile:launchboost::smart_cache::Profile},
+        Warmed(launchboost::smart_cache::Report),
+        Stopped(String),
+    }
     struct State {
         controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
-        calibration:Option<GuidedCalibration>,calibration_window:bool,guided_test_marker:Option<PathBuf>,guided_preview:bool,
-        self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
+        calibration:Option<GuidedCalibration>,calibration_window:bool,learning:bool,worker_learning:Option<String>,
+        standby:Arc<Mutex<launchboost::standby::Standby>>,standby_worker:Option<Receiver<Result<launchboost::standby::StandbyStatus,String>>>,standby_estimate:u64,standby_armed:bool,standby_cancel:Option<Arc<AtomicBool>>,
+        smart_profile:Option<(PathBuf,PathBuf,launchboost::smart_cache::Profile)>,cache_worker:Option<Receiver<Result<CacheWork,String>>>,cache_cancel:Option<Arc<AtomicBool>>,guided_test_marker:Option<PathBuf>,guided_preview:bool,
+        self_test:Option<Action>,asset_test:bool,test_start:Instant,header_brush:Handle,branded:bool,dpi:i32,font:Handle,title_font:Handle,texture:Vec<u32>,series:Vec<Pair>,exit_mode:bool,responsive_mode:bool,placements:Vec<Placement>,client:(i32,i32),preparation:PreparationOptions,series_context:Option<MeasurementContext>,series_stale:bool,
     }
     thread_local! { static STATE:RefCell<Option<State>>=RefCell::new(None); }
     fn wide(s:&str)->Vec<u16>{ s.encode_utf16().chain(Some(0)).collect() }
@@ -216,8 +223,8 @@ mod win {
         let working_directory=if cwd.is_empty(){path.parent().map(|p|p.to_path_buf())}else{Some(PathBuf::from(OsString::from_wide(&cwd)))};
         let seconds=get_text(c.timeout).trim().parse::<u64>().ok().filter(|v|(1..=600).contains(v)).ok_or("Timeout must be between 1 and 600 seconds.")?;
         let arguments=parse_arguments(&get_wide_text(c.arguments))?;
-        let preparation=STATE.with(|s|s.borrow().as_ref().map(|st|st.preparation.clone()).unwrap_or_default());
-        Ok(Request{working_directory,executable:path,arguments,action,window_mode,timeout_ms:seconds*1000,policy,preparation})
+        let (preparation,responsive_window)=STATE.with(|s|s.borrow().as_ref().map(|st|(st.preparation.clone(),window_mode&&st.responsive_mode)).unwrap_or_default());
+        Ok(Request{working_directory,executable:path,arguments,action,window_mode,responsive_window,timeout_ms:seconds*1000,policy,preparation})
     }
     fn refresh_series_context(){
         let data=STATE.with(|s|{let g=s.borrow();let st=g.as_ref()?;Some((st.controls,st.selected.clone(),!st.exit_mode,st.series_context.clone()?))});
@@ -233,18 +240,18 @@ mod win {
             let guard=s.borrow();let state=guard.as_ref()?;
             let active=state.calibration.is_some();
             let next=state.calibration.as_ref().and_then(GuidedCalibration::next_action);
-            Some((state.controls,state.worker.is_some(),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone()))
+            Some((state.controls,state.worker.is_some()||(state.standby_worker.is_some()&&!state.standby_armed),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone(),state.learning,state.standby_armed))
         });
-        if let Some((c,busy,has_path,active,next,complete,profile,preparation))=data {
-            text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else{"●  ENGINE READY"});
+        if let Some((c,busy,has_path,active,next,complete,profile,preparation,learning,standby_armed))=data {
+            text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else if standby_armed{"●  STANDBY ARMED"}else{"●  ENGINE READY"});
             enable(c.browse,!busy&&!active);enable(c.exit,!busy&&!active);
             for h in [c.cwd,c.arguments,c.timeout]{enable(h,!busy&&!active);}
             for h in [c.measure,c.warm,c.prepare,c.calibrate] {enable(h,!busy&&has_path&&!active);}
             enable(c.next,!busy&&next.is_some());
             enable(c.finish,!busy&&active);enable(c.save,!busy&&complete);
-            enable(c.clear,!busy&&!active);enable(c.cache_options,!busy&&has_path&&!active);
-            let cache_label=if preparation.assets.is_empty()&&!preparation.neighbors&&preparation.budget_mib==64&&preparation.warm_ms==1500{"Cache options".to_owned()}else{format!("Cache: {} files",preparation.assets.len())};text(c.cache_options,&cache_label);enable(c.profile_pick,!busy&&has_path&&!active);enable(c.adaptive,!busy&&has_path&&!active&&profile.is_some());
-            if let Some(path)=profile{selected_text(c.profile_path,&path);}else{text(c.profile_path,"No saved profile selected");}
+            enable(c.clear,!busy&&!active);enable(c.cache_options,!busy&&!active);
+            let cache_label=if preparation.assets.is_empty()&&!preparation.neighbors&&preparation.budget_mib==64&&preparation.warm_ms==1500{"Cache options".to_owned()}else{format!("Cache: {} files",preparation.assets.len())};text(c.cache_options,&cache_label);enable(c.profile_pick,!busy&&has_path&&!active);enable(c.adaptive,!busy&&has_path&&!active&&(profile.is_some()||learning));
+            if let Some(path)=profile{selected_text(c.profile_path,&path);}else{text(c.profile_path,if learning{"Auto Learn: enabled"}else{"No saved profile selected"});}
             text(c.finish,if active&&next.is_none(){"Finish"}else{"Cancel"});
             unsafe{InvalidateRect(c.chart,null(),0);}
             refresh_series_context();
@@ -266,17 +273,44 @@ mod win {
                 cal.completed_pairs(),cal.target_pairs(),cal.trial_count()+1,cal.target_pairs()*2)
         }
     }
+    fn performance_history(){
+        let data=STATE.with(|s|{let g=s.borrow();let st=g.as_ref()?;
+            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None;}
+            Some((st.controls,st.selected.clone(),!st.exit_mode))});
+        let Some((c,path,window))=data else{return};
+        let Some(path)=path else{text(c.result,"Performance Dashboard: choose an application to view matching local benchmark history.");return};
+        let result=request(c,path,Action::Measure,window,None).and_then(|r|r.calibration_identity())
+            .and_then(|id|launchboost::learning::Bank::local().and_then(|bank|bank.history(id)).map_err(|e|e.to_string()));
+        match result{
+            Ok(rows) if rows.is_empty()=>text(c.result,"Performance Dashboard: no local history for these settings. Enable Auto Learn and complete a paired calibration."),
+            Ok(rows)=>{
+                let mut out=String::from("Performance Dashboard · local paired evidence\r\nNewest first; includes preparation time. No user paths.\r\n");
+                let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_secs());
+                for (i,entry) in rows.into_iter().enumerate(){
+                    let age=now.and_then(|t|t.checked_sub(entry.recorded_unix_secs)).map(|d|format!("{} h ago",d/3600)).unwrap_or("time unknown".into());
+                    if let Some(record)=entry.record{
+                        let d=record.decision;
+                        out.push_str(&format!("\r\n{}. {age} · {} · {}/{} wins\r\nNormal {:.1} ms | Prepared total {:.1} ms | Prep {:.1} ms\r\nMedian paired saving {:+.1}% | Net {:+.1} ms\r\n",i+1,if d.enable{"enable prepared"}else{"normal advised"},d.wins,d.pairs,record.baseline_total_ms,record.prepared_total_ms,record.preparation_ms,d.median_saving_pct,d.net_saving_ms));
+                    }else{out.push_str(&format!("\r\n{}. {age} · incomplete, expired or invalid evidence; no launch decision.\r\n",i+1));}
+                }
+                text(c.result,&out);
+            }
+            Err(e)=>text(c.result,&format!("Performance history unavailable: {e}")),
+        }
+    }
     fn begin_calibration() {
+        if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; start calibration again after cancellation is acknowledged.");}return}
+        cancel_smart_cache();
         let data=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
-            if st.worker.is_some()||st.calibration.is_some(){return None}
+            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None}
             Some((st.controls,st.selected.clone()?))
         });
         let Some((c,path))=data else{return};
         let window=STATE.with(|s|!s.borrow().as_ref().unwrap().exit_mode);
         let req=match request(c,path,Action::Measure,window,None){Ok(r)=>r,Err(e)=>{text(c.result,&e);return}};
         let context=req.context();let identity=match req.calibration_identity(){Ok(id)=>id,Err(e)=>{text(c.result,&e);return}};
-        let Ok(cal)=GuidedCalibration::new(DEFAULT_PAIRS,window,identity) else{return};
+        let Ok(cal)=GuidedCalibration::new_with_readiness(DEFAULT_PAIRS,window,req.responsive_window,identity) else{return};
         let message=calibration_summary(&cal);
         STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.calibration=Some(cal);st.calibration_window=window;st.series.clear();st.series_context=Some(context);st.series_stale=false;});
         refresh_controls();text(c.progress,"0 / 8 pairs");text(c.result,&message);
@@ -362,24 +396,88 @@ mod win {
         assert_eq!(selected_assets_buffer(&input).unwrap(),vec![PathBuf::from(r"C:\Folder with spaces\asset one.bin"),PathBuf::from(r"C:\Folder with spaces\asset two.dll")]);
     }
     fn cache_options_menu(hwnd:Handle){
-        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()&&st.selected.is_some()).map(|st|(st.controls,st.preparation.clone())));
-        let Some((c,p))=state else{return};
+        let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&(st.standby_worker.is_none()||st.standby_armed)&&st.calibration.is_none())
+            .map(|st|(st.controls,st.preparation.clone(),st.learning,st.standby_estimate,st.smart_profile.is_some(),st.cache_worker.is_some(),st.selected.is_some(),st.standby_armed)));
+        let Some((c,p,learning,standby_estimate,has_smart,cache_running,has_path,standby_armed))=state else{return};
         let menu=unsafe{CreatePopupMenu()};if menu==0{return}
-        let item=|label:&str,id:usize,checked:bool,disabled:bool|unsafe{AppendMenuW(menu,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())};
-        item("Add selected application files…",201,false,false);
-        item("Review selected files…",202,false,p.assets.is_empty());
-        item("Clear selected files (not from disk)",203,false,p.assets.is_empty());
-        item("Include adjacent DLLs",204,p.neighbors,false);
-        unsafe{AppendMenuW(menu,0x800,0,null());}
-        for (i,v) in [16,32,64,128,256,512].into_iter().enumerate(){item(&format!("Cache budget: {v} MiB"),210+i,p.budget_mib==v,false);}
-        unsafe{AppendMenuW(menu,0x800,0,null());}
-        for (i,v) in [500,1500,5000].into_iter().enumerate(){item(&format!("Preparation time limit: {v} ms"),220+i,p.warm_ms==v,false);}
-        item("Reset cache options",230,false,false);
+        let item=|target:Handle,label:&str,id:usize,checked:bool,disabled:bool|unsafe{
+            AppendMenuW(target,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())
+        };
+        let section=|label:&str|->Option<Handle>{
+            let child=unsafe{CreatePopupMenu()};if child==0{return None}
+            if unsafe{AppendMenuW(menu,0x10,child as usize,wide(label).as_ptr())}==0 {
+                unsafe{DestroyMenu(child);}return None;
+            }
+            Some(child)
+        };
+        item(menu,"Auto Learn: local evidence + session launch suggestions",231,learning,false);
+        item(menu,"Performance history for selected app",256,false,!has_path);
+        let suggestions=if learning{LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.suggestions()).unwrap_or_default())}else{vec![]};
+        if let Some(recent)=section("Observed foreground launches (session only)"){
+            if suggestions.is_empty(){item(recent,if learning{"No new foreground launches observed"}else{"Enable Auto Learn first"},299,false,true);}
+            for (i,suggestion) in suggestions.iter().enumerate(){
+                let name=suggestion.executable.file_name().map(|n|n.to_string_lossy()).unwrap_or_default();
+                let label:String=name.chars().take(48).collect();
+                item(recent,&format!("{} · {} observed",label.replace('&',"&&"),suggestion.observed_launches),300+i,false,false);
+            }
+        }
+        if let Some(cache)=section("Cache preparation settings"){
+            item(cache,"Add selected application files…",201,false,!has_path);
+            item(cache,"Review selected files…",202,false,!has_path||p.assets.is_empty());
+            item(cache,"Clear selected files (not from disk)",203,false,!has_path||p.assets.is_empty());
+            item(cache,"Include adjacent DLLs",204,p.neighbors,!has_path);
+            unsafe{AppendMenuW(cache,0x800,0,null());}
+            for (i,v) in [16,32,64,128,256,512].into_iter().enumerate(){item(cache,&format!("Cache budget: {v} MiB"),210+i,p.budget_mib==v,!has_path);}
+            unsafe{AppendMenuW(cache,0x800,0,null());}
+            for (i,v) in [500,1500,5000].into_iter().enumerate(){item(cache,&format!("Preparation time limit: {v} ms"),220+i,p.warm_ms==v,!has_path);}
+            item(cache,"Reset cache options",230,false,!has_path);
+        }
+        if let Some(standby)=section("Smart Standby"){
+            item(standby,"Start selected app now…",240,false,!has_path||cache_running||standby_armed);
+            item(standby,"Start once at next safe idle window…",243,false,!has_path||cache_running||standby_armed);
+            item(standby,"Cancel armed standby",248,false,!standby_armed);
+            item(standby,"Check tracked process",241,false,standby_armed);
+            item(standby,"Detach tracking (leave app open)",242,false,standby_armed);
+            for (i,v) in [2,4,8,16].into_iter().enumerate(){item(standby,&format!("Peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
+        }
+        if let Some(cache)=section("Smart Cache"){
+            item(cache,"Learn mapped modules from standby…",250,false,!has_path||cache_running||standby_armed);
+            item(cache,"Warm once when idle (up to 5 min)",251,false,cache_running||!has_smart||standby_armed);
+            item(cache,"Cancel armed warm",252,false,!cache_running);
+            item(cache,"Forget this local session profile",253,false,!has_smart||cache_running);
+            item(cache,"Save private profile to new file…",254,false,!has_smart||cache_running);
+            item(cache,"Load matching local profile…",255,false,!has_path||cache_running||standby_armed);
+        }
         let mut rect=Rect{left:0,top:0,right:0,bottom:0};
         if unsafe{GetWindowRect(c.cache_options,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
         let choice=unsafe{TrackPopupMenu(menu,0x0100|0x0080,rect.left,rect.bottom,0,hwnd,null())};
         unsafe{DestroyMenu(menu);}
         if choice==0{return}
+        if choice==256{performance_history();return}
+        if (300..=307).contains(&choice){
+            let Some(suggestion)=suggestions.get((choice-300) as usize) else{return};
+            let path=suggestion.executable.clone();
+            if cancel_standby_arm(){text(c.result,"Pending standby cancelled; select the app again after cancellation is acknowledged.");return}
+            if !path.is_file(){text(c.result,"The observed executable is no longer available.");return}
+            cancel_smart_cache();
+            selected_text(c.path,&path);
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);st.profile=None;st.preparation=PreparationOptions::default();st.smart_profile=None;});
+            text(c.cwd,"");text(c.arguments,"");refresh_controls();
+            text(c.result,"Selected from observed foreground launches. Choose a measurement or explicit standby action; no application started.");
+            return
+        }
+        if (250..=255).contains(&choice){smart_cache_action(hwnd,choice as usize);return}
+        if (240..=248).contains(&choice) {
+            standby_menu_action(hwnd,choice as usize);return
+        }
+        if choice==231{
+            let enabled=STATE.with(|s|{let mut guard=s.borrow_mut();let st=guard.as_mut().unwrap();st.learning=!st.learning;st.learning});
+            LIVE.with(|slot|if let Some(m)=slot.borrow().as_ref(){m.set_learning(enabled);});
+            text(c.result,if enabled{"Auto Learn enabled for this session. Completed matching calibration will be saved locally. New sampled foreground launches produce in-memory suggestions only (no command lines or uploads). No applications start automatically."}
+                else{"Auto Learn disabled. Saved evidence stays local; session suggestions are cleared, no automatic lookup."});
+            refresh_controls();return
+        }
+        if !has_path{return}
         if choice==202{
             let summary=p.assets.iter().map(|p|p.to_string_lossy()).collect::<Vec<_>>().join("\r\n");
             unsafe{MessageBoxW(hwnd,wide(&summary).as_ptr(),wide("Selected application files").as_ptr(),0);}
@@ -401,6 +499,229 @@ mod win {
             Ok(format!("Cache options: {} selected file(s), adjacent DLLs {}, {} MiB, {} ms. Normal launch does not prepare files. Recalibrate to evaluate changed settings.",opts.assets.len(),if opts.neighbors{"enabled"}else{"disabled"},opts.budget_mib,opts.warm_ms))
         });
         text(c.result,&result.unwrap_or_else(|e|e));refresh_controls();
+    }
+    fn standby_text(status:launchboost::standby::StandbyStatus)->String{
+        use launchboost::standby::StandbyStatus::*;
+        match status {
+            Idle=>"Smart Standby: no process tracked.".into(),
+            AlreadyRunning{pid}=>format!("Smart Standby: PID {pid} already running. Readiness is not verified."),
+            ExistingOtherSession{pid}=>format!("Smart Standby: PID {pid} exists in another session. No new start."),
+            Started{pid}=>format!("Smart Standby: started PID {pid}. Application is open normally; readiness is not verified. Close it yourself when finished."),
+            Exited{pid,code}=>format!("Smart Standby: PID {pid} exited ({code:?}). No automatic restart."),
+        }
+    }
+    fn cancel_standby_arm()->bool{
+        STATE.with(|s|s.borrow().as_ref().is_some_and(|st|{
+            if !st.standby_armed{return false;}
+            if let Some(flag)=&st.standby_cancel{flag.store(true,Ordering::Relaxed);}
+            true
+        }))
+    }
+    fn standby_menu_action(hwnd:Handle,choice:usize){
+        if choice==248 {
+            if cancel_standby_arm(){
+                if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Standby cancellation requested; no start after cooperative cancellation.");}
+            }
+            return;
+        }
+        let data=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;
+            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None;}
+            Some((st.controls,st.selected.clone(),Arc::clone(&st.standby),st.standby_estimate))});
+        let Some((c,path,controller,estimate))=data else{return};
+        if (244..=247).contains(&choice){
+            let v=[2,4,8,16][choice-244];
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_estimate=v;});
+            text(c.result,&format!("Smart Standby estimated peak RAM: {v} GiB. This is an admission estimate, not a memory cap."));return
+        }
+        if choice==241{
+            let message=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
+                .and_then(|mut standby|{
+                    let mut shown=standby.observe().map(standby_text).map_err(|e|e.to_string())?;
+                    if let Ok(resource)=standby.resources(){
+                        shown.push_str(&format!("\r\nAvailable RAM: {:.1} GiB | Commit headroom {:.1} GiB.",resource.memory.available_physical_bytes as f64/1073741824.0,resource.memory.available_commit_bytes as f64/1073741824.0));
+                        if let Some(process)=resource.process{shown.push_str(&format!("\r\n{}",process.display()));}
+                        if resource.reserve_at_risk{shown.push_str("\r\nMemory reserve is low. Close unused apps yourself when safe; no application is closed automatically.");}
+                    }
+                    Ok(shown)
+                });
+            text(c.result,&message.unwrap_or_else(|e|e));return
+        }
+        if choice==242{
+            if let Ok(mut standby)=controller.lock(){standby.detach_tracking();text(c.result,"Smart Standby tracking detached. No application was closed.");}
+            else{text(c.result,"Standby controller unavailable.");}return
+        }
+        if choice!=240&&choice!=243{return}
+        let armed=choice==243;
+        let Some(path)=path else{text(c.result,"Select a trusted application first.");return};
+        let prompt=format!("{}\r\n\r\n{}\r\n\r\nEstimated peak RAM: {estimate} GiB. It stays open until you close it. This is earlier preparation, not faster closed-to-ready launch.",
+            if armed{"Arm one ordinary start within five minutes, once Windows is idle for at least 60 seconds with low CPU and memory load? You may cancel it."}
+            else{"Start this trusted application normally now, without the launch arguments?"},path.display());
+        if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Start Smart Standby now?").as_ptr(),0x124)}!=6{return;}
+        let (tx,rx)=mpsc::channel();
+        let cancel=Arc::new(AtomicBool::new(false));let flag=Arc::clone(&cancel);
+        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=Some(rx);st.standby_armed=armed;st.standby_cancel=Some(cancel);});
+        refresh_controls();text(c.result,if armed{"Smart Standby armed once. It expires in five minutes; cancel from Cache options."}
+            else{"Smart Standby: verifying memory and existing process before ordinary start…"});
+        let spawned=thread::Builder::new().name("launchboost-standby".into()).spawn(move||{
+            let result=(||->Result<launchboost::standby::StandbyStatus,String>{
+                if armed {
+                    let started=Instant::now();
+                    loop {
+                        if flag.load(Ordering::Relaxed){return Err("Standby cancelled before starting.".into());}
+                        if started.elapsed()>=Duration::from_secs(300){return Err("Standby expired without a suitable idle window; nothing started.".into());}
+                        if launchboost::smart_cache::idle_ready(){break;}
+                        for _ in 0..40 {
+                            if flag.load(Ordering::Relaxed)||started.elapsed()>=Duration::from_secs(300){break;}
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                    }
+                    if started.elapsed()>=Duration::from_secs(300){return Err("Standby expired; nothing started.".into());}
+                }
+                controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())?
+                    .start_cancellable(&path,launchboost::standby::MemoryPolicy{estimated_peak_bytes:estimate*1024*1024*1024},||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())
+            })();
+            let _=tx.send(result);
+        });
+        if let Err(e)=spawned{
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.standby_worker=None;st.standby_armed=false;st.standby_cancel=None;});
+            refresh_controls();text(c.result,&format!("Could not start standby worker: {e}"));
+        }
+    }
+    fn poll_standby(){
+        let done=STATE.with(|s|{
+            let mut guard=s.borrow_mut();let st=guard.as_mut()?;
+            let result=match st.standby_worker.as_ref()?.try_recv(){
+                Ok(v)=>v,Err(TryRecvError::Empty)=>return None,
+                Err(TryRecvError::Disconnected)=>Err("Standby worker ended without reporting.".into())
+            };
+            st.standby_worker=None;st.standby_armed=false;st.standby_cancel=None;
+            Some((st.controls,result))
+        });
+        if let Some((c,result))=done {text(c.result,&result.map(standby_text).unwrap_or_else(|e|e));refresh_controls();}
+    }
+    fn cancel_smart_cache(){
+        STATE.with(|s|if let Some(st)=s.borrow().as_ref(){
+            if let Some(flag)=&st.cache_cancel{flag.store(true,Ordering::Relaxed);}
+        });
+    }
+    fn pick_cache_profile(owner:Handle,save:bool)->Result<Option<PathBuf>,String>{
+        let mut file=vec![0u16;32768];
+        let filter=wide("Smart Cache profile (*.lb-cache)\0*.lb-cache\0\0");
+        let title=wide(if save{"Save a new private Smart Cache profile"}else{"Open a trusted local Smart Cache profile"});
+        let ext=wide("lb-cache");
+        if save{let name=wide("launchboost.lb-cache");file[..name.len()].copy_from_slice(&name);}
+        let mut ofn:OpenFileName=unsafe{zeroed()};
+        ofn.size=size_of::<OpenFileName>() as u32;ofn.owner=owner;ofn.filter=filter.as_ptr();
+        ofn.filter_index=1;ofn.file=file.as_mut_ptr();ofn.max_file=file.len() as u32;ofn.title=title.as_ptr();
+        ofn.flags=0x00080000|0x00000800|0x00000008|0x00000004;
+        if save{ofn.default_ext=ext.as_ptr();}else{ofn.flags|=0x00001000;}
+        if unsafe{if save{GetSaveFileNameW(&mut ofn)}else{GetOpenFileNameW(&mut ofn)}}!=0{
+            let end=file.iter().position(|v|*v==0).unwrap_or(file.len());
+            return Ok(Some(PathBuf::from(OsString::from_wide(&file[..end]))));
+        }
+        let error=unsafe{CommDlgExtendedError()};
+        if error==0{Ok(None)}else{Err(format!("Profile file picker failed ({error})."))}
+    }
+    fn smart_cache_action(hwnd:Handle,choice:usize){
+        let data=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;
+            Some((st.controls,st.selected.clone()?,Arc::clone(&st.standby),st.smart_profile.clone(),st.cache_worker.is_some()))});
+        let Some((c,exe,standby,profile,busy))=data else{return};
+        if choice==252{cancel_smart_cache();text(c.result,"Smart Cache: cancellation requested; any current bounded read will stop cooperatively.");return}
+        if busy{return}
+        if choice==253{
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.smart_profile=None;});
+            text(c.result,"Smart Cache: in-memory session profile forgotten. No files deleted.");return
+        }
+        if choice==254{
+            let Some((profile_exe,_,profile))=profile else{return};
+            if profile_exe!=exe{text(c.result,"Select a matching profile first.");return}
+            match pick_cache_profile(hwnd,true){
+                Ok(Some(path))=>match launchboost::smart_cache::save_local(&profile,&path){
+                    Ok(())=>text(c.result,"Smart Cache: saved a new private profile. It contains installation paths; do not share publicly."),
+                    Err(e)=>text(c.result,&format!("Profile not saved: {e}")),
+                },
+                Ok(None)=>{},Err(e)=>text(c.result,&e)
+            }
+            return
+        }
+        let (tx,rx)=mpsc::channel();
+        let cancel=Arc::new(AtomicBool::new(false));
+        let flag=Arc::clone(&cancel);
+        let work:Box<dyn FnOnce()->Result<CacheWork,String>+Send>=if choice==250{
+            let Some(root)=exe.parent().map(PathBuf::from)else{return};
+            let prompt=format!("Observe currently mapped application modules from the exact selected standby process, only inside this installation folder?\r\n\r\n{}\r\n\r\nThis is a private in-memory profile, not a startup critical-path trace. No files or processes will be modified.",root.display());
+            if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Learn Smart Cache?").as_ptr(),0x124)}!=6{return;}
+            Box::new(move||{
+                use launchboost::standby::StandbyStatus::*;
+                let status=standby.lock().map_err(|_|"Standby unavailable.".to_owned())?.observe().map_err(|e|e.to_string())?;
+                let pid=match status {Started{pid}|AlreadyRunning{pid}=>pid,_=>return Err("Start the selected app with Smart Standby and wait until it is ready, then learn.".into())};
+                if flag.load(Ordering::Relaxed){return Ok(CacheWork::Stopped("Smart Cache learning cancelled.".into()));}
+                let observed=launchboost::smart_cache::observe_modules(&root,&exe,pid).map_err(|e|e.to_string())?;
+                let profile=launchboost::smart_cache::learn(&root,&exe,&observed).map_err(|e|e.to_string())?;
+                Ok(CacheWork::Learned{exe,root,profile})
+            })
+        }else if choice==255{
+            let Some(root)=exe.parent().map(PathBuf::from)else{return};
+            let file=match pick_cache_profile(hwnd,false){Ok(Some(path))=>path,Ok(None)=>return,Err(e)=>{text(c.result,&e);return}};
+            let question=format!("Load a trusted local module profile only for this selected installation?\r\n\r\n{}",root.display());
+            if unsafe{MessageBoxW(hwnd,wide(&question).as_ptr(),wide("Load matching Smart Cache profile?").as_ptr(),0x124)}!=6{return;}
+            Box::new(move||{
+                let profile=launchboost::smart_cache::load_local(&file,&root).map_err(|e|e.to_string())?;
+                if !launchboost::smart_cache::matches_executable(&profile,&root,&exe).map_err(|e|e.to_string())?{
+                    return Err("The profile was learned for a different executable.".into());
+                }
+                Ok(CacheWork::Learned{exe,root,profile})
+            })
+        }else if choice==251{
+            let Some((profile_exe,root,profile))=profile else{return};
+            if profile_exe!=exe{text(c.result,"Select or learn a matching Smart Cache profile first.");return}
+            let prompt="Arm a single bounded cache preparation when Windows is idle for at least 60 seconds?\r\nIt expires after five minutes, reads at most 32 MiB for up to five seconds, checks CPU and memory continuously, and never starts the app.";
+            if unsafe{MessageBoxW(hwnd,wide(prompt).as_ptr(),wide("Arm Smart Cache once?").as_ptr(),0x124)}!=6{return;}
+            Box::new(move||{
+                use launchboost::smart_cache::{self,Stop};
+                let started=Instant::now();
+                while started.elapsed()<Duration::from_secs(300) {
+                    if flag.load(Ordering::Relaxed){return Ok(CacheWork::Stopped("Smart Cache cancelled before preparation.".into()));}
+                    let remaining=Duration::from_secs(300).saturating_sub(started.elapsed()).min(Duration::from_secs(5));
+                    let report=smart_cache::prepare_cancellable(&profile,&root,32*smart_cache::MIB,remaining,||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())?;
+                    if report.stop!=Stop::Busy || report.bytes>0 {return Ok(CacheWork::Warmed(report));}
+                    // Short interruptible waits, no spin and no repeated data
+                    // reads if the first preparation is partially completed.
+                    for _ in 0..40 {
+                        if flag.load(Ordering::Relaxed)||started.elapsed()>=Duration::from_secs(300){break;}
+                        thread::sleep(Duration::from_millis(250));
+                    }
+                }
+                Ok(CacheWork::Stopped("Smart Cache: no suitable idle window before the five-minute expiry.".into()))
+            })
+        }else{return};
+        STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=Some(rx);st.cache_cancel=Some(cancel);});
+        text(c.result,if choice==250{"Smart Cache: observing selected installation modules…"}else if choice==255{"Smart Cache: verifying the selected local profile…"}else{"Smart Cache armed once. You can continue working; it waits for an idle/low-load window, or cancel from Cache options."});
+        if let Err(e)=thread::Builder::new().name("launchboost-smart-cache".into()).spawn(move||{let _=tx.send(work());}){
+            STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=None;st.cache_cancel=None;});
+            text(c.result,&format!("Smart Cache worker could not start: {e}"));
+        }
+    }
+    fn poll_smart_cache(){
+        let done=STATE.with(|s|{
+            let mut guard=s.borrow_mut();let st=guard.as_mut()?;
+            let result=match st.cache_worker.as_ref()?.try_recv(){Ok(v)=>v,Err(TryRecvError::Empty)=>return None,Err(TryRecvError::Disconnected)=>Err("Smart Cache worker ended without reporting.".into())};
+            st.cache_worker=None;
+            let cancelled=st.cache_cancel.take().is_some_and(|flag|flag.load(Ordering::Relaxed));
+            let message=match result{
+                Ok(CacheWork::Learned{exe,root,profile}) if !cancelled&&st.selected.as_ref()==Some(&exe)=>{
+                    let count=profile.file_count();st.smart_profile=Some((exe,root,profile));
+                    format!("Smart Cache learned {count} mapped files within the approved installation. No startup acceleration measured.")
+                },
+                Ok(CacheWork::Learned{..})=>"Smart Cache: selection changed or cancelled; profile discarded.".into(),
+                Ok(CacheWork::Warmed(r))=>format!("Smart Cache: {:?}; {:.2} MiB in {} file(s), {:.0} ms. No launch or guaranteed speedup.",r.stop,r.bytes as f64/1048576.0,r.files,r.elapsed.as_secs_f64()*1000.0),
+                Ok(CacheWork::Stopped(message))=>message,
+                Err(e)=>format!("Smart Cache stopped safely: {e}"),
+            };
+            // Do not replace an in-progress calibration/launch result.
+            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){None}else{Some((st.controls,message))}
+        });
+        if let Some((c,message))=done{text(c.result,&message);}
     }
     fn current_calibration_identity()->Option<u64>{
         let info=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?; st.calibration.as_ref()?;Some((st.controls,st.selected.clone()?,st.calibration_window))});
@@ -442,31 +763,47 @@ mod win {
         }
     }
     fn launch(action:Action,guided:bool) {
+        if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; launch again after cancellation is acknowledged.");}return}
+        cancel_smart_cache();
         let info=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
-            if st.worker.is_some(){return None}
+            if st.worker.is_some()||st.standby_worker.is_some(){return None}
             if guided {
                 if st.calibration.as_ref().and_then(GuidedCalibration::next_action)!=Some(action){return None}
             } else if st.calibration.is_some(){return None}
-            Some((st.controls,st.selected.clone()?,if guided{Some(st.calibration_window)}else{None},st.profile.clone()))
+            Some((st.controls,st.selected.clone()?,if guided{Some(st.calibration_window)}else{None},st.profile.clone(),st.learning))
         });
-        let Some((c,path,frozen_window,profile))=info else{return};
+        let Some((c,path,frozen_window,mut profile,learning))=info else{return};
         let window_mode=frozen_window.unwrap_or_else(||STATE.with(|s|!s.borrow().as_ref().unwrap().exit_mode));
-        let config=match request(c,path,action,window_mode,profile).and_then(Request::config){Ok(v)=>v,Err(e)=>{text(c.result,&e);return;}};
+        let mut actual_action=action;
+        let mut learning_note=None;
+        if action==Action::Adaptive && profile.is_none() && learning {
+            let identity=request(c,path.clone(),Action::Measure,window_mode,None).and_then(|r|r.calibration_identity());
+            let found=identity.ok().and_then(|id|launchboost::learning::Bank::local().ok()?.lookup(id).ok().flatten());
+            if let Some(record)=found {
+                profile=Some(record.policy);
+                learning_note=Some(if record.decision.enable{"Auto Learn: matching completed trials support preparation."}
+                    else{"Auto Learn: matching trials select normal launch."}.to_owned());
+            } else {
+                actual_action=Action::Measure;
+                learning_note=Some("Auto Learn: no complete recent matching evidence; normal launch.".to_owned());
+            }
+        }
+        let config=match request(c,path,actual_action,window_mode,profile).and_then(Request::config){Ok(v)=>v,Err(e)=>{text(c.result,&e);return;}};
         if guided {
             let current=current_calibration_identity();
             let verified=STATE.with(|s|s.borrow_mut().as_mut().unwrap().calibration.as_mut().unwrap().verify_identity(current));
             if let Err(e)=verified{refresh_controls();text(c.result,e);return;}
         }
         let (tx,rx)=mpsc::channel();
-        STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=Some(rx);}});
+        STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=Some(rx);st.worker_learning=learning_note;}});
         refresh_controls();
         text(c.result,match action{Action::Measure=>"Measuring normal launch…",Action::PrepareAndLaunch=>"Preparing cache and measuring launch…",Action::PrepareOnly=>"Preparing selected file without launching…",Action::Adaptive=>"Checking profile and measuring launch…"});
         // The UI never waits on target processes; the engine never terminates them.
         match thread::Builder::new().name("launchboost-worker".into()).spawn(move||{let _=tx.send(engine::execute(config));}){
             Ok(_)=>{},
             Err(e)=>{
-                STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=None;}});
+                STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=None;st.worker_learning=None;}});
                 text(c.result,&format!("Could not start worker: {e}"));refresh_controls();
             }
         }
@@ -480,17 +817,19 @@ mod win {
                 Err(TryRecvError::Disconnected)=>Err("Worker ended without reporting.".into()),
             };
             st.worker=None;
-            Some((st.controls,st.self_test,st.asset_test,result))
+            Some((st.controls,st.self_test,st.asset_test,result,st.worker_learning.take()))
         });
-        if let Some((c,self_test,asset_test,result))=completed {
+        if let Some((c,self_test,asset_test,result,learning_note))=completed {
+            let responsive_test=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.responsive_mode));
             let test_pass=result.as_ref().map(|r|match self_test {
                 Some(Action::PrepareOnly)=>r.launch_elapsed.is_none()&&r.warm_requested&&matches!(r.status,engine::LaunchStatus::Prepared|engine::LaunchStatus::NoFilesPrepared)&&(!asset_test||(r.warm.files>=2&&r.warm.bytes>=1024*1024)),
-                Some(Action::Measure)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&!r.warm_requested,
+                Some(Action::Measure)=>r.status==(if responsive_test{engine::LaunchStatus::ResponsiveWindow}else{engine::LaunchStatus::FirstVisibleWindow})&&r.launch_elapsed.is_some()&&!r.warm_requested,
                 Some(Action::PrepareAndLaunch)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&r.warm_requested,
                 Some(Action::Adaptive)=>r.status==engine::LaunchStatus::FirstVisibleWindow&&r.launch_elapsed.is_some()&&r.adaptive,
                 None=>false,
             }).unwrap_or(false);
             let mut message=result.as_ref().map(gui_model::summary).unwrap_or_else(|e|e.clone());
+            if let Some(note)=learning_note {message.push_str(&format!("\r\n{note}"));}
             let current_identity=current_calibration_identity();
             let calibrated=STATE.with(|s|{
                 let mut guard=s.borrow_mut();let st=guard.as_mut()?;
@@ -500,14 +839,21 @@ mod win {
                     Err(e)=>Some(e.clone()),
                 };
                 st.series=cal.measured_pairs().to_vec();
-                Some((format!("{} / {} pairs",cal.completed_pairs(),cal.target_pairs()),calibration_summary(cal),feedback))
+                let learned=if st.learning && feedback.is_none() && cal.decision().is_some() {
+                    Some(match launchboost::learning::Bank::local().and_then(|bank|bank.learn(cal,current_identity)) {
+                        Ok(record)=>format!("Auto Learn: saved local evidence; {}.",if record.decision.enable{"preparation recommended"}else{"normal launch recommended"}),
+                        Err(e)=>format!("Auto Learn: could not safely save evidence ({e})."),
+                    })
+                }else{None};
+                Some((format!("{} / {} pairs",cal.completed_pairs(),cal.target_pairs()),calibration_summary(cal),feedback,learned))
             });
             let guided_failed=STATE.with(|s|s.borrow().as_ref().map(|st|st.guided_test_marker.is_some()).unwrap_or(false))&&
-                calibrated.as_ref().map(|(_,_,feedback)|feedback.is_some()).unwrap_or(true);
+                calibrated.as_ref().map(|(_,_,feedback,_)|feedback.is_some()).unwrap_or(true);
             if guided_failed{unsafe{PostQuitMessage(1);}}
-            if let Some((progress,summary,feedback))=calibrated{
+            if let Some((progress,summary,feedback,learned))=calibrated{
                 if let Some(error)=feedback{message.push_str(&format!("\r\n{error}"));}
                 message.push_str(&format!("\r\n\r\n{summary}"));
+                if let Some(note)=learned{message.push_str(&format!("\r\n{note}"));}
                 text(c.progress,&progress);
             }
             text(c.result,&message);refresh_controls();
@@ -542,9 +888,15 @@ mod win {
                     if ok&&preview{
                         unsafe{SendMessageW(c.exit,BM_CLICK,0,0);}
                         let previous=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.series.len()==8&&st.series_stale&&st.series_context.as_ref().is_some_and(|ctx|ctx.window_mode)));
-                        unsafe{SendMessageW(c.exit,BM_CLICK,0,0);}
+                        unsafe{SendMessageW(c.exit,BM_CLICK,0,0);SendMessageW(c.exit,BM_CLICK,0,0);}
                         let restored=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.series.len()==8&&!st.series_stale&&st.series_context.as_ref().is_some_and(|ctx|ctx.window_mode)));
-                        if previous&&restored{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
+                        let learning_test=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.learning));
+                        let history_ok=if learning_test{
+                            unsafe{SendMessageW(hwnd,WM_COMMAND,118,0);}
+                            let shown=get_text(c.result);
+                            shown.contains("Performance Dashboard")&&shown.contains("Normal ")&&shown.contains("Median paired saving")
+                        }else{true};
+                        if previous&&restored&&history_ok{STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.guided_test_marker=None;});}
                         else{unsafe{PostQuitMessage(1);}}
                     }
                     else{unsafe{PostQuitMessage(if ok{0}else{1});}}
@@ -638,7 +990,7 @@ mod win {
 
         }
         let middle=(left+right)/2;
-        let status=if stale{"Settings changed"}else if series.len()==8{"Complete"}else if active{"In progress"}else{"Standby"};
+        let status=if stale{"Settings changed"}else if series.len()==8{"Complete"}else if active{"In progress"}else{"Not measured"};
         draw_label(dc,Rect{left:r.left,top:bottom+3,right:left,bottom:r.bottom-2},status,
             if branded {if active || series.len()==8 {CYAN}else{rgb(255,210,129)}}else{ink},0x25);
         draw_label(dc,Rect{left,top:r.top+8,right:middle,bottom:top},"● Normal total (ms)",c1,0x25);
@@ -836,16 +1188,17 @@ mod win {
     }
     thread_local! {
         static LIVE: RefCell<Option<launchboost::live::Monitor>> = RefCell::new(None);
-        static LAST_LIVE: RefCell<Option<(bool,usize,u64,usize)>> = RefCell::new(None);
+        static LAST_LIVE: RefCell<Option<(bool,usize,u64,usize,bool)>> = RefCell::new(None);
     }
     fn live_status() {
         let stats=LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.status()));
         let Some(stats)=stats else{return};
-        let summary=(stats.running,stats.active,stats.boosted,stats.errors as usize);
+        let summary=(stats.running,stats.active,stats.boosted,stats.errors as usize,stats.render_guard);
         if LAST_LIVE.with(|v|v.replace(Some(summary)))==Some(summary) {return;}
         if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)) {
             let label=if !stats.running {"Live Boost stopped · Retry".to_string()}
                 else if stats.errors!=0 {format!("Live Boost ON · {} errors",stats.errors)}
+                else if stats.render_guard {"Live Boost ON · Render guard".to_string()}
                 else {format!("Live Boost ON   •   {} active   /   {} total",stats.active,stats.boosted)};
             text(c.live,&label);
             unsafe{InvalidateRect(c.live,null(),0);}
@@ -866,7 +1219,7 @@ mod win {
             }
         }
         match launchboost::live::Monitor::start() {
-            Ok(m)=>{LIVE.with(|slot|slot.replace(Some(m)));live_status();}
+            Ok(m)=>{m.set_learning(STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.learning)));LIVE.with(|slot|slot.replace(Some(m)));live_status();}
             Err(e)=>{text(c.live,"Live Boost unavailable · Retry");text(c.result,e);}
         }
     }
@@ -899,6 +1252,15 @@ mod win {
                 0
             }
             WM_SIZE=>{
+                // Only change the timer after UI initialization. A minimized
+                // launcher doesn't need a 20Hz UI poll; the live monitor has
+                // its own worker, independent of dashboard painting.
+                if STATE.with(|s|s.borrow().is_some()) {
+                    let interval=if wparam==1 {250}else{50};
+                    // On failure the original timer (if still present) is
+                    // sufficient; retry when the window changes state again.
+                    let _=unsafe{SetTimer(hwnd,1,interval,0)};
+                }
                 if wparam!=1 {
                     reflow(hwnd);
                     let maximize=unsafe{GetDlgItem(hwnd,ID_MAX as i32)};
@@ -957,7 +1319,8 @@ mod win {
                         unsafe{PostMessageW(hwnd,WM_SYSCOMMAND,command,0);}
                     }
                     119=>switch_live(),
-                    id @ 115..=118=>{
+                    118=>performance_history(),
+                    id @ 115..=117=>{
                         // Navigate by focus only. No shortcut launches a target.
                         let target=STATE.with(|s|{
                             let guard=s.borrow();let st=guard.as_ref()?;let c=st.controls;
@@ -969,12 +1332,14 @@ mod win {
                         if let Some(h)=target{unsafe{SetFocus(h);}}
                     }
                     ID_BROWSE=>{
+                        if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; browse again after cancellation is acknowledged.");}return 0}
                         let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));
                         if let Some(c)=c {
                             match pick(hwnd,false,false) {
                                 Ok(Some(path))=>{
+                                    cancel_smart_cache();
                                     selected_text(c.path,&path);
-                                    STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);st.profile=None;st.preparation=PreparationOptions::default();}});
+                                    STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);st.profile=None;st.preparation=PreparationOptions::default();st.smart_profile=None;}});
                                     text(c.cwd,"");text(c.arguments,"");refresh_controls();text(c.result,"Ready. Choose an action; only Measure runs without cache preparation.");
                                 }
                                 Ok(None)=>{},Err(e)=>text(c.result,&e),
@@ -982,7 +1347,9 @@ mod win {
                         }
                     }
                     ID_CACHE_OPTIONS=>cache_options_menu(hwnd),
-                    ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.calibration.is_some(){return None}st.exit_mode=!st.exit_mode;Some((st.controls.exit,st.exit_mode))});if let Some((h,exit))=changed{text(h,if exit{"Mode: process exit"}else{"Mode: first visible window"});refresh_series_context();}},
+                    ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None}
+                        if st.exit_mode{st.exit_mode=false;st.responsive_mode=false;}else if st.responsive_mode{st.exit_mode=true;st.responsive_mode=false;}else{st.responsive_mode=true;}
+                        Some((st.controls.exit,st.exit_mode,st.responsive_mode))});if let Some((h,exit,responsive))=changed{text(h,if exit{"Mode: process exit"}else if responsive{"Mode: responsive window"}else{"Mode: first visible window"});refresh_series_context();}},
                     ID_COPY=>{let c=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls));if let Some(c)=c{unsafe{SendMessageW(c.result,0x00b1,0,-1);SendMessageW(c.result,0x0301,0,0);SendMessageW(c.result,0x00b1,0,0);}}},
                     ID_CLEAR=>{let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));if let Some(c)=c{text(c.result,"Measurement log cleared. No app is started automatically.");}},
                     ID_MEASURE=>launch(Action::Measure,false),ID_WARM=>launch(Action::PrepareAndLaunch,false),ID_PREPARE=>launch(Action::PrepareOnly,false),
@@ -992,8 +1359,8 @@ mod win {
                 }
                 0
             },
-            WM_TIMER=>{caption_hover(hwnd);live_status();tick(hwnd);0},
-            WM_DESTROY=>{unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
+            WM_TIMER=>{caption_hover(hwnd);live_status();poll_standby();poll_smart_cache();tick(hwnd);0},
+            WM_DESTROY=>{cancel_smart_cache();cancel_standby_arm();unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
             _=>unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)},
         }
     }
@@ -1016,23 +1383,27 @@ mod win {
     pub fn run()->i32 {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         let asset_test=args.len()==3&&args[0]=="--self-test-assets";
+        let responsive_test=args.len()==2&&args[0]=="--self-test-responsive";
         let layout_test=args.len()==1&&args[0]=="--self-test-layout";
         let guided_test=args.len()==1&&args[0]=="--self-test-guided-controls";
-        let guided_preview=args.len()==2&&args[0]=="--self-test-guided-preview";
+        let guided_learning=args.len()==2&&args[0]=="--self-test-guided-learn-preview";
+        let guided_preview=(args.len()==2&&args[0]=="--self-test-guided-preview")||guided_learning;
+        let standby_cache_test=args.len()==2&&args[0]=="--self-test-standby-cache";
         let guided_full_test=(args.len()==2&&args[0]=="--self-test-guided")||guided_preview;
         let (self_test,test_path)=match args.as_slice(){
             [flag] if flag=="--self-test-layout"=>(None,None),
             [flag] if flag=="--self-test-guided-controls"=>(None,std::env::current_exe().ok()),
-            [flag,path] if flag=="--self-test-guided"||flag=="--self-test-guided-preview"=>(None,Some(PathBuf::from(path))),
+            [flag,path] if flag=="--self-test-guided"||flag=="--self-test-guided-preview"||flag=="--self-test-guided-learn-preview"||flag=="--self-test-standby-cache"=>(None,Some(PathBuf::from(path))),
             []=>(None,None),
             [flag] if flag=="--self-test"=>(Some(Action::PrepareOnly),std::env::current_exe().ok()),
-            [flag,path] if flag=="--self-test-measure"=>(Some(Action::Measure),Some(PathBuf::from(path))),
+            [flag,path] if flag=="--self-test-measure"||flag=="--self-test-responsive"=>(Some(Action::Measure),Some(PathBuf::from(path))),
             [flag,path] if flag=="--self-test-warm"=>(Some(Action::PrepareAndLaunch),Some(PathBuf::from(path))),
             [flag,path,_asset] if flag=="--self-test-assets"=>(Some(Action::PrepareOnly),Some(PathBuf::from(path))),
             [flag,path,_cwd] if flag=="--self-test-settings"=>(Some(Action::Measure),Some(PathBuf::from(path))),
             [flag,path,_policy] if flag=="--self-test-profile"=>(Some(Action::Adaptive),Some(PathBuf::from(path))),
             _=>return 2,
         };
+        if guided_learning && std::env::var_os("LB_GUI_SMOKE_LEARNING").as_deref()!=Some(std::ffi::OsStr::new("isolated")){return 2;}
         let guided_marker=if guided_full_test{let marker=test_path.as_ref().unwrap().with_extension("done");if marker.exists(){return 2;}Some(marker)}else{None};
         unsafe{SetProcessDPIAware();}
         let system_dpi=unsafe{GetDpiForSystem()}.clamp(96,480) as i32;
@@ -1104,7 +1475,7 @@ mod win {
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
-        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
+        STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:guided_learning,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,standby_armed:false,standby_cancel:None,smart_profile:None,cache_worker:None,cache_cancel:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,responsive_mode:responsive_test,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
         if !high_contrast {
             let dark:i32=1;
             let no_border:u32=0xffff_fffe;
@@ -1118,7 +1489,7 @@ mod win {
         refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
         if args.is_empty() {
-            text(c.result,"Live Boost works while this window is open or minimized. Start apps and games as usual.\r\nWhen the CPU is busy, eligible new launches get up to five seconds of Above Normal priority.\r\nClick Live Boost to switch it off. The file picker is only for manual tests.");
+            text(c.result,"Live Boost works while this window is open or minimized. Start apps and games as usual.\r\nWhen the CPU is busy, eligible new launches get temporary Above Normal priority, up to 12 seconds only under sustained CPU activity.\r\nClick Live Boost to switch it off. Cache options contains opt-in standby, learning and module cache tools.");
             switch_live();
         }
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
@@ -1130,6 +1501,49 @@ mod win {
             unsafe{ShowWindow(hwnd,9);UpdateWindow(hwnd);}
             let restored_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
             unsafe{PostQuitMessage(if normal_ok&&max_ok&&restored_ok{0}else{1});}
+        }
+        if standby_cache_test {
+            let passed=(||->Result<(),String>{
+                use launchboost::{standby::{Standby,StandbyStatus,StandbyError,MemoryPolicy,MIN_ESTIMATE_BYTES},smart_cache};
+                let exe=test_path.as_ref().ok_or("missing fixture")?;
+                let root=exe.parent().ok_or("missing fixture folder")?;
+                let marker=exe.with_extension("done");
+                if marker.exists(){return Err("existing marker".into());}
+                let mut standby=Standby::default();
+                let started=standby.start(exe,MemoryPolicy{estimated_peak_bytes:MIN_ESTIMATE_BYTES});
+                let pid=match started {
+                    Ok(StandbyStatus::Started{pid})=>pid,
+                    Err(StandbyError::Admission(_))=>{
+                        // Hosted memory constraints are not a functional failure;
+                        // verify that no process started and report a safe skip.
+                        if standby.observe().map_err(|e|e.to_string())?!=StandbyStatus::Idle{return Err("admission refusal tracked a process".into())}
+                        std::fs::write(&marker,b"admission_skip").map_err(|e|e.to_string())?;
+                        return Ok(());
+                    },
+                    Ok(other)=>return Err(format!("unexpected standby state {other:?}")),
+                    Err(e)=>return Err(e.to_string()),
+                };
+                thread::sleep(Duration::from_millis(100));
+                let observed=smart_cache::observe_modules(root,exe,pid).map_err(|e|e.to_string())?;
+                let profile=smart_cache::learn(root,exe,&observed).map_err(|e|e.to_string())?;
+                if profile.file_count()==0{return Err("empty module profile".into());}
+                let cancel=smart_cache::prepare_cancellable(&profile,root,1024,Duration::from_secs(1),||true).map_err(|e|e.to_string())?;
+                if cancel.bytes!=0||cancel.stop!=smart_cache::Stop::Cancelled{return Err("cancellation read files".into());}
+                let until=Instant::now()+Duration::from_secs(10);
+                while Instant::now()<until {
+                    match standby.observe().map_err(|e|e.to_string())?{
+                        StandbyStatus::Exited{code:Some(0),..}=>{
+                            if std::fs::read_to_string(&marker).map_err(|e|e.to_string())?.trim()!="done"{return Err("fixture completion marker missing".into())}
+                            standby.detach_tracking();
+                            return Ok(());
+                        }
+                        StandbyStatus::Exited{..}=>return Err("fixture exited unexpectedly".into()),
+                        _=>thread::sleep(Duration::from_millis(25)),
+                    }
+                }
+                Err("fixture did not exit naturally".into())
+            })();
+            unsafe{PostQuitMessage(if passed.is_ok(){0}else{1});}
         }
         if guided_full_test {
             if let Some(path)=test_path.clone(){
@@ -1169,6 +1583,7 @@ mod win {
                     text(c.arguments,r#"visible "marker file.done""#);
                     text(c.timeout,"20");
                 }
+                if responsive_test{text(c.arguments,"responsive");text(c.exit,"Mode: responsive window");}
                 if asset_test{
                     let ok=STATE.with(|s|s.borrow_mut().as_mut().unwrap().preparation.append_assets(vec![PathBuf::from(&args[2])]).is_ok());
                     if !ok{return 1}refresh_controls();

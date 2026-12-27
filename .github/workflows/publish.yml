@@ -6,11 +6,14 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: launchboost-publish
+  cancel-in-progress: false
 jobs:
   package:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
@@ -24,7 +27,7 @@ jobs:
       - id: meta
         shell: bash
         run: |
-          python -c 'import tomllib; print("version=v"+tomllib.load(open("Cargo.toml","rb"))["package"]["version"])' >> "$GITHUB_OUTPUT"
+          python -c 'import re,tomllib,pathlib; v=tomllib.load(open("Cargo.toml","rb"))["package"]["version"]; assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",v); assert pathlib.Path("docs/release-notes/v"+v+".md").is_file(); print("version=v"+v)' >> "$GITHUB_OUTPUT"
       - run: python -m unittest test_package_release test_calibrate test_benchmark
       - run: cargo test --locked
       - run: cargo build --release --locked
@@ -38,22 +41,74 @@ jobs:
           name: verified-release
           path: release-package/
           if-no-files-found: error
+  portable:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rust: "1.70.0"
+          - os: ubuntu-latest
+            rust: stable
+          - os: macos-15-intel
+            rust: stable
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.rust == 'stable'
+      - uses: dtolnay/rust-toolchain@1.70.0
+        if: matrix.rust == '1.70.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo test --locked
+      - run: python -m unittest test_package_release test_calibrate test_benchmark
   publish:
-    needs: package
-    if: needs.package.outputs.version == 'v0.2.9'
+    needs: [package, portable]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: verified-release
-      - run: sha256sum -c SHA256SUMS.txt
-      - name: Create pre-release with both verified files
+          path: verified-release
+      - name: Verify tested package and immutable version notes
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          cd verified-release
+          sha256sum -c SHA256SUMS.txt
+          python -c 'import os,json,zipfile; z=zipfile.ZipFile("LaunchBoost-Windows-x64.zip"); assert z.testzip() is None; m=json.loads(z.read("BUILD.json")); assert m["commit"]==os.environ["GITHUB_SHA"]; assert "v"+m["version"]==os.environ["VERSION"]'
+      - name: Create pre-release for the exact tested commit
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        shell: bash
         run: |
-          gh release create v0.2.9 LaunchBoost-Windows-x64.zip SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "LaunchBoost RS v0.2.9 — Integrated glass window" \
-            --notes "Portable Windows x64. Extract the ZIP and open launchboost-gui.exe. The dashboard now has an integrated glass title bar, native resize handles and custom window buttons. Live Boost starts on by default. Minimize the dashboard and open apps normally. Under CPU contention, eligible new launches receive up to five seconds of Above Normal priority. This may slow background work temporarily. Click Live Boost to stop. Recalibrate after upgrading. This build is unsigned. Results depend on your application and PC."
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; no files or notes were overwritten."
+            exit 0
+          fi
+          # Never move an existing tag. If absent, create an exact lightweight
+          # tag first; --verify-tag prevents implicit creation at another commit.
+          tag_api="repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION"
+          if sha=$(gh api "$tag_api" --jq '.object.sha' 2>/tmp/tag-error); then
+            [[ "$sha" == "$GITHUB_SHA" ]]
+          else
+            grep -q 'HTTP 404' /tmp/tag-error
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$VERSION" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          gh release create "$VERSION" verified-release/LaunchBoost-Windows-x64.zip verified-release/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "LaunchBoost RS $VERSION" --notes-file "docs/release-notes/$VERSION.md"

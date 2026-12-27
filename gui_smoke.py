@@ -1,7 +1,7 @@
 """Windows-only integration test of the three desktop actions and own-window preview."""
 import ctypes as C
 from ctypes import wintypes as W
-import pathlib, struct, subprocess, sys, tempfile, time
+import os, pathlib, shutil, struct, subprocess, sys, tempfile, time
 
 gui=pathlib.Path(sys.argv[1]).resolve()
 fixture_src=pathlib.Path(__file__).parent/"tests"/"fixtures"/"windows_window.rs"
@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
     fixture=pathlib.Path(temp)/"test-window.exe"
     subprocess.run(["rustc","--edition=2021",str(fixture_src),"-o",str(fixture)],check=True,timeout=60)
     marker=fixture.with_suffix(".done")
-    for mode in ("--self-test-measure","--self-test-warm"):
+    for mode in ("--self-test-measure","--self-test-warm","--self-test-responsive"):
         subprocess.run([str(gui),mode,str(fixture)],check=True,timeout=30)
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
@@ -103,7 +103,20 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
         time.sleep(.025)
     assert settings_marker.read_text()=="done","quoted argument or working directory was not passed to target"
     settings_marker.unlink()
-    guided=subprocess.Popen([str(gui),"--self-test-guided-preview",str(fixture)])
+    standby_fixture=fixture.with_name("standby-window.exe")
+    standby_marker=standby_fixture.with_suffix(".done")
+    shutil.copyfile(fixture,standby_fixture)
+    subprocess.run([str(gui),"--self-test-standby-cache",str(standby_fixture)],check=True,timeout=30)
+    assert standby_marker.read_text().strip() in {"done","admission_skip"}
+    print("Native standby/cache probe:",standby_marker.read_text().strip(),flush=True)
+    standby_marker.unlink()
+    standby_fixture.unlink()
+    isolated_local=pathlib.Path(temp)/"isolated local appdata"
+    isolated_local.mkdir()
+    learning_env=os.environ.copy()
+    learning_env["LOCALAPPDATA"]=str(isolated_local)
+    learning_env["LB_GUI_SMOKE_LEARNING"]="isolated"
+    guided=subprocess.Popen([str(gui),"--self-test-guided-learn-preview",str(fixture)],env=learning_env)
     guided_hwnd=None
     try:
         deadline=time.monotonic()+100
@@ -120,6 +133,10 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
         guided.wait(timeout=15)
     assert guided.returncode==0
     assert marker.read_text().splitlines()==["done"]*16,"guided trials did not naturally finish"
+    bank=isolated_local/"LaunchBoostRS"/"learning"
+    learned=list(bank.glob("*.policy"))
+    assert len(learned)==1 and len(learned[0].with_suffix(".csv").read_text().splitlines())==9,"Auto Learn snapshot missing"
+    print("Native Auto Learn and Performance Dashboard passed.",flush=True)
     evidence=fixture.with_suffix(".csv")
     policy=fixture.with_suffix(".policy")
     assert len(evidence.read_text().splitlines())==9 and policy.read_text().startswith("launchboost-policy-v1")
@@ -218,3 +235,19 @@ finally:
     p.wait(timeout=15)
 assert p.returncode==0
 print("All three GUI actions, natural completion, and own-window preview passed.")
+
+# Compare observed live-boost behavior under ordinary and contended synthetic
+# CPU workloads on the disposable hosted Windows machine only.
+if os.getenv("GITHUB_ACTIONS")=="true":
+    runner=pathlib.Path(__file__).parent/"tools"/"benchmark_synthetic.py"
+    bench_root=pathlib.Path("benchmarks")/"synthetic-live"
+    bench_root.parent.mkdir(exist_ok=True)
+    subprocess.run([sys.executable,str(runner),"--gui",str(gui),"--output",str(bench_root)],check=True,timeout=140)
+    # Separate diagnostic: no repeated dashboard creation under CPU pressure.
+    # Preserve both reports without treating either timing as proof of speedup.
+    subprocess.run([sys.executable,str(runner),"--gui",str(gui),"--output",
+                    str(bench_root.with_name("synthetic-resident")),
+                    "--resident","--first-loaded-arm","on"],check=True,timeout=140)
+    subprocess.run([sys.executable,str(runner),"--gui",str(gui),"--output",
+                    str(bench_root.with_name("synthetic-settled")),
+                    "--settled","--first-loaded-arm","on"],check=True,timeout=140)

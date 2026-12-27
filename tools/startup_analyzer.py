@@ -1,0 +1,435 @@
+"""Offline, privacy-preserving launch measurement analyzer (Python 3.8+).
+
+Consumes local benchmark JSON; never opens an executable, changes settings,
+uploads data, or infers causal bottlenecks from aggregate process counters.
+"""
+import argparse
+import json
+import math
+import statistics
+import sys
+from pathlib import Path
+
+MAX_BYTES = 16 * 1024 * 1024
+MAX_ROWS = 10000
+MAX_GROUPS = 256
+# Bounds keep derived ratios/sums finite, including for hostile JSON input.
+MAX_MS = 3_600_000
+MAX_COUNTER = 1_000_000_000_000
+COUNTERS = ("cpu_ms", "read_mib", "write_mib")
+ARMS = {
+    "normal": "normal", "standby": "standby", "baseline": "baseline",
+    "warm": "warm", "off": "off", "on": "on", "candidate": "candidate",
+    "original": "original", "v029": "original", "v0.2.9": "original",
+}
+CONTEXT_KEYS = ("case", "app", "workload", "workers", "condition", "load", "pressure", "pressure_level", "load_level", "pressure_workers")
+CLOCK_KEYS = ("ready_ms", "wall_ms", "launch_ms", "elapsed_ms")
+DISCLAIMER = [
+    "This analysis describes observed timings and process activity; it does not identify a causal bottleneck.",
+    "Process CPU time can exceed wall time when several threads run in parallel. It is not system-wide CPU utilization.",
+    "Process I/O counts include cached and non-file transfers; they are not physical SSD activity or elapsed I/O wait.",
+    "Counters cover the sampled original process, not all helpers, and may be sampled slightly after readiness.",
+    "Priority sample ratios/counts describe the observed sampled class, not the percentage of launch time or CPU work boosted.",
+    "Readiness, process exit and first-window timings are not interchangeable. Mixed/warm cache results are not cold-start measurements.",
+]
+FOLLOW_UP = [
+    "For CPU scheduling or wait attribution, record CPU Usage (Precise), thread scheduling and ready-duration evidence around the same readiness marker.",
+    "For disk attribution, record Disk I/O and File I/O with Windows Performance Recorder; compare disk service time and cache behavior, keeping private trace paths local.",
+    "For possible internal waits or helper processes, inspect the critical path and wait reasons in the trace rather than subtracting CPU time from elapsed time.",
+]
+
+
+def number(value, lower=0, upper=MAX_COUNTER):
+    # JSON booleans are not measurements. Compare integer bounds before float
+    # conversion: arbitrary-size JSON integers must never cause overflow.
+    if type(value) not in (int, float) or not lower <= value <= upper:
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def pair_id(value):
+    return value if type(value) is int and 0 <= value < MAX_ROWS else None
+
+
+def metric(values, expected):
+    clean = [v for v in values if v is not None]
+    return {
+        "samples": len(clean),
+        "missing_or_invalid": expected - len(clean),
+        "median": round(statistics.median(clean), 6) if clean else None,
+        "min": round(min(clean), 6) if clean else None,
+        "max": round(max(clean), 6) if clean else None,
+    }
+
+
+def counters(row, field):
+    source = row.get(field)
+    if not isinstance(source, dict):
+        source = {}
+    return {key: number(source.get(key)) for key in COUNTERS}
+
+
+def delta_counters(final, initial):
+    # A reset/missing counter is unknown rather than a negative I/O result.
+    return {
+        key: final[key] - initial[key]
+        if final[key] is not None and initial[key] is not None and final[key] >= initial[key]
+        else None
+        for key in COUNTERS
+    }
+
+
+def row_arm(row):
+    candidates = []
+    for field in ("enabled", "on", "live_boost"):
+        enabled = row.get(field)
+        if type(enabled) is bool:
+            candidates.append("on" if enabled else "off")
+    for field in ("mode", "variant", "arm"):
+        value = row.get(field)
+        if isinstance(value, str) and value.casefold() in ARMS:
+            candidates.append(ARMS[value.casefold()])
+    # A contradictory arm is not valid measurement evidence.
+    return candidates[0] if candidates and len(set(candidates)) == 1 else None
+
+
+def clock_kind(row):
+    # Keep the instrument's semantic timing field. A malformed readiness
+    # value must not fall through to a lifetime or first-window value.
+    return next((key for key in CLOCK_KEYS if key in row), "unknown")
+
+
+def pressure_label(row, block, report):
+    # Only output a small, fixed vocabulary or bounded worker count. Never
+    # export arbitrary workload/pressure labels, filenames or user strings.
+    labels = {
+        "none": "none", "idle": "idle", "normal": "normal",
+        "no added load": "no_added_load", "no_added_load": "no_added_load",
+        "pressure": "pressure", "cpu_pressure": "cpu_pressure",
+        "low": "low", "medium": "medium", "high": "high", "loaded": "loaded",
+        "busy": "busy", "unloaded": "unloaded",
+    }
+    for source in (row, block, report):
+        for key in ("pressure", "pressure_level", "load_level", "condition", "load"):
+            value = source.get(key)
+            if isinstance(value, str) and value.casefold() in labels:
+                return labels[value.casefold()]
+            if type(value) is bool:
+                return "pressure" if value else "none"
+        for key in ("workers", "pressure_workers"):
+            count = source.get(key)
+            if type(count) is int and 0 <= count <= 1024:
+                return {"workers": count}
+    return "not_declared"
+
+
+def context(row):
+    # These opaque tags only partition measurements. They are never emitted
+    # in summary output, even when a user supplies personal paths as labels.
+    return tuple(
+        (key, type(row[key]).__name__, row[key])
+        for key in CONTEXT_KEYS
+        if key in row and type(row[key]) in (str, int, float, bool)
+    )
+
+
+def containers(report):
+    """Recognize raw records only; a precomputed summary is never trusted."""
+    if isinstance(report.get("results"), list):
+        return "nested_results", report["results"]
+    if isinstance(report.get("cases"), list):
+        return "nested_cases", report["cases"]
+    if isinstance(report.get("conditions"), list):
+        return "nested_conditions", report["conditions"]
+    return "flat", [report]
+
+
+def declared_status(value):
+    return value if value in ("complete", "in_progress", "incomplete", "failed", "cancelled") else "not_declared"
+
+
+def raw_groups(report):
+    source_kind, blocks = containers(report)
+    groups = []
+    discarded = 0
+    count = 0
+    if len(blocks) > MAX_GROUPS:
+        raise ValueError("Too many result groups.")
+    for block in blocks:
+        if not isinstance(block, dict):
+            discarded += 1
+            continue
+        rows = next((block[key] for key in ("rows", "samples", "trials")
+                     if isinstance(block.get(key), list)), None)
+        if rows is None:
+            discarded += 1
+            continue
+        count += len(rows)
+        if count > MAX_ROWS:
+            raise ValueError("Too many raw measurements.")
+        partitions = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                discarded += 1
+                continue
+            key = (clock_kind(row), context(row))
+            # An unknown clock remains a group so the lack of evidence
+            # is visible. Do not mix clocks or different workloads/loads.
+            partitions.setdefault(key, []).append(row)
+            if len(groups) + len(partitions) > MAX_GROUPS:
+                raise ValueError("Too many measurement groups.")
+        for (clock, _), partition in partitions.items():
+            declared_pairs = pair_id(block.get("pairs"))
+            groups.append((clock, partition, declared_pairs, declared_status(block.get("status")),
+                           pressure_label(partition[0], block, report)))
+    return source_kind, groups, count, discarded
+
+
+def phase(row, arm, clock):
+    wall = number(row.get(clock), lower=0.001, upper=MAX_MS)
+    final = counters(row, "process_counters")
+    # Earlier live benchmark scripts used flat (cumulative) process CPU
+    # counters; never substitute GUI CPU overhead for target CPU activity.
+    if not isinstance(row.get("process_counters"), dict):
+        final = {key: number(row.get(key)) for key in COUNTERS}
+    initial = counters(row, "prepare_counters")
+    total = number(row.get("total_ms"), lower=0.001, upper=MAX_MS)
+    prep = number(row.get("prepare_ms"), upper=MAX_MS)
+    if total is not None and wall is not None and total < wall:
+        total = None
+    if arm == "standby":
+        # The earlier preparation is explicitly measured and is not cold
+        # launch acceleration. Request delta is only from the two cumulative
+        # samples (including any intervening gap), not a precise trace.
+        all_in = wall + prep if wall is not None and prep is not None and prep > 0 else None
+        return [
+            ("standby_prepare", prep if prep is not None and prep > 0 else None, initial),
+            ("standby_request_delta", wall, delta_counters(final, initial)),
+            ("standby_all_in", all_in, final),
+        ]
+    result = [(arm, wall, final)]
+    if arm in ("baseline", "warm"):
+        if "total_ms" in row:
+            result.append((arm + "_all_in", total, {key: None for key in COUNTERS}))
+        if arm == "warm" and "warm_ms" in row:
+            result.append(("warm_preparation", number(row.get("warm_ms"), upper=MAX_MS),
+                           {key: None for key in COUNTERS}))
+    return result
+
+
+def summarize_phases(phases):
+    result = {}
+    for key, records in phases.items():
+        total = len(records)
+        elapsed = [wall for wall, _ in records]
+        # Only calculate ratio when both counters and wall were collected for
+        # the same row. This is observed CPU/wall, not a percent or wait time.
+        ratio = [c["cpu_ms"] / wall if wall is not None and wall > 0 and c["cpu_ms"] is not None else None
+                 for wall, c in records]
+        result[key] = {
+            "rows": total,
+            "elapsed_ms": metric(elapsed, total),
+            "observed_process_cpu_ms_per_wall_ms": metric(ratio, total),
+            **{name: metric([c[name] for _, c in records], total) for name in COUNTERS},
+        }
+    return result
+
+
+def compare(left, right, left_key, right_key, declared_pairs):
+    """Compare only complete, unambiguous matched pairs; never a cherry-pick."""
+    def indexed(rows, key):
+        data = {}
+        for row in rows:
+            ident = pair_id(row.get("pair"))
+            if ident is None or ident in data:
+                return None
+            if key == "standby_all_in":
+                a = number(row.get("ready_ms"), 0.001, MAX_MS)
+                b = number(row.get("prepare_ms"), 0.001, MAX_MS)
+                value = a + b if a is not None and b is not None else None
+            else:
+                value = number(row.get(key), 0.001, MAX_MS)
+            if value is None:
+                return None
+            data[ident] = value
+        return data
+
+    a, b = indexed(left, left_key), indexed(right, right_key)
+    if (not a or not b or a.keys() != b.keys() or
+            (declared_pairs is not None and len(a) != declared_pairs)):
+        return {"status": "unknown_incomplete_or_invalid_pairs"}
+    differences = [a[k] - b[k] for k in a]
+    percent = [100 * (a[k] - b[k]) / a[k] for k in a]
+    return {
+        "status": "descriptive_only",
+        "pairs": len(a),
+        "faster_pairs": sum(d > 0 for d in differences),
+        "median_paired_saving_ms": round(statistics.median(differences), 3),
+        "median_paired_saving_pct": round(statistics.median(percent), 3),
+        "total_saving_pct": round(100 * math.fsum(differences) / math.fsum(a.values()), 3),
+        "worst_paired_saving_pct": round(min(percent), 3),
+        "best_paired_saving_pct": round(max(percent), 3),
+    }
+
+
+
+def count_value(value):
+    return value if type(value) is int and 0 <= value <= 1_000_000 else None
+
+
+def summarize_observations(arms):
+    observations = {}
+    for arm, rows in arms.items():
+        total = len(rows)
+        counts, boosted, ratios = [], [], []
+        for row in rows:
+            samples = count_value(row.get("priority_samples"))
+            above = count_value(row.get("target_above_normal_samples"))
+            if samples is None or above is None or above > samples:
+                counts.append(None)
+                boosted.append(None)
+                ratios.append(None)
+            else:
+                counts.append(samples)
+                boosted.append(above)
+                ratios.append(above / samples if samples else None)
+        observations[arm] = {
+            "system_cpu_pct": metric([number(row.get("system_cpu_pct"), 0, 100)
+                                      for row in rows], total),
+            "priority_samples": metric(counts, total),
+            "target_above_normal_samples": metric(boosted, total),
+            "target_above_normal_sample_ratio": metric(ratios, total),
+            "trials_with_valid_priority_samples": sum(value is not None for value in ratios),
+            "trials_observed_above_normal": (sum(value is not None and value > 0 for value in ratios)
+                                             if any(value is not None for value in ratios) else None),
+        }
+    return observations
+
+def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_status, pressure):
+    arms = {}
+    phases = {}
+    unknown = 0
+    for row in rows:
+        arm = row_arm(row)
+        if arm is None:
+            unknown += 1
+            continue
+        arms.setdefault(arm, []).append(row)
+        for label, wall, values in phase(row, arm, clock):
+            phases.setdefault(label, []).append((wall, values))
+    comparisons = {}
+    for left, right in (("normal", "standby"), ("off", "on"), ("off", "original"), ("off", "candidate"),
+                        ("original", "candidate"), ("baseline", "warm")):
+        if left in arms and right in arms:
+            comparisons[left + "_vs_" + right] = compare(
+                arms[left], arms[right], clock, clock, declared_pairs)
+    if "normal" in arms and "standby" in arms and clock == "ready_ms":
+        comparisons["normal_vs_standby_all_in"] = compare(
+            arms["normal"], arms["standby"], "ready_ms", "standby_all_in", declared_pairs)
+    if "baseline" in arms and "warm" in arms:
+        comparisons["baseline_vs_warm_all_in"] = compare(
+            arms["baseline"], arms["warm"], "total_ms", "total_ms", declared_pairs)
+    if unknown or parent_status in ("in_progress", "incomplete", "failed", "cancelled") or group_status in ("in_progress", "incomplete", "failed", "cancelled"):
+        # Full-run provenance matters: a fully matched subset of an
+        # interrupted run is still not a complete comparative experiment.
+        comparisons = {key: {"status": "unknown_incomplete_or_unclassified_source"}
+                       for key in comparisons}
+    stats = summarize_phases(phases)
+    return {
+        "group": ordinal,
+        "clock_field": clock,
+        "source_status": group_status,
+        "pressure_level": pressure,
+        "rows": len(rows),
+        "unknown_or_conflicting_arm_rows": unknown,
+        "declared_pairs": declared_pairs,
+        "phases": stats,
+        "observations_by_arm": summarize_observations(arms),
+        "comparisons": comparisons,
+        "causal_bottleneck": "unknown",
+    }
+
+
+def analyze(report):
+    if not isinstance(report, dict):
+        raise ValueError("Expected a JSON report object.")
+    source_kind, groups, count, discarded = raw_groups(report)
+    source_status = declared_status(report.get("status"))
+    evidence = [analyze_group(clock, rows, pairs, i, status, source_status, pressure)
+                for i, (clock, rows, pairs, status, pressure) in enumerate(groups, 1)]
+    valid_timing = any(phase["elapsed_ms"]["samples"] for group in evidence
+                       for phase in group["phases"].values())
+    if not evidence:
+        evidence_status = "unknown_no_raw_measurements"
+    elif not valid_timing:
+        evidence_status = "unknown_no_valid_timings"
+    elif source_status in ("in_progress", "incomplete", "failed", "cancelled") or discarded or any(
+            group["unknown_or_conflicting_arm_rows"] or group["source_status"] in
+            ("in_progress", "incomplete", "failed", "cancelled") or
+            any(phase["elapsed_ms"]["missing_or_invalid"] for phase in group["phases"].values()) or
+            any(value["status"] != "descriptive_only" for value in group["comparisons"].values())
+            for group in evidence):
+        evidence_status = "partial_or_invalid_measurements"
+    else:
+        evidence_status = "raw_measurements_available"
+    return {
+        "analyzer_schema_version": 1,
+        "source_shape": source_kind,
+        "source_status": source_status,
+        "raw_rows": count,
+        "discarded_records_or_blocks": discarded,
+        "evidence_status": evidence_status,
+        "groups": evidence,
+        "causal_bottleneck": "unknown",
+        "interpretation_limits": DISCLAIMER,
+        "recommended_next_evidence": FOLLOW_UP,
+    }
+
+
+def unique_keys(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("Duplicate JSON object key.")
+        result[key] = value
+    return result
+
+
+def bad_constant(_):
+    raise ValueError("Non-finite JSON constant.")
+
+
+def read_report(path):
+    if not path.is_file():
+        raise ValueError("Report must be a regular file.")
+    with path.open("rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("Report exceeds the 16 MiB analyzer limit.")
+    return json.loads(data, object_pairs_hook=unique_keys, parse_constant=bad_constant)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path, help="Local raw benchmark JSON")
+    parser.add_argument("--output", type=Path, help="Create a new sanitized summary JSON file")
+    args = parser.parse_args(argv)
+    try:
+        # Never copy untrusted labels, arbitrary metadata, exception detail,
+        # file paths, executable hashes or raw sample values into exported JSON.
+        result = analyze(read_report(args.report))
+        encoded = json.dumps(result, indent=2, allow_nan=False) + "\n"
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as stream:
+                stream.write(encoded)
+        else:
+            sys.stdout.write(encoded)
+    except (OSError, UnicodeError, ValueError, RecursionError, OverflowError):
+        print("Startup Analyzer could not read or write a valid bounded report. "
+              "Use an existing input and a new output file.", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

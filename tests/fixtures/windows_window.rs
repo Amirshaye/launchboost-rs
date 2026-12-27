@@ -1,7 +1,8 @@
 // Harmless short-lived native window for Windows CI; no external applications.
 #![windows_subsystem = "windows"]
 
-use std::{ffi::c_void, thread, time::Duration};
+use std::{ffi::c_void, thread, time::{Duration,Instant}};
+#[repr(C)] struct Msg {hwnd:isize,message:u32,wparam:usize,lparam:isize,time:u32,x:i32,y:i32,private:u32}
 
 #[link(name = "user32")]
 extern "system" {
@@ -13,6 +14,9 @@ extern "system" {
     fn ShowWindow(hwnd: isize, command: i32) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn DestroyWindow(hwnd: isize) -> i32;
+    fn PeekMessageW(msg:*mut Msg,hwnd:isize,min:u32,max:u32,remove:u32)->i32;
+    fn TranslateMessage(msg:*const Msg)->i32;
+    fn DispatchMessageW(msg:*const Msg)->isize;
 }
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
@@ -21,7 +25,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     let mode = args.get(1).and_then(|s|s.to_str()).unwrap_or("visible");
     let marker = args.get(2).map(std::path::PathBuf::from).unwrap_or_else(||std::env::current_exe().unwrap().with_extension("done"));
-    assert!(matches!(mode, "visible" | "hidden" | "delayed"));
+    assert!(matches!(mode, "visible" | "hidden" | "delayed" | "responsive"));
     let class = wide("STATIC");
     let title = wide("LaunchBoost smoke fixture");
     // Built-in STATIC class, top-level window, no initial WS_VISIBLE.
@@ -36,7 +40,15 @@ fn main() {
         // SW_SHOWNOACTIVATE: don't steal foreground focus.
         unsafe { ShowWindow(hwnd, 4); }
         assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
-        thread::sleep(Duration::from_millis(750));
+        let standby_fixture=std::env::current_exe().ok().and_then(|p|p.file_stem().map(|n|n=="standby-window")).unwrap_or(false);
+        if mode=="responsive"{
+            let until=Instant::now()+Duration::from_millis(1000);
+            let mut msg:Msg=unsafe{std::mem::zeroed()};
+            while Instant::now()<until {
+                unsafe{while PeekMessageW(&mut msg,0,0,0,1)!=0{TranslateMessage(&msg);DispatchMessageW(&msg);}}
+                thread::sleep(Duration::from_millis(5));
+            }
+        }else{thread::sleep(Duration::from_millis(if standby_fixture{2500}else{750}));}
     } else {
         thread::sleep(Duration::from_millis(300));
     }

@@ -195,3 +195,22 @@ pub mod glass;
 
 #[cfg(windows)]
 pub mod live;
+
+#[cfg(any(windows, test))]
+mod live_policy;
+
+#[cfg(any(windows, test))]
+mod render_policy;
+
+pub mod learning;
+
+pub mod standby;
+
+pub mod smart_cache;
+
+pub mod metrics;
+
+#[cfg(any(windows, test))]
+mod usage_learning;
+
+pub mod readiness;

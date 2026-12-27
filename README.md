@@ -1,6 +1,6 @@
 # LaunchBoost RS — Windows App Launch Optimizer & Startup Benchmark
 
-[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge)](https://github.com/Amirshaye/launchboost-rs/releases)
 
 [![Build](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirshaye/launchboost-rs/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange)](Cargo.toml) [![Stars](https://img.shields.io/github/stars/Amirshaye/launchboost-rs?style=social)](https://github.com/Amirshaye/launchboost-rs/stargazers)
 
@@ -10,26 +10,30 @@
 
 **Live Boost works while LaunchBoost is minimized.** Open your apps and games as usual. When the CPU is busy, eligible new launches get a temporary priority boost. No app list or setup per game. You can also measure startup times and compare file caching manually.
 
-**[⬇ Download for Windows — v0.2.9 (x64)](https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
+**[⬇ Windows x64 releases — v0.3.0 preview](https://github.com/Amirshaye/launchboost-rs/releases)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
 
 **Start with the desktop app:** extract the ZIP and double-click `launchboost-gui.exe`. No Python or terminal is required. [Desktop guide](GUI.md). · [See the Windows interface](GUI.md#actual-windows-interface)
 
-![LaunchBoost RS v0.2.9 — Live Boost](docs/launchboost-v0.2.9-window.png)
+![Previous v0.2.9 native Windows interface — Live Boost](docs/launchboost-v0.2.9-window.png)
 
 ## Why try LaunchBoost?
 
 | Feature | What it does for you |
 | :--- | :--- |
-| Live Boost | Minimize the dashboard and start apps normally. Under CPU contention, eligible launches get up to five seconds of Above Normal priority. |
-| App startup profiler | Measure launch time to the first visible window. |
+| Live Boost | Minimize the dashboard and start apps normally. Under CPU contention, eligible launches get temporary Above Normal priority, capped at 12 seconds and released when CPU demand subsides. |
+| App startup profiler | Measure the first visible window, responsive-window proxy or process exit. |
 | On-demand file prefetching | Prepare selected application files using the Windows file cache. |
 | Before-and-after benchmarks | Compare launch-only and total time on your own hardware. |
 | Adaptive launch mode | Use a locally calibrated profile to decide when preparation is worth trying. |
+| Render Guard | Pause LaunchBoost-owned priority boosts during observed activity in established creative workloads. |
+| Performance Dashboard | Inspect matching local calibration history and available process counters. |
+| Smart Standby / Smart Cache | Experimental, explicitly armed, resource-gated preparation; never starts at login or kills apps. |
+| Auto Learn | Opt in to matching local calibration and session-only foreground suggestions. |
 | Lightweight native Rust tools | No permanent system tweaks, kernel driver or background service. |
 
 ## Get started
 
-Download the portable Windows x64 ZIP above (v0.2.9 pre-release), extract it, and double-click `launchboost-gui.exe` for the desktop interface. Follow `QUICKSTART.txt`; for CLI examples below, open PowerShell in the extracted folder. Close the target completely between measurements. No installer required.
+Choose the v0.3.0 feature preview (or a previous version) from Releases, extract it, and double-click `launchboost-gui.exe` for the desktop interface. Follow `QUICKSTART.txt`; for CLI examples below, open PowerShell in the extracted folder. Close the target completely between measurements. No installer required.
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"
@@ -70,3 +74,13 @@ Experimental desktop and command-line project. Results depend on the application
 [Technical guide & real benchmark results](TECHNICAL.md) · [MIT](LICENSE)
 
 [Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)
+
+## v0.3.0 feature preview
+
+Seven implemented feature areas are described in [CHANGELOG.md](CHANGELOG.md)
+and [GUI.md](GUI.md). This is a **pre-release**, not a claim of faster Adobe
+launches. Native correctness is tested on hosted Windows; actual Adobe
+document readiness, standby reuse and file-preparation effectiveness require
+independent measurement on the target machine. Synthetic CPU-contention
+tests are diagnostic only. The previous [v0.2.9 download](https://github.com/Amirshaye/launchboost-rs/releases/tag/v0.2.9)
+remains available.

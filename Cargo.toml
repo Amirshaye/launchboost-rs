@@ -1,7 +1,7 @@
 [package]
 name = "launchboost"
 default-run = "launchboost"
-version = "0.2.9"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.70"
 license = "MIT"
@@ -22,3 +22,7 @@ strip = true
 [[bin]]
 name = "launchboost-gui"
 path = "gui.rs"
+
+[[bin]]
+name = "launchboost-smart-cache"
+path = "tools/smart_cache_cli.rs"

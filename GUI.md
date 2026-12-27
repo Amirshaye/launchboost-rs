@@ -13,7 +13,7 @@ The v0.2.5 and later desktop interface provides a responsive glass-style dashboa
 3. **Active** counts current boosts. **Total** counts priority changes since you switched it on. Neither number measures time saved.
 4. Click the button to pause and restore priorities. A normal close stops the monitor. It starts enabled the next time you open the GUI.
 
-When the CPU is busy, Live Boost gives eligible new processes up to five seconds of Above Normal scheduling priority. Other CPU-heavy work may slow down briefly. Windows can deny a change. Very short launches and launches through detached helpers can be missed. Use the manual panels below only when you want to measure an app or experiment with file preparation.
+When the CPU is busy, Live Boost gives eligible new processes temporary Above Normal scheduling priority, capped at 12 seconds and released when CPU demand subsides. Other CPU-heavy work may slow down briefly. Windows can deny a change. Very short launches and launches through detached helpers can be missed. Use the manual panels below only when you want to measure an app or experiment with file preparation.
 
 ## Integrated window controls
 
@@ -42,7 +42,7 @@ window-mode readiness, a 60-second measurement deadline, and the selected execut
 - **Measure normal launch** opens the app without warming.
 - **Prepare and launch** opts in to cache preparation before measuring.
 - **Prepare only** reads selected executable/application files without starting the app.
-- **Mode: process exit** is for appropriate repeatable command-line tools.
+- **Mode: process exit** is for appropriate repeatable command-line tools. **Mode: responsive window** requires repeated observations of the same visible titled window responding to a no-op message over at least 200 ms. It is still a proxy, not document readiness; missing or delayed samples reset the observation.
 
 **Cache options** is optional: after selecting an app, choose individual application files (up to 127), optionally include adjacent DLLs, and choose a bounded budget (16–512 MiB) and preparation time (500–5000 ms). Defaults are executable only, 64 MiB and 1500 ms. No recursive folder scan or system-cache clearing. Clearing the selection never deletes files. Normal launch never prepares files. Options lock during calibration; changing them requires recalibration.
 
@@ -64,3 +64,65 @@ The Windows CI tests all three actions using an isolated native fixture, checks 
 
 The tests do not establish full accessibility, visual quality on every DPI,
 or a speed improvement. Those require further testing on actual PCs.
+
+### Auto Learn (experimental)
+
+In Cache options, enable **Auto Learn** for this session. Complete all eight
+paired calibration rounds. The dashboard automatically saves a local evidence
+pair and policy snapshot keyed to this exact app configuration. **Launch
+profile** selects the latest complete, recent matching evidence if no explicit
+policy was chosen. A missing, damaged, expired, disabled or changed profile
+falls back to normal launch; a newer disabled result never resurrects an older
+enabled result. Learning uses only explicit measured trials, not browsing
+history or guessed performance. No applications start automatically.
+
+### Smart Standby (experimental)
+
+Select a trusted installed executable, open Cache options and choose **Smart
+Standby: start selected app now**. Confirm the ordinary start. Select a peak
+RAM estimate (2–16 GiB); admission checks both available physical memory and
+commit, preserving at least 2 GiB and 20% physical RAM. It does not enforce a
+working-set limit. Standby starts without launch arguments, never starts at
+dashboard startup, and never terminates an app. Check or detach its tracked
+process from the same menu. Status includes observed available RAM/commit and
+owned process memory where supplied by Windows; a low reserve is advisory, never an automatic eviction. A running process is not proof of readiness: keep
+click-to-ready, prior preparation, memory and all-in times separate.
+
+### Performance Dashboard
+
+The **Telemetry** navigation button displays up to ten local Auto Learn
+calibration snapshots for the current exact application and settings. It
+shows normal and prepared **total** times, preparation cost, signed paired
+savings, wins and the recommendation; unavailable/expired snapshots are
+explicit. The current measurement log additionally shows observed process CPU
+time, I/O read transfers and memory when Windows supplies them. These are
+counters for the exact launched process, not its children, physical disk
+traffic, or proof of a causal bottleneck. Use Copy for the shown summary.
+
+### Smart Cache (experimental)
+
+Start the selected trusted app with Smart Standby, wait for the app to become
+usable, then explicitly select **Smart Cache: learn mapped modules from
+standby** and confirm its installation folder. This captures currently mapped
+module files in that folder, not startup critical-path evidence. Choose **warm
+once when idle** to arm a single opt-in read, for at most five minutes waiting
+and 5 seconds / 32 MiB reading. It requires a 60-second idle input gap, low CPU
+and available memory. New input, a new launch/calibration, changing the selected
+app, cancellation or closing the dashboard stops it cooperatively. It neither
+starts the application nor guarantees a cached page or an improvement. The loaded GUI profile is in memory; use Save/Load private profile to explicitly reuse a matching, bounded local file across sessions. A mismatched or stale profile is rejected.
+
+Auto Learn also offers **Observed foreground launches (session only)** in
+Cache options. It samples new foreground processes from the same verified
+interactive logon after opt-in. The bounded in-memory list ranks recent
+observations; selecting a suggestion fills in the executable without starting
+it. This is not exhaustive usage history and never records arguments or
+documents, writes usage history to disk, or sends telemetry. Disable Auto Learn
+to clear the session suggestions. Cache options are grouped into separate
+submenus to keep the dashboard usable on smaller screens.
+
+The Mode control cycles through first visible window, responsive top-level
+window, and process exit. Responsive mode waits for a titled, unowned visible
+window to respond consistently for at least 200 ms. It is an improved generic
+proxy, not proof of document readiness. Use the same mode for every paired
+trial; changing it invalidates reused evidence. Adobe-specific tests retain
+their stronger requested-document marker.

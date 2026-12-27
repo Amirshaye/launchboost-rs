@@ -34,3 +34,9 @@ class PairedReportTests(unittest.TestCase):
         self.assertIsNone(r["by_order"]["warm_first"]["median_saving_pct"])
 
 if __name__=="__main__":unittest.main()
+
+
+def load_tests(loader, tests, pattern):
+    from pathlib import Path
+    tests.addTests(loader.discover(str(Path(__file__).resolve().parent / "tests"), pattern="test_*.py"))
+    return tests

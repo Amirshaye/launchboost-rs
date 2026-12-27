@@ -1,0 +1,258 @@
+"""Measure Photoshop launch versus a deliberately resident standby instance.
+
+Windows only. No plugin, preference, licensing, registry or cache changes.
+Requires Photoshop fully closed, and uses synthetic PNGs, never user projects.
+Standby is an experiment in shifting startup work earlier, not cold acceleration.
+Raw measurements are local only; share aggregate results, not private paths.
+"""
+import argparse
+import ctypes as C
+from ctypes import wintypes as W
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import statistics
+import struct
+import subprocess
+import time
+import zlib
+
+def png(path, rgb):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    pixels = (b"\x00" + bytes(rgb)*256)*256
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+def summary(rows):
+    groups = {name:[r for r in rows if r["mode"]==name] for name in ("normal","standby")}
+    normal, standby = groups["normal"], groups["standby"]
+    if not normal or not standby or [r["pair"] for r in normal] != [r["pair"] for r in standby]:
+        raise ValueError("Incomplete or unmatched measurement pairs")
+    if any(r["ready_ms"] <= 0 for r in rows):
+        raise ValueError("Invalid readiness time")
+    a = [r["ready_ms"] for r in normal]
+    b = [r["ready_ms"] for r in standby]
+    prep = [r["prepare_ms"] for r in standby]
+    deltas = [100*(1-y/x) for x,y in zip(a,b)]
+    return dict(pairs=len(a), normal_median_ms=statistics.median(a),
+                standby_click_median_ms=statistics.median(b),
+                standby_prepare_median_ms=statistics.median(prep),
+                standby_all_in_median_ms=statistics.median([x+y for x,y in zip(b,prep)]),
+                paired_median_pct=statistics.median(deltas),
+                wins=sum(d>0 for d in deltas),
+                total_delta_pct=100*(1-sum(x+y for x,y in zip(b,prep))/sum(a)),
+                standby_peak_private_mib=max(r["private_mib"] for r in standby),
+                standby_peak_working_set_mib=max(r["working_set_mib"] for r in standby))
+
+def readiness_sample(previous, hwnd, now):
+    """Repeated same responsive window samples, not merely two far-apart checks."""
+    if not hwnd:return None,False
+    if previous and previous[0]==hwnd and 0<=now-previous[2]<=.25:
+        return (hwnd,previous[1],now),now-previous[1]>=.2
+    return (hwnd,now,now),False
+
+class Windows:
+    def __init__(self):
+        if os.name!="nt":
+            raise RuntimeError("Run on Windows.")
+        self.u=C.WinDLL("user32", use_last_error=True)
+        self.k=C.WinDLL("kernel32", use_last_error=True)
+        self.p=C.WinDLL("psapi", use_last_error=True)
+        self.proc_callback=C.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
+        self.u.EnumWindows.argtypes=[self.proc_callback,W.LPARAM]
+        self.u.IsWindowVisible.argtypes=[W.HWND]
+        self.u.GetWindowThreadProcessId.argtypes=[W.HWND,C.POINTER(W.DWORD)]
+        self.u.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,C.c_int]
+        self.u.GetWindowTextW.argtypes=[W.HWND,W.LPWSTR,C.c_int]
+        self.u.SendMessageTimeoutW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM,W.UINT,W.UINT,C.POINTER(C.c_size_t)]
+        self.u.SendMessageTimeoutW.restype=W.LPARAM
+        self.u.PostMessageW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM]
+        self.k.GetExitCodeProcess.argtypes=[W.HANDLE,C.POINTER(W.DWORD)]
+        self.p.GetProcessMemoryInfo.argtypes=[W.HANDLE,C.c_void_p,W.DWORD]
+        self.k.GetProcessTimes.argtypes=[W.HANDLE]+[C.POINTER(C.c_uint64)]*4
+        self.k.GetProcessIoCounters.argtypes=[W.HANDLE,C.c_void_p]
+
+    def counters(self,p):
+        handle=W.HANDLE(int(p._handle))
+        values=[C.c_uint64() for _ in range(4)]
+        io=(C.c_uint64*6)()
+        if not self.k.GetProcessTimes(handle,*(C.byref(x) for x in values)):
+            raise OSError("Unable to read process CPU time")
+        if not self.k.GetProcessIoCounters(handle,C.byref(io)):
+            raise OSError("Unable to read process I/O counters")
+        # Process I/O includes cached reads and non-file handles, so does not
+        # report physical SSD traffic; CPU time can exceed wall time.
+        return dict(cpu_ms=(values[2].value+values[3].value)/10000,
+                    read_mib=io[3]/1048576,write_mib=io[4]/1048576)
+
+    def windows(self,pid):
+        rows=[]
+        @self.proc_callback
+        def cb(hwnd,_):
+            owner=W.DWORD()
+            self.u.GetWindowThreadProcessId(hwnd,C.byref(owner))
+            if owner.value!=pid or not self.u.IsWindowVisible(hwnd):
+                return True
+            title=C.create_unicode_buffer(512); cls=C.create_unicode_buffer(256)
+            self.u.GetWindowTextW(hwnd,title,len(title)); self.u.GetClassNameW(hwnd,cls,len(cls))
+            rows.append((hwnd,cls.value,title.value))
+            return True
+        self.u.EnumWindows(cb,0)
+        return rows
+
+    def responsive(self, hwnd):
+        out=C.c_size_t(0)
+        return bool(self.u.SendMessageTimeoutW(hwnd,0,0,0,2,100,C.byref(out)))
+
+    def ready(self,p,marker,deadline,observe=None):
+        stable=None
+        while time.monotonic()<deadline:
+            if p.poll() is not None:
+                raise RuntimeError("Original Photoshop process exited before readiness.")
+            if observe is not None: observe(p)
+            found=next((h for h,c,t in self.windows(p.pid)
+                        if c=="Photoshop" and marker.casefold() in t.casefold()
+                        and self.responsive(h)),None)
+            now=time.monotonic()
+            stable,confirmed=readiness_sample(stable,found,now)
+            if confirmed:return found
+            time.sleep(.025)
+        raise TimeoutError("No stable responsive Photoshop document window before deadline.")
+
+    def memory(self,p):
+        class Counters(C.Structure):
+            _fields_=[("cb",W.DWORD),("faults",W.DWORD)]+[(s,C.c_size_t) for s in
+                ["peak_working","working","quota_peak_paged","quota_paged","quota_peak_nonpaged",
+                 "quota_nonpaged","pagefile","peak_pagefile","private"]]
+        m=Counters(); m.cb=C.sizeof(m)
+        if not self.p.GetProcessMemoryInfo(W.HANDLE(int(p._handle)),C.byref(m),m.cb):
+            raise OSError("Unable to read memory counters")
+        return m.private/1048576,m.working/1048576
+
+    def close_owned(self,p,marker):
+        if p.poll() is not None:
+            return
+        matches=[h for h,c,t in self.windows(p.pid) if c=="Photoshop" and marker.casefold() in t.casefold()]
+        if len(matches)!=1:
+            raise RuntimeError("No unique synthetic test document; leaving Photoshop open for inspection.")
+        if not self.u.PostMessageW(matches[0],0x10,0,0):
+            raise OSError("Unable to request ordinary window close")
+        try:
+            p.wait(timeout=45)
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError("Photoshop did not close normally; no forced terminate.") from e
+
+def running(exe):
+    """Fail closed on a process enumeration error, without tasklist/WMI.
+
+    A snapshot avoids launching another utility during CPU-saturated trials.
+    Only exact image basenames are compared; no command lines are inspected.
+    """
+    if os.name!="nt":
+        raise RuntimeError("Run on Windows.")
+    class Entry(C.Structure):
+        _fields_=[("size",W.DWORD),("usage",W.DWORD),("pid",W.DWORD),("heap",C.c_size_t),
+                  ("module",W.DWORD),("threads",W.DWORD),("parent",W.DWORD),("priority",W.LONG),
+                  ("flags",W.DWORD),("name",W.WCHAR*260)]
+    k=C.WinDLL("kernel32",use_last_error=True)
+    k.CreateToolhelp32Snapshot.argtypes=[W.DWORD,W.DWORD];k.CreateToolhelp32Snapshot.restype=W.HANDLE
+    k.Process32FirstW.argtypes=[W.HANDLE,C.POINTER(Entry)];k.Process32FirstW.restype=W.BOOL
+    k.Process32NextW.argtypes=[W.HANDLE,C.POINTER(Entry)];k.Process32NextW.restype=W.BOOL
+    k.CloseHandle.argtypes=[W.HANDLE];k.CloseHandle.restype=W.BOOL
+    h=k.CreateToolhelp32Snapshot(2,0)
+    if not h or h==C.c_void_p(-1).value:raise OSError("Unable to create process snapshot")
+    try:
+        e=Entry();e.size=C.sizeof(e)
+        if not k.Process32FirstW(h,C.byref(e)):raise OSError("Process snapshot unavailable")
+        while True:
+            if e.name.casefold()==exe.name.casefold():return True
+            if not k.Process32NextW(h,C.byref(e)):
+                if C.get_last_error()!=18:raise OSError("Incomplete process snapshot")
+                return False
+    finally:
+        k.CloseHandle(h)
+
+def sha256_file(path):
+    h=hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024*1024),b""):
+            h.update(block)
+    return h.hexdigest()
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe",required=True,type=Path)
+    parser.add_argument("--output",required=True,type=Path)
+    parser.add_argument("--pairs",type=int,default=8,choices=(2,4,8,12))
+    args=parser.parse_args()
+    exe=args.exe.resolve(strict=True)
+    if os.name!="nt" or exe.name.casefold()!="photoshop.exe" or not exe.is_file():
+        raise SystemExit("Supply an installed Photoshop.exe on Windows.")
+    if running(exe):
+        raise SystemExit("Close Photoshop first; no pre-existing Photoshop process is touched.")
+    args.output.mkdir(parents=True,exist_ok=False)
+    win=Windows()
+    order=["standby","normal"]*(args.pairs//2); random.Random(9246).shuffle(order)
+    report=dict(method="stable responsive main document window; mixed OS cache; no added load",
+                exe_sha256=sha256_file(exe),pairs=args.pairs,
+                rows=[],status="in_progress")
+    report_file=args.output/"adobe-standby-report.json"
+    try:
+        # Cleanup only on success; failed experiment retains synthetic files
+        # while an app may still be open. No user documents are touched.
+        root=args.output/"synthetic"; root.mkdir()
+        for pair,first in enumerate(order):
+            for mode in (first,"normal" if first=="standby" else "standby"):
+                if running(exe):
+                    raise RuntimeError("Photoshop is already running before trial.")
+                files=[root/f"LB_probe_{pair}_{mode}_{kind}.png" for kind in ("prepare","request")]
+                png(files[0],(10,30,80)); png(files[1],(80,30,10))
+                def launch(file):
+                    return subprocess.Popen([str(exe),str(file.resolve())],cwd=exe.parent,
+                                            creationflags=subprocess.NORMAL_PRIORITY_CLASS)
+                start=time.perf_counter()
+                p=launch(files[0] if mode=="standby" else files[1])
+                prep=0; private=working=0; pre_counters=None
+                marker=files[0].stem if mode=="standby" else files[1].stem
+                win.ready(p,marker,time.monotonic()+120)
+                ready=(time.perf_counter()-start)*1000
+                if mode=="standby":
+                    prep=ready
+                    pre_counters=win.counters(p)
+                    private,working=win.memory(p)
+                    start=time.perf_counter()
+                    # Ordinary second invocation: no injection, remote threads,
+                    # hiding, shortcut interception or undocumented Adobe flags.
+                    request=launch(files[1])
+                    marker=files[1].stem
+                    win.ready(p,marker,time.monotonic()+120)
+                    ready=(time.perf_counter()-start)*1000
+                    if request.pid!=p.pid and request.poll() is None:
+                        # Some versions start a second process rather than reuse.
+                        # Don't claim standby if a second process stays live.
+                        try: request.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            raise RuntimeError("Second invocation has not exited; standby reuse unverified.")
+                counters=win.counters(p)
+                win.close_owned(p,marker)
+                row=dict(pair=pair,mode=mode,ready_ms=ready,prepare_ms=prep,
+                         private_mib=private,working_set_mib=working,first=mode==first,
+                         process_counters=counters,prepare_counters=pre_counters)
+                report["rows"].append(row)
+                report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+                print(json.dumps(row),flush=True)
+                time.sleep(1)
+        report["summary"]=summary(report["rows"])
+        report["status"]="complete"
+        print(json.dumps(report["summary"],indent=2))
+    except BaseException as e:
+        report["status"]="incomplete"; report["error"]=str(e)
+        raise
+    finally:
+        report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+
+if __name__=="__main__":
+    main()

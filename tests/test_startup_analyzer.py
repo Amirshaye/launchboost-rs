@@ -1,0 +1,180 @@
+import importlib.util
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "tools" / "startup_analyzer.py"
+SPEC = importlib.util.spec_from_file_location("startup_analyzer", SCRIPT)
+analyzer = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(analyzer)
+
+
+def sample(pair, mode, ready=1000, prep=0, final=None, initial=None, **extra):
+    return dict(pair=pair, mode=mode, ready_ms=ready, prepare_ms=prep,
+                process_counters=final, prepare_counters=initial, **extra)
+
+
+def counters(cpu, read, write):
+    return dict(cpu_ms=cpu, read_mib=read, write_mib=write)
+
+
+class StartupAnalyzer(unittest.TestCase):
+    def test_standby_never_claims_cold_saving(self):
+        normal = sample(0, "normal", 10000, final=counters(12000, 80, 5))
+        standby = sample(0, "standby", 1000, 10000, final=counters(12200, 100, 8),
+                         initial=counters(11000, 90, 6))
+        report = analyzer.analyze(dict(status="complete", pairs=1, rows=[normal, standby]))
+        group = report["groups"][0]
+        self.assertEqual(group["comparisons"]["normal_vs_standby"]["median_paired_saving_pct"], 90)
+        self.assertEqual(group["comparisons"]["normal_vs_standby_all_in"]["median_paired_saving_pct"], -10)
+        self.assertEqual(group["phases"]["standby_request_delta"]["cpu_ms"]["median"], 1200)
+        self.assertEqual(group["phases"]["standby_request_delta"]["read_mib"]["median"], 10)
+        self.assertEqual(group["phases"]["normal"]["observed_process_cpu_ms_per_wall_ms"]["median"], 1.2)
+        self.assertEqual(report["causal_bottleneck"], "unknown")
+
+    def test_negative_or_missing_delta_is_unknown(self):
+        row = sample(0, "standby", 800, 900, final=counters(8, 2, None),
+                     initial=counters(9, 3, 5))
+        data = analyzer.analyze(dict(rows=[row]))["groups"][0]["phases"]["standby_request_delta"]
+        for key in ("cpu_ms", "read_mib", "write_mib"):
+            self.assertIsNone(data[key]["median"])
+            self.assertEqual(data[key]["missing_or_invalid"], 1)
+
+    def test_duplicate_and_mismatched_pairs_are_not_savings(self):
+        for rows in ([sample(0, "off"), sample(0, "on"), sample(0, "on")],
+                     [sample(0, "off"), sample(1, "on")]):
+            report = analyzer.analyze(dict(rows=rows))
+            comparison = report["groups"][0]["comparisons"]["off_vs_on"]
+            self.assertEqual(comparison["status"], "unknown_incomplete_or_invalid_pairs")
+            self.assertNotIn("median_paired_saving_pct", comparison)
+
+    def test_partial_run_never_claims_performance_from_valid_subset(self):
+        rows = [sample(0, "off"), sample(0, "on", 100)]
+        for report in (dict(status="incomplete", rows=rows),
+                       dict(status="complete", pairs=2, rows=rows),
+                       dict(results=[dict(status="failed", rows=rows)])):
+            result = analyzer.analyze(report)
+            self.assertEqual(result["evidence_status"], "partial_or_invalid_measurements")
+            comparison = result["groups"][0]["comparisons"]["off_vs_on"]
+            self.assertNotIn("median_paired_saving_pct", comparison)
+
+    def test_unknown_arm_no_data_is_not_success(self):
+        report = analyzer.analyze(dict(rows=[dict(pair=0, mode="unknown", ready_ms=100)]))
+        self.assertEqual(report["evidence_status"], "unknown_no_valid_timings")
+        self.assertEqual(report["groups"][0]["unknown_or_conflicting_arm_rows"], 1)
+
+    def test_invalid_times_no_clock_fallback_and_no_boolean_counter(self):
+        row = sample(0, "normal", ready=True, final=counters(True, float("inf"), -3),
+                     wall_ms=100)
+        result = analyzer.analyze(dict(rows=[row]))
+        group = result["groups"][0]
+        self.assertEqual(group["clock_field"], "ready_ms")
+        self.assertIsNone(group["phases"]["normal"]["elapsed_ms"]["median"])
+        self.assertEqual(result["evidence_status"], "unknown_no_valid_timings")
+        self.assertEqual(group["phases"]["normal"]["cpu_ms"]["samples"], 0)
+
+    def test_workload_and_pressure_groups_not_mixed(self):
+        rows = [sample(0, "off", 100, workers=0, app="A"),
+                sample(0, "on", 99, workers=0, app="A"),
+                sample(0, "off", 100, workers=16, app="A"),
+                sample(0, "on", 200, workers=16, app="A")]
+        groups = analyzer.analyze(dict(samples=rows))["groups"]
+        self.assertEqual(len(groups), 2)
+        self.assertEqual(groups[0]["comparisons"]["off_vs_on"]["median_paired_saving_pct"], 1)
+        self.assertEqual(groups[1]["comparisons"]["off_vs_on"]["median_paired_saving_pct"], -100)
+
+    def test_old_legacy_records_and_three_arm(self):
+        fixture = json.loads((ROOT / "docs" / "live-v028.json").read_text())
+        data = analyzer.analyze(fixture)
+        self.assertEqual(data["raw_rows"], 96)
+        self.assertEqual(len(data["groups"]), 6)
+        self.assertTrue(all(g["comparisons"]["off_vs_on"]["pairs"] == 8 for g in data["groups"]))
+        self.assertEqual(data["groups"][0]["phases"]["off"]["cpu_ms"]["median"], 250)
+        self.assertIsNone(data["groups"][0]["phases"]["off"]["read_mib"]["median"])
+        report = analyzer.analyze(dict(rows=[sample(0, "off"), sample(0, "original", 900),
+                                             sample(0, "candidate", 800)]))
+        comparisons = report["groups"][0]["comparisons"]
+        self.assertEqual(comparisons["off_vs_candidate"]["median_paired_saving_pct"], 20)
+        self.assertAlmostEqual(comparisons["original_vs_candidate"]["median_paired_saving_pct"], 11.111, places=3)
+
+    def test_three_arm_priority_and_pressure_observations(self):
+        rows = [sample(0, "off", pressure_level="high", system_cpu_pct=85,
+                       priority_samples=12, target_above_normal_samples=0),
+                sample(0, "original", ready=950, pressure_level="high", system_cpu_pct=83,
+                       priority_samples=10, target_above_normal_samples=3),
+                sample(0, "candidate", ready=800, pressure_level="high", system_cpu_pct=84,
+                       priority_samples=20, target_above_normal_samples=5)]
+        group = analyzer.analyze(dict(rows=rows, pressure="none"))["groups"][0]
+        self.assertEqual(group["pressure_level"], "high")
+        self.assertEqual(group["comparisons"]["off_vs_original"]["pairs"], 1)
+        candidate = group["observations_by_arm"]["candidate"]
+        self.assertEqual(candidate["system_cpu_pct"]["median"], 84)
+        self.assertEqual(candidate["target_above_normal_sample_ratio"]["median"], .25)
+        self.assertEqual(candidate["trials_observed_above_normal"], 1)
+        self.assertEqual(group["observations_by_arm"]["off"]["trials_observed_above_normal"], 0)
+        rows[0]["target_above_normal_samples"] = 20  # invalid > sample count
+        group = analyzer.analyze(dict(rows=rows))["groups"][0]
+        off = group["observations_by_arm"]["off"]
+        self.assertIsNone(off["trials_observed_above_normal"])
+        self.assertEqual(off["target_above_normal_sample_ratio"]["samples"], 0)
+
+    def test_top_level_pressure_preserved_and_invalid_cpu_omitted(self):
+        report = analyzer.analyze(dict(pressure="low", rows=[
+            sample(0, "off", system_cpu_pct=-1), sample(0, "candidate", system_cpu_pct=True)
+        ]))
+        group = report["groups"][0]
+        self.assertEqual(group["pressure_level"], "low")
+        self.assertIsNone(group["observations_by_arm"]["off"]["system_cpu_pct"]["median"])
+        self.assertIsNone(group["observations_by_arm"]["candidate"]["system_cpu_pct"]["median"])
+
+    def test_cache_preparation_is_separate_from_launch(self):
+        rows = [dict(pair=0, variant="baseline", launch_ms=100, total_ms=100),
+                dict(pair=0, variant="warm", launch_ms=90, total_ms=110, warm_ms=20)]
+        data = analyzer.analyze(dict(samples=rows))
+        comparisons = data["groups"][0]["comparisons"]
+        self.assertEqual(comparisons["baseline_vs_warm"]["median_paired_saving_pct"], 10)
+        self.assertEqual(comparisons["baseline_vs_warm_all_in"]["median_paired_saving_pct"], -10)
+
+    def test_invalid_private_labels_never_exported_and_existing_output_untouched(self):
+        private = "C:/Users/private-person/client-secret/Photoshop.exe"
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "raw.json"
+            out = pathlib.Path(temp) / "sanitized.json"
+            path.write_text(json.dumps(dict(path=private, status=private, rows=[
+                sample(0, "off", app=private, arguments=[private], error=private),
+                sample(0, "on", app=private, arguments=[private])
+            ])), encoding="utf-8")
+            cmd = [sys.executable, str(SCRIPT), str(path), "--output", str(out)]
+            first = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(first.returncode, 0)
+            encoded = out.read_text()
+            self.assertNotIn(private, encoded)
+            self.assertNotIn("private-person", encoded)
+            overwrite = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(overwrite.returncode, 2)
+            self.assertEqual(out.read_text(), encoded)
+
+    def test_malformed_and_nonfinite_json_never_exported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "raw.json"
+            for bad in ('{"rows":[],"rows":[]}', '{"rows":[NaN]}', '{"rows":'):
+                path.write_text(bad)
+                result = subprocess.run([sys.executable, str(SCRIPT), str(path)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+
+    def test_summary_only_no_raw_data_and_huge_integers(self):
+        r = analyzer.analyze(dict(summary=[dict(saving=99)]))
+        self.assertEqual(r["evidence_status"], "unknown_no_raw_measurements")
+        self.assertIsNone(analyzer.number(10 ** 400))
+        self.assertIsNone(analyzer.number(float("nan")))
+        self.assertIsNone(analyzer.number(True))
+
+
+if __name__ == "__main__":
+    unittest.main()

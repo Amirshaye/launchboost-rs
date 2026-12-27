@@ -1,0 +1,593 @@
+//! Experimental Smart Standby: one explicit, ordinary application start.
+//!
+//! The operating system only admits a process; this module never asserts
+//! application readiness, single-instance reuse, or cold-start speedup.
+//! No hidden windows, launch interception, automatic starts, priority changes,
+//! process termination, or background restart.
+use std::{fmt, io, path::Path};
+
+const GIB: u64 = 1024 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
+pub const MIN_ESTIMATE_BYTES: u64 = 256 * MIB;
+pub const MAX_ESTIMATE_BYTES: u64 = 16 * GIB;
+pub const DEFAULT_ESTIMATE_BYTES: u64 = 4 * GIB;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemorySnapshot {
+    pub total_physical_bytes: u64,
+    pub available_physical_bytes: u64,
+    pub available_commit_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryPolicy {
+    /// Conservative estimated peak memory of the application, not an
+    /// enforced working-set cap. The user can increase it after measurement.
+    pub estimated_peak_bytes: u64,
+}
+
+impl Default for MemoryPolicy {
+    fn default() -> Self {
+        Self { estimated_peak_bytes: DEFAULT_ESTIMATE_BYTES }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ResourceObservation {
+    pub memory: MemorySnapshot,
+    /// Only a new process owned by this controller, never another session's
+    /// existing process. None means unavailable, not zero.
+    pub process: Option<crate::metrics::ProcessMetrics>,
+    pub reserve_at_risk: bool,
+}
+fn reserve_bytes(total:u64)->u64 {
+    (total/5+u64::from(total%5!=0)).max(2*GIB)
+}
+pub fn reserve_at_risk(memory:MemorySnapshot)->bool{
+    memory.total_physical_bytes==0||memory.available_physical_bytes>memory.total_physical_bytes
+        ||memory.available_physical_bytes<reserve_bytes(memory.total_physical_bytes)
+        ||memory.available_commit_bytes<reserve_bytes(memory.total_physical_bytes)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Allowed { required_available_bytes: u64 },
+    InvalidEstimate,
+    InvalidSnapshot,
+    InsufficientPhysical { required_bytes: u64, available_bytes: u64 },
+    InsufficientCommit { required_bytes: u64, available_bytes: u64 },
+}
+
+/// Reserve at least 2 GiB and at least 20% of physical RAM, then add the
+/// estimated application peak. Also require this much available commit.
+/// Fail closed on missing/corrupt counters or estimates outside bounds.
+/// This is an admission check, not a memory guarantee after launch.
+pub fn admit(memory: MemorySnapshot, policy: MemoryPolicy) -> Admission {
+    if !(MIN_ESTIMATE_BYTES..=MAX_ESTIMATE_BYTES).contains(&policy.estimated_peak_bytes) {
+        return Admission::InvalidEstimate;
+    }
+    if memory.total_physical_bytes == 0
+        || memory.available_physical_bytes > memory.total_physical_bytes
+    {
+        return Admission::InvalidSnapshot;
+    }
+    // ceil(total/5) without overflowing the total for pathological input.
+    let reserve = reserve_bytes(memory.total_physical_bytes);
+    let Some(required) = reserve.checked_add(policy.estimated_peak_bytes) else {
+        return Admission::InvalidSnapshot;
+    };
+    if memory.available_physical_bytes < required {
+        return Admission::InsufficientPhysical {
+            required_bytes: required, available_bytes: memory.available_physical_bytes,
+        };
+    }
+    if memory.available_commit_bytes < required {
+        return Admission::InsufficientCommit {
+            required_bytes: required, available_bytes: memory.available_commit_bytes,
+        };
+    }
+    Admission::Allowed { required_available_bytes: required }
+}
+
+/// All statuses describe an OS process observation, NEVER readiness.
+/// ExistingOtherSession is not usable from this desktop by implication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandbyStatus {
+    Idle,
+    AlreadyRunning { pid: u32 },
+    ExistingOtherSession { pid: u32 },
+    Started { pid: u32 },
+    Exited { pid: u32, code: Option<i32> },
+}
+
+#[derive(Debug)]
+pub enum StandbyError {
+    UnsupportedPlatform,
+    Cancelled,
+    InvalidSelection(&'static str),
+    /// A live tracked process must be closed normally by the user or
+    /// explicitly detached before preparing another selected executable.
+    Busy { pid: u32 },
+    Admission(Admission),
+    /// An inability to positively confirm the image/session means no start.
+    Probe(io::Error),
+    Spawn(io::Error),
+}
+
+impl fmt::Display for StandbyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedPlatform => write!(f, "Smart Standby is supported only on Windows."),
+            Self::Cancelled=>write!(f,"Smart Standby was cancelled before starting the application."),
+            Self::InvalidSelection(why) => write!(f, "Smart Standby selection rejected: {why}"),
+            Self::Busy { pid } => write!(f, "Standby is tracking PID {pid}; close it normally or explicitly detach tracking first."),
+            Self::Admission(reason) => write!(f, "Smart Standby admission refused: {reason:?}"),
+            Self::Probe(err) => write!(f, "Smart Standby could not verify process or resource state: {err}"),
+            Self::Spawn(err) => write!(f, "Smart Standby could not start the selected application: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for StandbyError {}
+
+/// A per-launcher opt-in controller. Constructing it, observing it, and
+/// dropping it have no launch side effects. Keep one controller per GUI.
+#[derive(Default)]
+pub struct Standby {
+    #[cfg(windows)]
+    tracked: Option<native::Tracked>,
+}
+
+impl Standby {
+    /// Called only from an explicit user's selection + Standby action.
+    /// No arguments or launch redirection are applied to the application.
+    pub fn start(&mut self, executable: &Path, policy: MemoryPolicy)
+        -> Result<StandbyStatus, StandbyError>
+    { self.start_cancellable(executable,policy,||false) }
+
+    /// Check cancellation before all probing and immediately before the
+    /// ordinary spawn. As with all OS starts, a concurrent request arriving
+    /// inside the spawn call itself cannot undo a process already created.
+    pub fn start_cancellable(&mut self,executable:&Path,policy:MemoryPolicy,mut cancelled:impl FnMut()->bool)
+        -> Result<StandbyStatus,StandbyError>
+    {
+        if cancelled(){return Err(StandbyError::Cancelled);}
+        #[cfg(windows)] {native::start(&mut self.tracked,executable,policy,cancelled)}
+        #[cfg(not(windows))] {let _=(executable,policy);Err(StandbyError::UnsupportedPlatform)}
+    }
+
+    /// Check only a previously tracked process. Does not launch/restart it
+    /// and does not search for other processes.
+    pub fn observe(&mut self) -> Result<StandbyStatus, StandbyError> {
+        #[cfg(windows)]
+        {
+            match &mut self.tracked {
+                Some(t) => t.status().map_err(StandbyError::Probe),
+                None => Ok(StandbyStatus::Idle),
+            }
+        }
+        #[cfg(not(windows))]
+        { Ok(StandbyStatus::Idle) }
+    }
+
+    /// Read system memory and optional exact owned process counters only.
+    /// Memory pressure is advisory: never evict, close or suspend an app.
+    pub fn resources(&mut self)->Result<ResourceObservation,StandbyError>{
+        #[cfg(windows)] {
+            let memory=native::snapshot_memory().map_err(StandbyError::Probe)?;
+            let process=self.tracked.as_mut().and_then(native::Tracked::metrics);
+            Ok(ResourceObservation{memory,process,reserve_at_risk:reserve_at_risk(memory)})
+        }
+        #[cfg(not(windows))] {Err(StandbyError::UnsupportedPlatform)}
+    }
+    /// Release process handles only. No process is signaled, closed, or
+    /// terminated, even if it was started by this controller.
+    pub fn detach_tracking(&mut self) {
+        #[cfg(windows)]
+        { self.tracked = None; }
+    }
+}
+
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use std::{ffi::OsString, fs, mem::{size_of, zeroed}, os::windows::ffi::{OsStrExt, OsStringExt},
+              path::{Component, PathBuf, Prefix}, process::{Child, Command}};
+
+    type Handle = isize;
+    const QUERY_SYNC: u32 = 0x101000;
+    const SNAPPROCESS: u32 = 2;
+    const NO_MORE_FILES: i32 = 18;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_TIMEOUT: u32 = 258;
+    const DRIVE_FIXED: u32 = 3;
+
+    #[repr(C)]
+    struct MemoryStatus {
+        length: u32, load: u32, total_phys: u64, avail_phys: u64,
+        total_page: u64, avail_page: u64, total_virt: u64, avail_virt: u64, avail_ext: u64,
+    }
+
+    #[repr(C)]
+    struct Entry {
+        size: u32, usage: u32, pid: u32, heap: usize, module: u32,
+        threads: u32, parent: u32, priority: i32, flags: u32, name: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+        fn CompareStringOrdinal(a: *const u16, len_a: i32, b: *const u16, len_b: i32, ignore_case: i32) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+        fn Process32FirstW(snapshot: Handle, entry: *mut Entry) -> i32;
+        fn Process32NextW(snapshot: Handle, entry: *mut Entry) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn QueryFullProcessImageNameW(process: Handle, flags: u32, path: *mut u16, size: *mut u32) -> i32;
+        fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
+        fn WaitForSingleObject(process: *mut std::ffi::c_void, millis: u32) -> u32;
+        fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    struct Owned(Handle);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0); }
+        }
+    }
+
+    impl Owned {
+        fn alive(&self) -> io::Result<bool> {
+            match unsafe { WaitForSingleObject(self.0 as *mut std::ffi::c_void, 0) } {
+                WAIT_OBJECT_0 => Ok(false),
+                WAIT_TIMEOUT => Ok(true),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+        fn exit_code(&self) -> Option<i32> {
+            let mut code = 0;
+            (unsafe { GetExitCodeProcess(self.0, &mut code) } != 0).then_some(code as i32)
+        }
+    }
+
+    pub(super) fn snapshot_memory() -> io::Result<MemorySnapshot> {
+        let mut m: MemoryStatus = unsafe { zeroed() };
+        m.length = size_of::<MemoryStatus>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(MemorySnapshot {
+            total_physical_bytes: m.total_phys,
+            available_physical_bytes: m.avail_phys,
+            available_commit_bytes: m.avail_page,
+        })
+    }
+
+    fn fixed_disk(path: &Path) -> bool {
+        if !path.is_absolute() { return false; }
+        let drive = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let root = [u16::from(drive), b':' as u16, b'\\' as u16, 0];
+        unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+    }
+
+    fn selected_exe(path: &Path) -> Result<PathBuf, StandbyError> {
+        if !fixed_disk(path) || !path.extension().and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            return Err(StandbyError::InvalidSelection("choose a local fixed-drive absolute .exe path"));
+        }
+        let exe = fs::canonicalize(path).map_err(StandbyError::Probe)?;
+        if !fixed_disk(&exe) || !exe.extension().and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            || !fs::metadata(&exe).map_err(StandbyError::Probe)?.is_file()
+            || exe.parent().is_none()
+        {
+            return Err(StandbyError::InvalidSelection("resolved selection is not a local regular executable"));
+        }
+        Ok(exe)
+    }
+
+    fn eq_ordinal(a: &[u16], b: &[u16]) -> io::Result<bool> {
+        let len_a = i32::try_from(a.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let len_b = i32::try_from(b.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        match unsafe { CompareStringOrdinal(a.as_ptr(), len_a, b.as_ptr(), len_b, 1) } {
+            2 => Ok(true),
+            1 | 3 => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    fn same_path(a: &Path, b: &Path) -> io::Result<bool> {
+        eq_ordinal(
+            &a.as_os_str().encode_wide().collect::<Vec<_>>(),
+            &b.as_os_str().encode_wide().collect::<Vec<_>>(),
+        )
+    }
+
+    fn image_path(process: &Owned) -> io::Result<PathBuf> {
+        let mut buffer = vec![0u16; 32768];
+        let mut size = buffer.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(process.0, 0, buffer.as_mut_ptr(), &mut size) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if size == 0 || size as usize >= buffer.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid image pathname length"));
+        }
+        Ok(PathBuf::from(OsString::from_wide(&buffer[..size as usize])))
+    }
+
+    fn session(pid: u32) -> io::Result<u32> {
+        let mut result = 0;
+        if unsafe { ProcessIdToSessionId(pid, &mut result) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result)
+        }
+    }
+
+    struct Existing {
+        pid: u32,
+        other_session: bool,
+        process: Owned,
+    }
+
+    /// Query only matching basenames; verify exact canonical image path and
+    /// process liveness before classifying. Inaccessible matching names are
+    /// treated as uncertainty, not permission to spawn a second instance.
+    fn find_existing(exe: &Path, current_session: u32) -> io::Result<Option<Existing>> {
+        let wanted = exe.file_name().ok_or(io::ErrorKind::InvalidInput)?
+            .encode_wide().collect::<Vec<_>>();
+        let raw = unsafe { CreateToolhelp32Snapshot(SNAPPROCESS, 0) };
+        if raw == -1 { return Err(io::Error::last_os_error()); }
+        let snapshot = Owned(raw);
+        let mut entry: Entry = unsafe { zeroed() };
+        entry.size = size_of::<Entry>() as u32;
+        if unsafe { Process32FirstW(snapshot.0, &mut entry) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut elsewhere = None;
+        let mut uncertain = None;
+        loop {
+            let len = entry.name.iter().position(|&x| x == 0).unwrap_or(entry.name.len());
+            if len != 0 && eq_ordinal(&entry.name[..len], &wanted)? {
+                let inspected = (|| -> io::Result<Option<Existing>> {
+                    let h = unsafe { OpenProcess(QUERY_SYNC, 0, entry.pid) };
+                    if h == 0 { return Err(io::Error::last_os_error()); }
+                    let process = Owned(h);
+                    if !process.alive()? { return Ok(None); }
+                    let actual = image_path(&process)?;
+                    // Compare the full image path, not just basename.
+                    if !fixed_disk(&actual) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData,
+                            "matching process image not on a verifiable fixed drive"));
+                    }
+                    let actual = fs::canonicalize(actual)?;
+                    if !same_path(exe, &actual)? { return Ok(None); }
+                    let other_session = session(entry.pid)? != current_session;
+                    if !process.alive()? { return Ok(None); }
+                    Ok(Some(Existing { pid: entry.pid, other_session, process }))
+                })();
+                match inspected {
+                    Ok(Some(e)) if !e.other_session => return Ok(Some(e)),
+                    Ok(Some(e)) => elsewhere = Some(e),
+                    Ok(None) => (),
+                    Err(e) => uncertain = Some(e),
+                }
+            }
+            if unsafe { Process32NextW(snapshot.0, &mut entry) } == 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(NO_MORE_FILES) { return Err(error); }
+                break;
+            }
+        }
+        // An exact instance in another session blocks duplicate starts too.
+        if elsewhere.is_some() { return Ok(elsewhere); }
+        if let Some(err) = uncertain { return Err(err); }
+        Ok(None)
+    }
+
+    enum Process {
+        Existing(Existing),
+        Started(Child),
+    }
+
+    pub(super) struct Tracked {
+        executable: PathBuf,
+        process: Process,
+    }
+    impl Tracked {
+        pub(super) fn metrics(&mut self)->Option<crate::metrics::ProcessMetrics>{
+            match &mut self.process {
+                Process::Started(child)=>if matches!(child.try_wait(),Ok(None)){crate::metrics::collect(child)}else{None},
+                _=>None,
+            }
+        }
+        pub(super) fn status(&mut self) -> io::Result<StandbyStatus> {
+            match &mut self.process {
+                Process::Existing(e) => {
+                    if !e.process.alive()? {
+                        return Ok(StandbyStatus::Exited { pid: e.pid, code: e.process.exit_code() });
+                    }
+                    Ok(if e.other_session {
+                        StandbyStatus::ExistingOtherSession { pid: e.pid }
+                    } else { StandbyStatus::AlreadyRunning { pid: e.pid } })
+                }
+                Process::Started(child) => {
+                    let pid = child.id();
+                    match child.try_wait()? {
+                        Some(exit) => Ok(StandbyStatus::Exited { pid, code: exit.code() }),
+                        None => Ok(StandbyStatus::Started { pid }),
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn start(tracked: &mut Option<Tracked>, executable: &Path, policy: MemoryPolicy, mut cancelled:impl FnMut()->bool)
+        -> Result<StandbyStatus, StandbyError>
+    {
+        let exe = selected_exe(executable)?;
+        if let Some(t) = tracked.as_mut() {
+            let state = t.status().map_err(StandbyError::Probe)?;
+            if let StandbyStatus::Started { pid }
+                | StandbyStatus::AlreadyRunning { pid }
+                | StandbyStatus::ExistingOtherSession { pid } = state
+            {
+                if same_path(&t.executable, &exe).map_err(StandbyError::Probe)? {
+                    return Ok(state); // no duplicate spawn from this controller
+                }
+                return Err(StandbyError::Busy { pid });
+            }
+        }
+
+        // No service/session-zero starts, and never request higher privileges.
+        let current_session = session(std::process::id()).map_err(StandbyError::Probe)?;
+        if current_session == 0 {
+            return Err(StandbyError::InvalidSelection("interactive session required"));
+        }
+        if let Some(existing) = find_existing(&exe, current_session).map_err(StandbyError::Probe)? {
+            let mut t = Tracked { executable: exe, process: Process::Existing(existing) };
+            let state = t.status().map_err(StandbyError::Probe)?;
+            *tracked = Some(t);
+            return Ok(state); // an existing instance is never started again here
+        }
+
+        let memory = snapshot_memory().map_err(StandbyError::Probe)?;
+        let decision = admit(memory, policy);
+        if !matches!(decision, Admission::Allowed { .. }) {
+            return Err(StandbyError::Admission(decision));
+        }
+        // Ordinary launch; no shell, injection, arguments, or hide/minimize
+        // flags. Application starts visibly according to its own behavior.
+        if cancelled(){return Err(StandbyError::Cancelled);}
+        let child = Command::new(&exe)
+            .current_dir(exe.parent().expect("validated executable parent"))
+            .spawn().map_err(StandbyError::Spawn)?;
+        *tracked = Some(Tracked { executable: exe, process: Process::Started(child) });
+        tracked.as_mut().expect("just assigned").status().map_err(StandbyError::Probe)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn current_image_is_queryable_without_launch() {
+            let pid = std::process::id();
+            let raw = unsafe { OpenProcess(QUERY_SYNC, 0, pid) };
+            assert_ne!(raw, 0);
+            let proc = Owned(raw);
+            let expected = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+            let actual = fs::canonicalize(image_path(&proc).unwrap()).unwrap();
+            assert!(same_path(&expected, &actual).unwrap());
+            assert!(proc.alive().unwrap());
+        }
+        #[test]
+        fn current_image_is_detected_by_exact_existing_probe() {
+            let pid = std::process::id();
+            let exe = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+            let current_session = session(pid).unwrap();
+            let existing = find_existing(&exe, current_session).unwrap().unwrap();
+            assert!(!existing.other_session);
+            assert!(existing.process.alive().unwrap());
+        }
+        #[test]
+        fn memory_snapshot_is_sane_without_launch() {
+            let m = snapshot_memory().unwrap();
+            assert!(m.total_physical_bytes > 0);
+            assert!(m.available_physical_bytes <= m.total_physical_bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory(total: u64, free: u64, commit: u64) -> MemorySnapshot {
+        MemorySnapshot {
+            total_physical_bytes: total * GIB,
+            available_physical_bytes: free * GIB,
+            available_commit_bytes: commit * GIB,
+        }
+    }
+
+    #[test]
+    fn pressure_is_an_observation_not_an_eviction(){
+        assert!(!reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:16*GIB,available_commit_bytes:16*GIB}));
+        assert!(reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:8*GIB,available_commit_bytes:16*GIB}));
+        assert!(reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:16*GIB,available_commit_bytes:8*GIB}));
+    }
+    #[test]
+    fn enough_memory_on_large_system() {
+        let result = admit(memory(64, 40, 80), MemoryPolicy::default());
+        let r = 64 * GIB / 5 + u64::from((64 * GIB) % 5 != 0) + 4 * GIB;
+        assert_eq!(result, Admission::Allowed { required_available_bytes: r });
+    }
+
+    #[test]
+    fn requires_absolute_floor_and_blocks_near_pressure() {
+        let p = MemoryPolicy { estimated_peak_bytes: 2 * GIB };
+        assert_eq!(admit(memory(8, 4, 6), p), Admission::Allowed { required_available_bytes: 4 * GIB });
+        assert_eq!(admit(memory(8, 3, 10), p), Admission::InsufficientPhysical {
+            required_bytes: 4 * GIB, available_bytes: 3 * GIB,
+        });
+        assert_eq!(admit(memory(8, 4, 3), p), Admission::InsufficientCommit {
+            required_bytes: 4 * GIB, available_bytes: 3 * GIB,
+        });
+    }
+
+    #[test]
+    fn refuses_unsafe_or_invalid_estimates_and_counters() {
+        let m = memory(64, 48, 80);
+        for estimate in [0, MIN_ESTIMATE_BYTES - 1, MAX_ESTIMATE_BYTES + 1, u64::MAX] {
+            assert_eq!(admit(m, MemoryPolicy { estimated_peak_bytes: estimate }), Admission::InvalidEstimate);
+        }
+        assert_eq!(admit(memory(0, 0, 0), MemoryPolicy::default()), Admission::InvalidSnapshot);
+        assert_eq!(admit(memory(8, 9, 10), MemoryPolicy::default()), Admission::InvalidSnapshot);
+        let huge = MemorySnapshot {
+            total_physical_bytes: u64::MAX,
+            available_physical_bytes: u64::MAX,
+            available_commit_bytes: u64::MAX,
+        };
+        assert!(matches!(admit(huge, MemoryPolicy::default()), Admission::Allowed{..}));
+    }
+
+    #[test]
+    fn cancellation_precedes_executable_and_os_probe(){
+        let mut standby=Standby::default();
+        assert!(matches!(standby.start_cancellable(Path::new("not-a-real-executable"),MemoryPolicy::default(),||true),Err(StandbyError::Cancelled)));
+        assert_eq!(standby.observe().unwrap(),StandbyStatus::Idle);
+    }
+    #[test]
+    fn idle_and_detach_have_no_launch_side_effect() {
+        let mut standby = Standby::default();
+        assert_eq!(standby.observe().unwrap(), StandbyStatus::Idle);
+        standby.detach_tracking();
+        assert_eq!(standby.observe().unwrap(), StandbyStatus::Idle);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unsupported_platform_never_launches() {
+        let mut standby = Standby::default();
+        assert!(matches!(standby.start(Path::new("/bin/sh"), MemoryPolicy::default()),
+            Err(StandbyError::UnsupportedPlatform)));
+        assert_eq!(standby.observe().unwrap(), StandbyStatus::Idle);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_relative_selection_without_launch() {
+        let mut standby = Standby::default();
+        assert!(matches!(standby.start(Path::new("notepad.exe"), MemoryPolicy::default()),
+            Err(StandbyError::InvalidSelection(_))));
+        assert_eq!(standby.observe().unwrap(), StandbyStatus::Idle);
+    }
+}

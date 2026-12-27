@@ -1,0 +1,72 @@
+# LaunchBoost RS changelog
+
+## 0.3.0 — feature preview
+
+The first numbered preview after v0.2.9 includes the feature foundation and
+all of the candidate improvements below. See
+[release notes](docs/release-notes/v0.3.0.md). Actual Adobe speedups remain
+unverified; synthetic CPU-exit experiments must not be interpreted as
+document readiness.
+
+## 0.3.0-rc.4 (candidate)
+
+- Fail closed on missing, reset, invalid or delayed contention counters; do
+  not admit or renew a priority lease on a stale process scan.
+- Keep all synthetic benchmark pairs, including tail regressions; report
+  paired median, wins, net wall-time and worst slowdown with eight pairs per
+  load condition. No performance guarantee is inferred from this smoke test.
+- Record independent kernel process lifetime, create-call duration and polling
+  gaps to distinguish a slow process from a late observation. No slow sample
+  is discarded.
+- Reset generic and Photoshop readiness confirmation after a sampling gap;
+  refuse linked/junction ancestors before creating or reading the local
+  evidence bank. Document private files, retention and removal.
+- Smart Cache preserves available commit as well as RAM, refuses implausible
+  idle timestamps or delayed CPU samples, and avoids the sequential-read
+  caching hint. Actual caching effectiveness still requires measurement.
+- Diagnostic-only resident-monitor comparison isolates dashboard creation
+  cost; raw timing and bounded target priority/CPU timelines are retained.
+
+## 0.3.0-rc.3 (candidate)
+
+- Responsive-window readiness mode with 200 ms same-window confirmation, exact evidence identity, and real native fixture message loop. It remains a generic proxy.
+- Replaced process checks in benchmark harness with direct read-only Toolhelp snapshots and normalized only the dedicated controller in both arms, correcting a saturated CI tasklist timeout.
+
+- Explicit one-shot Smart Standby arm: starts an approved selected app only in a low-load idle window within five minutes, with cancellation and no persistent autostart.
+- Dedicated hosted Windows synthetic external CPU comparison records actual target priority, background CPU share and wall-to-exit time; real Adobe launch tests remain separate.
+
+## 0.3.0-rc.2 (candidate)
+
+- Auto Learn now offers opt-in, memory-only observed foreground launch suggestions, deduplicated and bounded; no automatic start or collection of command lines and documents.
+- Grouped settings submenus and selection from suggestions; clarified measured-chart idle text. Native query test covers one owned process and opt-out clearing.
+
+## 0.3.0-rc.1 (candidate)
+
+- Standby status can report actual available RAM/commit and counters from the process it started, with explicit low-reserve advisory and no automated eviction.
+- Smart Cache private profile files can be saved and loaded explicitly from the GUI and CLI with common bounded validation and exact selected-executable matching; no overwrite or stale profile use.
+- Retain all seven candidate features and regression/portable tests. Real Adobe gains remain unverified.
+
+### Candidate feature foundation (not a verified Adobe speed release)
+
+This is the next minor-version candidate after 0.2.9, not a jump to 0.9.0. Seven feature areas have an initial implementation:
+
+- Adaptive Boost: identity-checked launch tree, capped CPU-scaled leases,
+  demand-sensitive duration and restoration, lower minimized UI polling.
+- Render Guard: give established creative workloads priority protection by
+  pausing only LaunchBoost's own boost under observed contention.
+- Auto Learn: session opt-in, complete local paired calibration records,
+  configuration matching, no automatic application start.
+- Startup Analyzer: offline sanitized reports of independent timing, process
+  counters and paired comparisons; no causal claim from aggregate counters.
+- Smart Standby: explicit ordinary start, estimated RAM admission and
+  process-status tracking, no automatic close/kill or cold-speed claim.
+- Smart Cache: observed installation modules only, opt-in one-shot idle warm,
+  bounded reads, cancellation and separate Windows CLI.
+- Performance Dashboard: current launch/preparation/total and available
+  exact-process metrics, local matching calibration history.
+
+Portable package adds Smart Cache CLI, startup analyzer, Photoshop benchmark
+tools and documentation. Native and portable regression tests are required
+before any release. Real Adobe launch-to-ready gains, hardware-specific cache
+benefits and resident-process reuse must be established on actual Windows
+installations. This is not a claim of 50–80% faster launch.
