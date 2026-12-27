@@ -171,7 +171,7 @@ mod win {
     const ID_ADAPTIVE:usize=110;
 
     #[derive(Clone,Copy)]
-    struct Controls { footer_status:Handle,heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle,cache_options:Handle }
+    struct Controls { live:Handle,footer_status:Handle,heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle,cache_options:Handle }
     #[derive(Clone,Copy)]
     struct Placement { handle:Handle,rect:(i32,i32,i32,i32),heading:bool }
     struct State {
@@ -690,6 +690,9 @@ mod win {
         let disabled=item.state&4!=0;let pressed=item.state&1!=0;let focus=item.state&16!=0;
         let (fill,edge,ink)=if !branded {unsafe{(GetSysColor(15),GetSysColor(16),if disabled{GetSysColor(17)}else{GetSysColor(18)})}}
         else if disabled {(rgb(32,47,69),rgb(83,103,136),rgb(153,174,200))}
+        else if item.hwnd==c.live && LIVE.with(|s|s.borrow().as_ref().is_some_and(|m|m.status().running)) {
+            (if pressed{rgb(14,78,80)}else{rgb(13,81,95)},rgb(82,224,197),rgb(205,255,243))
+        }
         else if item.hwnd==c.warm {(if pressed{rgb(18,126,169)}else{rgb(13,125,163)},CYAN,INK)}
         else if item.hwnd==c.finish {(rgb(53,36,50),rgb(153,73,81),rgb(255,173,178))}
         else {(if pressed{rgb(38,62,88)}else{rgb(55,78,110)},if item.hwnd==c.calibrate{CYAN}else{rgb(85,110,138)},INK)};
@@ -742,6 +745,42 @@ mod win {
             unsafe{if old_font!=0{DeleteObject(old_font);}if old_title!=0{DeleteObject(old_title);}InvalidateRect(hwnd,null(),1);}
         }
     }
+    thread_local! {
+        static LIVE: RefCell<Option<launchboost::live::Monitor>> = RefCell::new(None);
+        static LAST_LIVE: RefCell<Option<(bool,usize,u64,usize)>> = RefCell::new(None);
+    }
+    fn live_status() {
+        let stats=LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.status()));
+        let Some(stats)=stats else{return};
+        let summary=(stats.running,stats.active,stats.boosted,stats.errors as usize);
+        if LAST_LIVE.with(|v|v.replace(Some(summary)))==Some(summary) {return;}
+        if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)) {
+            let label=if !stats.running {"Live Boost stopped · Retry".to_string()}
+                else if stats.errors!=0 {format!("Live Boost ON · {} errors",stats.errors)}
+                else {format!("Live Boost ON   •   {} active   /   {} total",stats.active,stats.boosted)};
+            text(c.live,&label);
+            unsafe{InvalidateRect(c.live,null(),0);}
+        }
+    }
+    fn switch_live() {
+        let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)) else{return};
+        LAST_LIVE.with(|v|v.replace(None));
+        let previous=LIVE.with(|slot|slot.borrow_mut().take());
+        if let Some(mut monitor)=previous {
+            let was_running=monitor.status().running;
+            let report=monitor.stop();
+            if was_running {
+                text(c.live,if report.errors==0 {"Live Boost OFF   •   Enable"}else{"Live Boost OFF   •   Check errors"});
+                if report.errors!=0 {text(c.result,"Live Boost encountered a Windows error. Check the priority of running apps.");}
+                unsafe{InvalidateRect(c.live,null(),0);}
+                return;
+            }
+        }
+        match launchboost::live::Monitor::start() {
+            Ok(m)=>{LIVE.with(|slot|slot.replace(Some(m)));live_status();}
+            Err(e)=>{text(c.live,"Live Boost unavailable · Retry");text(c.result,e);}
+        }
+    }
     fn dispatch(hwnd:Handle,msg:u32,wparam:usize,lparam:isize)->isize{
         match msg{
             WM_GETMINMAXINFO=>{if lparam!=0{let info=unsafe{&mut *(lparam as *mut MinMaxInfo)};info.min_track.x=720;info.min_track.y=480;}0},
@@ -792,6 +831,7 @@ mod win {
             },
             WM_COMMAND if (wparam>>16)&0xffff==0 => {
                 match wparam&0xffff {
+                    119=>switch_live(),
                     id @ 115..=118=>{
                         // Navigate by focus only. No shortcut launches a target.
                         let target=STATE.with(|s|{
@@ -827,7 +867,7 @@ mod win {
                 }
                 0
             },
-            WM_TIMER=>{tick(hwnd);0},
+            WM_TIMER=>{live_status();tick(hwnd);0},
             WM_DESTROY=>{unsafe{KillTimer(hwnd,1);PostQuitMessage(0);}0},
             _=>unsafe{DefWindowProcW(hwnd,msg,wparam,lparam)},
         }
@@ -890,8 +930,8 @@ mod win {
         let (font,title_font)=make_fonts(dpi);
         let l=Layout{hwnd,instance:inst,dpi,font,title_font,placements:RefCell::new(Vec::new())};
         let heading=l.child("STATIC","LaunchBoost RS",0,(94,11,232,36),0,true);
-        let subtitle=l.child("STATIC","Measure first. Prepare only when it helps.",0,(96,49,450,22),0,false);
-        let version=l.child("STATIC",concat!("●  v",env!("CARGO_PKG_VERSION"),"  •  WINDOWS LAUNCH PROFILER"),0,(348,18,335,26),0,false);
+        let subtitle=l.child("STATIC",concat!("v",env!("CARGO_PKG_VERSION"),"  •  WINDOWS LAUNCHER"),0,(96,49,275,22),0,false);
+        let live=l.child("BUTTON","Live Boost OFF   •   Enable",WS_TABSTOP|11,(376,21,303,40),119,false);
         let label=l.child("STATIC","01   TARGET & EXECUTION",0,(42,115,275,24),0,false);
         let cache_options=l.child("BUTTON","Cache options",WS_TABSTOP|11,(337,111,169,28),ID_CACHE_OPTIONS,false);
         let path=l.child("EDIT","Choose a trusted executable…",WS_BORDER|WS_TABSTOP|0x0800|0x0080,(42,151,347,33),0,false);
@@ -927,11 +967,11 @@ mod win {
         let calibration=l.child("BUTTON","Calibration",WS_TABSTOP|11,(805,23,119,36),116,false);
         let policies=l.child("BUTTON","Policies",WS_TABSTOP|11,(928,23,101,36),117,false);
         let telemetry=l.child("BUTTON","Telemetry",WS_TABSTOP|11,(1033,23,123,36),118,false);
-        let children=[profiler,calibration,policies,telemetry,heading,subtitle,version,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
+        let children=[profiler,calibration,policies,telemetry,heading,subtitle,live,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
         if children.contains(&0)||((self_test.is_some()||guided_test||guided_full_test)&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
-        let c=Controls{footer_status,heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear,cache_options};
+        let c=Controls{live,footer_status,heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear,cache_options};
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
@@ -939,9 +979,13 @@ mod win {
         if !high_contrast{let dark:i32=1;unsafe{DwmSetWindowAttribute(hwnd,20,(&dark as *const i32).cast(),4);}}
         refresh_controls();
         if unsafe{SetTimer(hwnd,1,50,0)}==0{unsafe{DestroyWindow(hwnd);}return 1}
+        if args.is_empty() {
+            text(c.result,"Live Boost works while this window is open or minimized. Start apps and games as usual.\r\nWhen the CPU is busy, eligible new launches get up to five seconds of Above Normal priority.\r\nClick Live Boost to switch it off. The file picker is only for manual tests.");
+            switch_live();
+        }
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
         if layout_test{
-            let buttons=[profiler,calibration,policies,telemetry,browse,cache_options,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
+            let buttons=[live,profiler,calibration,policies,telemetry,browse,cache_options,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
             let normal_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
             unsafe{ShowWindow(hwnd,3);UpdateWindow(hwnd);}
             let max_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
@@ -1005,6 +1049,7 @@ mod win {
                 unsafe{TranslateMessage(&msg);DispatchMessageW(&msg);}
             }
         };
+        LIVE.with(|m|drop(m.borrow_mut().take()));
         unsafe{DestroyWindow(hwnd);}
         STATE.with(|s|if let Some(st)=s.borrow_mut().take(){unsafe{if st.font!=0{DeleteObject(st.font);}if st.title_font!=0{DeleteObject(st.title_font);}if st.header_brush!=0{DeleteObject(st.header_brush);}}});
         code
