@@ -7,6 +7,12 @@
 - Keep all synthetic benchmark pairs, including tail regressions; report
   paired median, wins, net wall-time and worst slowdown with eight pairs per
   load condition. No performance guarantee is inferred from this smoke test.
+- Record independent kernel process lifetime, create-call duration and polling
+  gaps to distinguish a slow process from a late observation. No slow sample
+  is discarded.
+- Reset generic and Photoshop readiness confirmation after a sampling gap;
+  refuse linked/junction ancestors before creating or reading the local
+  evidence bank. Document private files, retention and removal.
 
 ## 0.3.0-rc.3 (candidate)
 

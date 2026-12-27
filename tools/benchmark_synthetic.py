@@ -6,6 +6,8 @@ system CPU, process CPU/I/O, and competing workers' CPU time. No cache flush,
 app changes, user data or forced termination.
 """
 import argparse
+import ctypes as C
+from ctypes import wintypes as W
 from contextlib import nullcontext
 import json
 import math
@@ -51,6 +53,15 @@ def paired_summary(rows):
           max_slowdown_ratio=max(b/a for a,b in zip(baseline,live))))
     return output
 
+def process_lifetime_ms(probe,p):
+    """Kernel timestamps distinguish target lifetime from polling delay."""
+    ticks=[C.c_uint64() for _ in range(4)]
+    if not probe.k.GetProcessTimes(W.HANDLE(int(p._handle)),*(C.byref(t) for t in ticks)):
+        return None
+    created,exited=ticks[0].value,ticks[1].value
+    if not created or exited<created:return None
+    return (exited-created)/10000
+
 def trial(probe,loops,gui,workers):
     if any(w.poll() is not None for w in workers):
         raise RuntimeError("CPU pressure ended early")
@@ -59,21 +70,32 @@ def trial(probe,loops,gui,workers):
     sys_before=probe.system()
     start=time.perf_counter()
     p=subprocess.Popen([sys.executable,"-c",WORK,str(loops)],creationflags=NORMAL)
+    spawned=time.perf_counter()
     priorities=[]
+    previous=spawned
+    longest_gap=0.
     until=time.monotonic()+35
     while p.poll() is None and time.monotonic()<until:
+        now=time.perf_counter()
+        longest_gap=max(longest_gap,now-previous)
+        previous=now
         priorities.append(probe.priority(p))
         time.sleep(.015)
     if p.poll() is None:
         raise TimeoutError("Test-created workload not finished, no termination was requested")
     if p.returncode!=0: raise RuntimeError("Synthetic workload failed")
-    wall=(time.perf_counter()-start)*1000
+    observed=time.perf_counter()
+    wall=(observed-start)*1000
+    longest_gap=max(longest_gap,observed-previous)
+    lifetime=process_lifetime_ms(probe,p)
     sys_after=probe.system()
     if any(w.poll() is not None for w in workers):
         raise RuntimeError("CPU pressure ended before workload completion")
     after_bg=sum(probe.counters(w)["cpu_ms"] for w in workers)
     after_gui=probe.counters(gui)["cpu_ms"] if gui else None
-    return dict(wall_ms=wall,process_counters=probe.counters(p),
+    return dict(wall_ms=wall,spawn_return_ms=(spawned-start)*1000,
+                process_lifetime_ms=lifetime,poll_gap_max_ms=longest_gap*1000,
+                process_counters=probe.counters(p),
                 priority_samples=sum(v is not None for v in priorities),
                 target_above_normal_samples=priorities.count(ABOVE),
                 system_cpu_pct=system_cpu_pct(sys_before,sys_after),

@@ -16,6 +16,17 @@ class AdobeBenchmark(unittest.TestCase):
     def test_incomplete_pairs_refused(self):
         with self.assertRaises(ValueError):
             adobe.summary([dict(pair=0,mode="normal",ready_ms=100)])
+    def test_sparse_readiness_sample_resets(self):
+        state,ready=adobe.readiness_sample(None,23,0)
+        self.assertFalse(ready)
+        state,ready=adobe.readiness_sample(state,23,1)
+        self.assertFalse(ready)
+        state,ready=adobe.readiness_sample(state,23,1.1)
+        self.assertFalse(ready)
+        state,ready=adobe.readiness_sample(state,23,1.21)
+        self.assertTrue(ready)
+        state,ready=adobe.readiness_sample(state,None,1.22)
+        self.assertEqual((state,ready),(None,False))
     def test_synthetic_png(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"test.png"

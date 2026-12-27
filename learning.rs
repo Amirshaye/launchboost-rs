@@ -34,13 +34,29 @@ impl Bank {
         Self::new(PathBuf::from(base).join("LaunchBoostRS").join("learning"))
     }
     fn check_root(&self,create:bool)->io::Result<bool>{
-        if create {fs::create_dir_all(&self.root)?;}
-        match fs::symlink_metadata(&self.root) {
-            Ok(m) if m.is_dir()&&plain(&m)=>Ok(true),
-            Ok(_)=>Err(io::Error::new(io::ErrorKind::InvalidInput,"learning folder is not a regular directory")),
-            Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(false),
-            Err(e)=>Err(e)
+        // Walk from the volume/root toward the private bank. In particular,
+        // never create files through a pre-existing symlink/junction parent.
+        // This is a conservative local path check, not an isolation boundary
+        // against another process running as the same user.
+        let parents=self.root.ancestors().collect::<Vec<_>>();
+        for path in parents.into_iter().rev() {
+            match fs::symlink_metadata(path) {
+                Ok(m) if m.is_dir()&&plain(&m)=>{},
+                Ok(_)=>return Err(io::Error::new(io::ErrorKind::InvalidInput,"learning folder has a non-regular directory ancestor")),
+                Err(e) if e.kind()==io::ErrorKind::NotFound && create=>{
+                    match fs::create_dir(path) {
+                        Ok(())=>{},
+                        Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>{},
+                        Err(e)=>return Err(e),
+                    }
+                    let m=fs::symlink_metadata(path)?;
+                    if !m.is_dir()||!plain(&m){return Err(io::Error::new(io::ErrorKind::InvalidInput,"learning folder changed"));}
+                }
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(false),
+                Err(e)=>return Err(e),
+            }
         }
+        Ok(true)
     }
     fn prefix(id:u64)->String{format!("{id:016x}-")}
     fn snapshots(&self,id:u64)->io::Result<Vec<(u128,PathBuf)>>{
@@ -119,7 +135,7 @@ mod tests{
     use std::{sync::atomic::{AtomicU64,Ordering},time::Duration};
     static COUNTER:AtomicU64=AtomicU64::new(0);
     struct Temp(PathBuf);
-    impl Temp {fn new()->Self{Self(std::env::temp_dir().join(format!("lb-bank-{}-{}",std::process::id(),COUNTER.fetch_add(1,Ordering::Relaxed))))}}
+    impl Temp {fn new()->Self{Self(std::env::temp_dir().canonicalize().unwrap().join(format!("lb-bank-{}-{}",std::process::id(),COUNTER.fetch_add(1,Ordering::Relaxed))))}}
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     fn complete(id:u64,prepared:u64)->GuidedCalibration{
         let mut cal=GuidedCalibration::new(8,false,id).unwrap();
@@ -150,6 +166,16 @@ mod tests{
         assert!(bank.lookup(17).unwrap().is_none());
         let history=bank.history(17).unwrap();
         assert!(history[0].record.is_none()&&history[1].record.is_some());
+    }
+    #[cfg(unix)]
+    #[test] fn linked_parent_is_refused_before_any_bank_write(){
+        let t=Temp::new();fs::create_dir(&t.0).unwrap();
+        let other=t.0.join("other");fs::create_dir(&other).unwrap();
+        let link=t.0.join("link");std::os::unix::fs::symlink(&other,&link).unwrap();
+        let bank=Bank::new(link.join("learning")).unwrap();
+        assert!(bank.lookup(17).is_err());
+        assert!(bank.learn(&complete(17,350),Some(17)).is_err());
+        assert!(!other.join("learning").exists());
     }
     #[test] fn incomplete_and_changed_identity_write_nothing(){
         let t=Temp::new();let bank=Bank::new(t.0.clone()).unwrap();

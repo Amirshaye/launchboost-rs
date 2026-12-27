@@ -47,6 +47,13 @@ def summary(rows):
                 standby_peak_private_mib=max(r["private_mib"] for r in standby),
                 standby_peak_working_set_mib=max(r["working_set_mib"] for r in standby))
 
+def readiness_sample(previous, hwnd, now):
+    """Repeated same responsive window samples, not merely two far-apart checks."""
+    if not hwnd:return None,False
+    if previous and previous[0]==hwnd and 0<=now-previous[2]<=.25:
+        return (hwnd,previous[1],now),now-previous[1]>=.2
+    return (hwnd,now,now),False
+
 class Windows:
     def __init__(self):
         if os.name!="nt":
@@ -110,13 +117,8 @@ class Windows:
                         if c=="Photoshop" and marker.casefold() in t.casefold()
                         and self.responsive(h)),None)
             now=time.monotonic()
-            if found:
-                if stable and stable[0]==found and now-stable[1]>=.2:
-                    return found
-                if not stable or stable[0]!=found:
-                    stable=(found,now)
-            else:
-                stable=None
+            stable,confirmed=readiness_sample(stable,found,now)
+            if confirmed:return found
             time.sleep(.025)
         raise TimeoutError("No stable responsive Photoshop document window before deadline.")
 

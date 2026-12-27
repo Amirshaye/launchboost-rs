@@ -20,7 +20,7 @@ flowchart LR
 
 The dashboard starts the monitor in the current session. The CLI and automated calibration use a separate path. No permanent service or auto-start registration is created.
 
-- CPU utilization is estimated from deltas of Windows system times. At 65% or higher, the monitor checks for new processes, with a short hold to avoid oscillating at the threshold. The ordinary idle wait is 160 ms, the busy wait 50 ms.
+- CPU utilization is estimated from deltas of Windows system times. At 65% or higher, the monitor checks for new processes, with a short hold to avoid oscillating at the threshold. The ordinary idle wait is 160 ms, the busy wait 50 ms. Missing, invalid or delayed measurements clear the contention gate; stale process scans cannot admit or renew leases.
 - Candidates must be new, at most one second old, and launched by the shell, the dashboard’s parent, a recent foreground application or a recent eligible descendant. Direct children of the dashboard are excluded. The process must match the dashboard’s Windows logon, session and elevation. Unknown or inaccessible processes are skipped.
 - One to four normal-priority processes can receive Above Normal priority concurrently, capped at one per four available logical CPUs (minimum one). Root eligibility holds a live, same-user process handle and checks process creation order; exited or stale roots cannot authorize new launches. The monitor resolves eligible child chains in up to eight passes; the minimized dashboard polls UI five times less often (250 ms instead of 50 ms). Render Guard pauses new boosts and restores existing leases during CPU contention if established Adobe, Blender, FFmpeg or Resolve process-name hints show at least 50% of one logical CPU in a recent sample (or initial measurement is pending). Names and CPU are only evidence of active processing, not a verified render. It never lowers their priority or changes their settings. Each change uses a live process handle. The monitor releases it on exit, requests restoration when contention subsides, or when the new process uses less than 10% of one CPU after a two-second probation, with a 12-second hard cap on requested lease time or restores it on a normal shutdown. It respects a different current priority. Scheduling delays can extend the interval. A forced shutdown or crash can leave priority elevated until the application exits.
 - This changes how CPU time is shared. It can temporarily delay background work and does not remove disk, network, GPU or server waits. Use Live Boost OFF to compare the same workload. The paired file-preparation chart does not measure Live Boost.
@@ -30,7 +30,7 @@ The dashboard starts the monitor in the current session. The CLI and automated c
 * Reads explicitly authorized executable and optional asset files into the operating system's ordinary file cache, without executing them during preparation.
 * Optionally discovers adjacent DLLs (no recursive scan).
 * Bounded memory budget, per-file limit (16 MiB), file count (128), directory enumeration (2048), and cooperative time budget. On Windows the budget is also limited by available physical memory.
-* Measures launch-to-first-visible-window for the launched Windows PID, or successful exit time for command-line workloads. Measures preparation and whole-operation time separately.
+* Measures launch-to-first-visible-window or a sampled responsive titled window for the launched Windows PID, or successful exit time for command-line workloads. Measures preparation and whole-operation time separately.
 * Machine-readable JSON and reproducible paired baseline/boost benchmarks with raw CSV samples.
 * No kernel driver, process injection, anti-cheat modification, cache flushing, registry changes, forced process termination, or always-on background service.
 
@@ -111,7 +111,7 @@ For automatic calibration, set `--timeout-ms` (1–600000 ms) to an appropriate 
 
 ## Live Boost v0.2.8 measurements
 
-Windows GitHub runner, 4 logical CPUs. A separate Python process launched the test programs with the dashboard minimized. Eight pairs per case, four in each order. The busy condition used 0 normal-priority compression workers. The other condition added no workers. The dashboard, targets and workers all start at Normal priority in both arms, matching typical desktop launches. The file cache was left alone.
+Windows GitHub runner, 4 logical CPUs. A separate Python process launched the test programs with the dashboard minimized. Eight pairs per case, four in each order. The busy condition used four normal-priority compression workers. The other condition added no workers. The dashboard, targets and workers all start at Normal priority in both arms, matching typical desktop launches. The file cache was left alone.
 
 The wall clock covers the external launch request through clean process exit. IDLE constructs, maps and updates an editor before exiting. PowerShell starts without a profile and exits. OpenTTD JGR 0.74.0 uses OpenGFX2, a fixed seed, new-game mode and two headless ticks. It does not measure first playable frame, menu or FPS. All totals include teardown. Positive paired change means faster with Live Boost.
 

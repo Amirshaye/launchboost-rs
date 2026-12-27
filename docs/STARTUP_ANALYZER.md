@@ -101,3 +101,16 @@ also exercise invalid/missing timing and counters, standby all-in costs,
 paired comparison methods, pressure isolation, sampled priority observations,
 and sanitized output. Run the Adobe benchmark on an equipped Windows machine
 for actual Photoshop data.
+
+### Synthetic scheduler diagnostics
+
+`benchmark_synthetic.py` compares the fixed CPU workload with and without the
+dashboard. It retains all trials, including slow outliers, and separately
+reports paired median, wins, net wall-time and worst slowdown. The process
+creation/exit timestamps, the process-create call return time and maximum
+controller polling gap are diagnostics, not additive stages. In particular,
+a longer observed wall time can reflect actual process scheduling, the
+launcher call, controller scheduling or other system activity; timing
+counters alone cannot prove which caused it. These are not real Adobe
+document-readiness results. Do not ignore a tail regression because the
+median is faster.

@@ -42,7 +42,7 @@ window-mode readiness, a 60-second measurement deadline, and the selected execut
 - **Measure normal launch** opens the app without warming.
 - **Prepare and launch** opts in to cache preparation before measuring.
 - **Prepare only** reads selected executable/application files without starting the app.
-- **Mode: process exit** is for appropriate repeatable command-line tools.
+- **Mode: process exit** is for appropriate repeatable command-line tools. **Mode: responsive window** requires repeated observations of the same visible titled window responding to a no-op message over at least 200 ms. It is still a proxy, not document readiness; missing or delayed samples reset the observation.
 
 **Cache options** is optional: after selecting an app, choose individual application files (up to 127), optionally include adjacent DLLs, and choose a bounded budget (16–512 MiB) and preparation time (500–5000 ms). Defaults are executable only, 64 MiB and 1500 ms. No recursive folder scan or system-cache clearing. Clearing the selection never deletes files. Normal launch never prepares files. Options lock during calibration; changing them requires recalibration.
 

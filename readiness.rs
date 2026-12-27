@@ -3,12 +3,16 @@
 use std::time::{Duration,Instant};
 
 #[derive(Default)]
-pub struct StableWindow { candidate:Option<(isize,Instant)> }
+pub struct StableWindow { candidate:Option<(isize,Instant,Instant)> }
 impl StableWindow{
     pub fn observe(&mut self,window:Option<isize>,now:Instant)->bool{
         match (self.candidate,window.filter(|h|*h!=0)){
-            (Some((old,start)),Some(current)) if old==current=>now.saturating_duration_since(start)>=Duration::from_millis(200),
-            (_,Some(current))=>{self.candidate=Some((current,now));false}
+            (Some((old,start,last)),Some(current)) if old==current &&
+                now.checked_duration_since(last).is_some_and(|gap|gap<=Duration::from_millis(250))=>{
+                    self.candidate=Some((current,start,now));
+                    now.saturating_duration_since(start)>=Duration::from_millis(200)
+                }
+            (_,Some(current))=>{self.candidate=Some((current,now,now));false}
             (_,None)=>{self.candidate=None;false}
         }
     }
@@ -73,5 +77,10 @@ mod tests{
         assert!(!s.observe(None,t+Duration::from_millis(500)));
         assert!(!s.observe(Some(2),t+Duration::from_millis(501)));
         assert!(s.observe(Some(2),t+Duration::from_millis(701)));
+        // A sleeping/stalled sampler cannot turn two sparse observations into
+        // a claim of continuous responsiveness.
+        assert!(!s.observe(Some(2),t+Duration::from_millis(1500)));
+        assert!(!s.observe(Some(2),t+Duration::from_millis(1600)));
+        assert!(s.observe(Some(2),t+Duration::from_millis(1700)));
     }
 }
