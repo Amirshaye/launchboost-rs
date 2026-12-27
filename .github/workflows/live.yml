@@ -1,0 +1,21 @@
+name: External Windows launches
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feature/foreground-boost-028']
+    paths: ['tools/**', 'live.rs', '.github/workflows/live.yml']
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check headless game
+        run: python tools/get_game.py "${{ runner.temp }}/openttd"
