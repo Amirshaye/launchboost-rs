@@ -27,6 +27,11 @@ class AdobeBenchmark(unittest.TestCase):
         self.assertTrue(ready)
         state,ready=adobe.readiness_sample(state,None,1.22)
         self.assertEqual((state,ready),(None,False))
+    def test_document_window_must_be_unique(self):
+        rows=[(11,"Photoshop","LB_TEST.png"),(12,"Different","LB_TEST.png")]
+        self.assertEqual(adobe.unique_document_window(rows,"lb_test"),11)
+        self.assertIsNone(adobe.unique_document_window(rows+[(13,"Photoshop","LB_TEST copy")],"lb_test"))
+        self.assertIsNone(adobe.unique_document_window(rows,"unrelated"))
     def test_synthetic_png(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"test.png"

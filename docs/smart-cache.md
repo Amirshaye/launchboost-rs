@@ -84,3 +84,10 @@ after four seconds (cooperative OS calls), fails on process exit or incomplete
 enumeration, and does not launch/close an app. This is observation of mapped
 modules during the sampled interval, not proof of startup-critical I/O.
 Profile remains private and existing profile files are never overwritten.
+
+Use `check-for <installation> <executable> <private-profile>` to verify exact
+match, approved root, bounded input and module metadata without warming or
+starting the application. This is profile validation, not a read-access
+guarantee; the actual guarded warm operation rechecks each opened file.
+The independent Photoshop comparison validates the profile explicitly and
+checks its bounded content hash remains unchanged throughout the run.

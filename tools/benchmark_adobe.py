@@ -54,6 +54,10 @@ def readiness_sample(previous, hwnd, now):
         return (hwnd,previous[1],now),now-previous[1]>=.2
     return (hwnd,now,now),False
 
+def unique_document_window(rows,marker):
+    matches=[h for h,c,t in rows if c=="Photoshop" and marker.casefold() in t.casefold()]
+    return matches[0] if len(matches)==1 else None
+
 class Windows:
     def __init__(self):
         if os.name!="nt":
@@ -113,9 +117,8 @@ class Windows:
             if p.poll() is not None:
                 raise RuntimeError("Original Photoshop process exited before readiness.")
             if observe is not None: observe(p)
-            found=next((h for h,c,t in self.windows(p.pid)
-                        if c=="Photoshop" and marker.casefold() in t.casefold()
-                        and self.responsive(h)),None)
+            found=unique_document_window(self.windows(p.pid),marker)
+            if found and not self.responsive(found):found=None
             now=time.monotonic()
             stable,confirmed=readiness_sample(stable,found,now)
             if confirmed:return found
@@ -135,10 +138,14 @@ class Windows:
     def close_owned(self,p,marker):
         if p.poll() is not None:
             return
-        matches=[h for h,c,t in self.windows(p.pid) if c=="Photoshop" and marker.casefold() in t.casefold()]
-        if len(matches)!=1:
-            raise RuntimeError("No unique synthetic test document; leaving Photoshop open for inspection.")
-        if not self.u.PostMessageW(matches[0],0x10,0,0):
+        hwnd=unique_document_window(self.windows(p.pid),marker)
+        if not hwnd or not self.responsive(hwnd):
+            raise RuntimeError("No unique responsive synthetic test document; leaving Photoshop open for inspection.")
+        owner=W.DWORD()
+        if p.poll() is not None:return
+        if not self.u.GetWindowThreadProcessId(hwnd,C.byref(owner)) or owner.value!=p.pid:
+            raise RuntimeError("Synthetic window identity changed; no close was requested.")
+        if not self.u.PostMessageW(hwnd,0x10,0,0):
             raise OSError("Unable to request ordinary window close")
         try:
             p.wait(timeout=45)

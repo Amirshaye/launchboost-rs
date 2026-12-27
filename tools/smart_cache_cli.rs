@@ -4,7 +4,7 @@ use launchboost::smart_cache;
 use std::{env,io::{self},path::Path,time::Duration};
 
 fn usage() {
-    eprintln!("LaunchBoost Smart Cache (Windows, opt-in)\n\n  smart-cache learn <install-root> <exe-path> <pid> <new-profile>\n  smart-cache learn-series <install-root> <exe-path> <pid> <new-profile> [samples:2..8]\n  smart-cache warm <install-root> <profile> [budget-MiB:1..64] [deadline-seconds:1..5]\n  smart-cache warm-for <install-root> <exe-path> <profile> [budget-MiB:1..64] [deadline-seconds:1..5] [sequential|coverage]\n\nWarm-for requires exact executable/profile match and emits JSON (no paths).\nLearn captures currently mapped modules in the selected process, not its critical path.\nWarm never launches the app; it skips unless idle/CPU/memory guards pass.\nProfile files contain local installation paths. Do not share them publicly.");
+    eprintln!("LaunchBoost Smart Cache (Windows, opt-in)\n\n  smart-cache learn <install-root> <exe-path> <pid> <new-profile>\n  smart-cache learn-series <install-root> <exe-path> <pid> <new-profile> [samples:2..8]\n  smart-cache check-for <install-root> <exe-path> <profile>\n  smart-cache warm <install-root> <profile> [budget-MiB:1..64] [deadline-seconds:1..5]\n  smart-cache warm-for <install-root> <exe-path> <profile> [budget-MiB:1..64] [deadline-seconds:1..5] [sequential|coverage]\n\nWarm-for requires exact executable/profile match and emits JSON (no paths).\nLearn captures currently mapped modules in the selected process, not its critical path.\nWarm never launches the app; it skips unless idle/CPU/memory guards pass.\nProfile files contain local installation paths. Do not share them publicly.");
 }
 fn invalid(s:&'static str)->io::Error {io::Error::new(io::ErrorKind::InvalidInput,s)}
 fn run()->io::Result<()> {
@@ -38,6 +38,13 @@ fn run()->io::Result<()> {
             let profile=smart_cache::learn(root,exe,&observed)?;
             smart_cache::save_local(&profile,output)?;
             println!("Saved local module series: {} eligible files; {} snapshots. No acceleration measured.",profile.file_count(),samples);
+            Ok(())
+        }
+        "check-for" if args.len()==4=>{
+            let root=path(1)?;let exe=path(2)?;
+            let profile=smart_cache::load_local(path(3)?,root)?;
+            if !smart_cache::matches_executable(&profile,root,exe)?{return Err(invalid("profile does not match the selected executable"));}
+            println!("{{\"status\":\"matching_profile\",\"files\":{}}}",profile.file_count());
             Ok(())
         }
         "warm-for" if (4..=7).contains(&args.len())=>{

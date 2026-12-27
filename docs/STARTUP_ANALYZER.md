@@ -197,3 +197,12 @@ start/close, balanced pairs and records preparation including CLI time,
 document-ready click time and total. No OS cache flush; mixed/warm cache
 results are not reboot-cold launch timings. Use a single pilot before
 repeated tests; no pilot savings claim.
+
+For a new profile, explicitly pass `--learn-profile` with a new private
+profile path. The runner starts a separate synthetic Photoshop learning
+instance and attempts four early module observations; if the loader refuses
+the series, it may retry once after the exact synthetic document becomes
+responsive, only if no file was created. It labels the settled vs early
+learning result and excludes that entire run from paired measurement.
+No partial/existing profile is overwritten. A failed or ambiguous close
+leaves the application open for inspection rather than terminating it.

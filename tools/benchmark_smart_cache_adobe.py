@@ -5,6 +5,7 @@ No cache flush, priority changes to existing apps, user documents or forced
 termination. Not a cold-start benchmark: OS cache is mixed/warm.
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -30,12 +31,20 @@ def preparation(data,expected_strategy="sequential"):
         raise ValueError("No valid Smart Cache preparation; stop instead of reporting a false warm trial")
     return dict(stop=data["stop"],files=files,bytes_read=read,effective_budget_bytes=budget,elapsed_ms=elapsed,strategy=expected_strategy)
 
+def bounded_profile_hash(path):
+    if path.suffix.casefold()!=".lb-cache" or path.is_symlink() or not path.is_file():
+        raise ValueError("A regular local Smart Cache profile is required")
+    with path.open("rb") as stream:data=stream.read(65537)
+    if not data or len(data)>65536:raise ValueError("Profile exceeds bounded size")
+    return hashlib.sha256(data).hexdigest()
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--exe",required=True,type=Path)
     p.add_argument("--cache",required=True,type=Path)
     p.add_argument("--install-root",required=True,type=Path)
     p.add_argument("--profile",required=True,type=Path)
+    p.add_argument("--learn-profile",action="store_true",help="explicit new private profile from a separate synthetic Photoshop learning run")
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--pairs",type=int,choices=(2,4,8),default=8)
     p.add_argument("--pilot",action="store_true")
@@ -48,6 +57,8 @@ def main():
     root=args.install_root.absolute();profile=args.profile.absolute()
     if exe.name.casefold()!="photoshop.exe" or not exe.is_file() or cache.name.casefold()!="launchboost-smart-cache.exe" or not cache.is_file():
         p.error("Choose installed Photoshop.exe and exact verified Smart Cache CLI")
+    if args.learn_profile and (profile.exists() or profile.is_symlink()):p.error("Learning requires a new private profile path")
+    if not args.learn_profile and not profile.is_file():p.error("Supply an existing private profile or explicitly --learn-profile")
     if other_adobe_running() or running(Path("launchboost-gui.exe")):p.error("Close Adobe editors and dashboard first")
     args.output.mkdir(parents=True,exist_ok=False)
     file=args.output/"smart-cache-adobe-report.json"
@@ -58,8 +69,42 @@ def main():
     report=dict(method="Photoshop synthetic document-ready, independent closed process, mixed OS cache; no cache flush",
                 status="in_progress",strategy=args.strategy,pairs=count,rows=[],**hashes)
     try:
+        if args.learn_profile:
+            # Separate preparation/learning launch, explicitly excluded from
+            # timing comparisons. Observe early startup only if possible.
+            image=args.output/"LB_cache_learning.png";png(image,(20,40,60))
+            child=subprocess.Popen([str(exe),str(image.resolve())],cwd=exe.parent,creationflags=NORMAL)
+            try:
+                subprocess.run([str(cache),"learn-series",str(root),str(exe),str(child.pid),str(profile),"4"],
+                               check=True,capture_output=True,text=True,timeout=20)
+                report["learning_run"]="early_module_series_completed"
+            except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
+                # If loader startup did not permit a full early series,
+                # wait for the same synthetic document and try once in the
+                # settled process only if no partial profile exists.
+                if profile.exists() or profile.is_symlink():raise RuntimeError("Learning stopped with an existing profile; no overwrite")
+                win.ready(child,image.stem,time.monotonic()+120)
+                subprocess.run([str(cache),"learn-series",str(root),str(exe),str(child.pid),str(profile),"4"],
+                               check=True,capture_output=True,text=True,timeout=20)
+                report["learning_run"]="settled_module_series_completed"
+            win.ready(child,image.stem,time.monotonic()+120)
+            win.close_owned(child,image.stem)
+            if not profile.is_file():raise RuntimeError("No learned profile file")
+            file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+            time.sleep(1)
+        # Rust preflight rechecks the approved root, exact executable,
+        # bounded file and all module stamps without warming anything.
+        checked=subprocess.run([str(cache),"check-for",str(root),str(exe),str(profile)],
+                               check=True,capture_output=True,text=True,timeout=20)
+        check=json.loads(checked.stdout)
+        if not isinstance(check,dict) or check.get("status")!="matching_profile" or type(check.get("files")) is not int or not 1<=check["files"]<=64:
+            raise RuntimeError("Private profile was not verified")
+        report["profile_files"]=check["files"]
+        profile_hash=bounded_profile_hash(profile)
+        report["profile_sha256"]=profile_hash
         for i,first in enumerate(order):
             for mode in (first,"warm" if first=="baseline" else "baseline"):
+                if bounded_profile_hash(profile)!=profile_hash:raise RuntimeError("Private profile changed during measurement")
                 if other_adobe_running() or running(Path("launchboost-gui.exe")):raise RuntimeError("Unexpected editor or dashboard; stopping")
                 image=args.output/f"LB_cache_{i}_{mode}.png";png(image,(20,40,60))
                 warm=None;prep_ms=0.
@@ -84,7 +129,8 @@ def main():
                 file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 print(json.dumps(row),flush=True)
                 time.sleep(1)
-        if sha256_file(exe)!=hashes["executable_sha256"] or sha256_file(cache)!=hashes["cache_sha256"]:raise RuntimeError("Test binary changed")
+        if (sha256_file(exe)!=hashes["executable_sha256"] or sha256_file(cache)!=hashes["cache_sha256"]
+            or bounded_profile_hash(profile)!=profile_hash):raise RuntimeError("Test binary or private profile changed")
         report["status"]="pilot" if args.pilot else "complete"
     except BaseException:
         report["status"]="incomplete";raise
