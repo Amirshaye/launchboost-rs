@@ -24,7 +24,12 @@ class PackagingTest(unittest.TestCase):
                 self.assertIsNone(z.testzip())
                 self.assertEqual(z.read('launchboost.exe'),exe.read_bytes())
                 self.assertEqual(z.read('launchboost-gui.exe'),gui.read_bytes())
-                self.assertIn('launchboost-gui.exe',z.read('QUICKSTART.txt').decode())
+                quick=z.read('QUICKSTART.txt').decode()
+                self.assertIn('launchboost-gui.exe',quick)
+                self.assertIn('Start 8 pairs',quick)
+                self.assertIn('Launch profile',quick)
+                self.assertIn('working folder',quick)
+                self.assertIn('responsive glass-style dashboard',z.read('GUI.md').decode())
                 for script in ('calibrate.py','benchmark.py'):
                     self.assertEqual(z.read(script),pathlib.Path(__file__).with_name(script).read_bytes())
                 m=json.loads(z.read('BUILD.json'))
