@@ -28,6 +28,37 @@ with tempfile.TemporaryDirectory() as tmp:
         assert invoke(["--mode","exit","--",str(script)]).returncode==2
         cal=subprocess.run([sys.executable,str(pathlib.Path(__file__).with_name("calibrate.py")),"--tool",str(tool),"--exe",str(script),"--mode","manual","--output",str(pathlib.Path(tmp)/"invalid-calibration")],input="",capture_output=True,text=True,timeout=15)
         assert cal.returncode==2 and "actual .exe" in cal.stderr and not (pathlib.Path(tmp)/"invalid-calibration").exists()
+        fixture_source=pathlib.Path(__file__).parent/"tests"/"fixtures"/"windows_window.rs"
+        fixture=pathlib.Path(tmp)/"native-window.exe"
+        subprocess.run(["rustc","--edition=2021",str(fixture_source),"-o",str(fixture)],check=True,timeout=60)
+        for mode,timeout,expected,code in (
+            ("visible","10000","first_visible_window",0),
+            ("hidden","10000","exited_before_ready",1),
+            ("delayed","100","timeout",1),
+        ):
+            marker=pathlib.Path(tmp)/f"{mode}-finished"
+            r=invoke(["--mode","window","--timeout-ms",timeout,"--",str(fixture),mode,str(marker)])
+            data=json.loads(r.stdout)
+            assert r.returncode==code and data["status"]==expected,(mode,r.stdout,r.stderr)
+            if code==0:
+                assert 200<=data["launch_ms"]<10000,data
+            else:
+                assert data["launch_ms"] is None,data
+            # Every fixture must complete on its own, even after a timeout.
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline:
+                if marker.exists() and marker.read_text()=="done": break
+                time.sleep(.025)
+            assert marker.read_text()=="done",mode
+        # Allow the final native process to exit before deleting its executable.
+        deadline=time.monotonic()+5
+        while True:
+            try:
+                fixture.unlink()
+                break
+            except PermissionError:
+                if time.monotonic()>=deadline: raise
+                time.sleep(.05)
     for warm in ([],["--warm"]):
         r=invoke([*warm,"--mode","exit","--",str(exe),"-c","pass"])
         assert r.returncode==0, r.stderr
