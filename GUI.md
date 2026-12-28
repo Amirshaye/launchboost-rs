@@ -91,6 +91,12 @@ tracked app without closing or starting anything. Status includes observed
 available RAM/commit and owned process memory where supplied by Windows; a
 low reserve including outstanding growth is advisory, never an automatic eviction. A running process is not proof of readiness: keep
 click-to-ready, prior preparation, memory and all-in times separate.
+For an already-open app started by Smart Standby, select its executable
+and choose **Switch to selected owned standby**. It requests a foreground
+switch to one unique responsive titled window, restoring a minimized window
+if necessary. It never starts another process, fabricates a readiness time,
+forces foreground access, or sends keyboard/mouse input. Windows may deny
+the request; use the taskbar in that case.
 
 ### Performance Dashboard
 

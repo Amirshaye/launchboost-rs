@@ -146,6 +146,11 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
     assert standby_marker.read_text().strip() in {"done","admission_skip"}
     print("Native standby/cache probe:",standby_marker.read_text().strip(),flush=True)
     if standby_marker.read_text().strip()=="done":
+        activation_marker=standby_fixture.with_suffix(".activation")
+        state=activation_marker.read_text().strip()
+        assert state in {"Confirmed","RequestedNotConfirmed","NotForeground"}
+        print("Native standby window activation:",state,flush=True)
+        activation_marker.unlink()
         assert secondary_marker.read_text().strip() in {"done","admission_skip"}
         print("Native additional standby probe:",secondary_marker.read_text().strip(),flush=True)
         secondary_marker.unlink()

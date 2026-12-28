@@ -306,6 +306,17 @@ impl Standby {
         }
         #[cfg(not(windows))] {let _=cancelled;Err(StandbyError::UnsupportedPlatform)}
     }
+    /// Immediately request focus for one exact, controller-started app.
+    /// Must be invoked from the explicit UI click, never an idle task.
+    pub fn activate_owned_window(&mut self)->Result<crate::readiness::Activation,StandbyError>{
+        #[cfg(windows)] {
+            match &mut self.tracked{
+                Some(t)=>t.activate_owned_window().map_err(StandbyError::Probe),
+                None=>Ok(crate::readiness::Activation::NotOwned),
+            }
+        }
+        #[cfg(not(windows))] {Err(StandbyError::UnsupportedPlatform)}
+    }
     /// Read system memory and optional exact owned process counters only.
     /// Memory pressure is advisory: never evict, close or suspend an app.
     pub fn resources(&mut self)->Result<ResourceObservation,StandbyError>{
@@ -578,6 +589,14 @@ mod native {
                 std::thread::sleep(std::time::Duration::from_millis(25).min(limit.saturating_sub(started.elapsed())));
             }
             Ok(WindowProbe::NotObserved{pid})
+        }
+        pub(super) fn activate_owned_window(&mut self)->io::Result<crate::readiness::Activation>{
+            use crate::readiness::{activation,Activation};
+            let Process::Started(child)=&mut self.process else{return Ok(Activation::NotOwned);};
+            if child.try_wait()?.is_some(){return Ok(Activation::Exited);}
+            let Some(h)=activation::target(child.id()) else{return Ok(Activation::NotObserved);};
+            if child.try_wait()?.is_some(){return Ok(Activation::Exited);}
+            Ok(activation::request(child.id(),h))
         }
         pub(super) fn metrics(&mut self)->Option<crate::metrics::ProcessMetrics>{
             match &mut self.process {

@@ -2,6 +2,8 @@
 
 ## 0.3.1-rc.1 (development candidate)
 
+- Add user-click-only switching to an already-open, exact owned standby window, including ordinary minimized-window restoration, unique window and foreground checks. No process start or speed claim; Windows can deny the request.
+
 - Inline user-requested preparation now requires available physical RAM and commit, refuses unavailable counters, and rechecks headroom during reads. Resource-stopped preparation is surfaced and cannot train a policy.
 
 - Check activity and deadlines while validating Smart Cache metadata, before any file-content read. Compare available resource reserve against the actual admitted budget instead of a larger unrelated initial capacity.

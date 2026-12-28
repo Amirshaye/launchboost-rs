@@ -467,6 +467,7 @@ mod win {
             item(standby,"Cancel armed standby",248,false,!standby_armed);
             item(standby,"Check tracked process",241,false,standby_armed||cache_running);
             item(standby,"Probe own standby window (responsive only)",249,false,standby_armed||cache_running);
+            item(standby,"Switch to selected owned standby",263,false,!has_path||standby_armed||cache_running);
             item(standby,"Detach selected tracking (leave app open)",242,false,standby_armed||cache_running);
             item(standby,"Detach all tracked apps (leave them open)",262,false,standby_armed||cache_running);
             for (i,v) in [2,4,8,16].into_iter().enumerate(){item(standby,&format!("Peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
@@ -500,7 +501,7 @@ mod win {
             return
         }
         if (250..=255).contains(&choice)||choice==257||choice==258{smart_cache_action(hwnd,choice as usize);return}
-        if (240..=249).contains(&choice)||(260..=262).contains(&choice) {
+        if (240..=249).contains(&choice)||(260..=263).contains(&choice) {
             standby_menu_action(hwnd,choice as usize);return
         }
         if choice==231{
@@ -595,6 +596,25 @@ mod win {
                     standby.detach_tracking();text(c.result,"Selected Smart Standby tracking detached. Other tracked apps and all processes remain open.");
                 }
             }else{text(c.result,"Standby controller unavailable.");}return
+        }
+        if choice==263{
+            use launchboost::readiness::Activation::*;
+            let Some(path)=path else{text(c.result,"Select a tracked application first.");return};
+            let result=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())
+                .and_then(|mut standby|{
+                    if !standby.activate_tracking(&path).map_err(|e|e.to_string())?{return Err("Selected application is not tracked.".into());}
+                    standby.activate_owned_window().map_err(|e|e.to_string())
+                });
+            let message=match result{
+                Ok(Confirmed)=>"Switched to the already-open standby window. No new launch or readiness time measured.".into(),
+                Ok(RequestedNotConfirmed)=>"Windows did not confirm foreground activation. Use the existing app on the taskbar; no new launch.".into(),
+                Ok(NotObserved)=>"No unique responsive titled standby window. Use the taskbar when the application is open.".into(),
+                Ok(NotForeground)=>"The dashboard was no longer foreground. No forced focus change.".into(),
+                Ok(NotOwned)=>"Only applications started by Smart Standby can be switched here. Use the taskbar for other apps.".into(),
+                Ok(Exited)=>"The owned standby exited. Nothing restarted.".into(),
+                Err(e)=>e
+            };
+            text(c.result,&message);return;
         }
         if choice==249{
             let(tx,rx)=mpsc::channel();
@@ -1667,6 +1687,12 @@ mod win {
                 if !matches!(standby.probe_owned_window(||false).map_err(|e|e.to_string())?,WindowProbe::Responsive{pid:observed,..} if observed==pid){
                     return Err("owned responsive window proxy not observed".into());
                 }
+                use launchboost::readiness::Activation;
+                let activation=standby.activate_owned_window().map_err(|e|e.to_string())?;
+                if !matches!(activation,Activation::Confirmed|Activation::RequestedNotConfirmed|Activation::NotForeground){
+                    return Err(format!("owned window unique activation preflight: {activation:?}"));
+                }
+                std::fs::write(exe.with_extension("activation"),format!("{activation:?}")).map_err(|e|e.to_string())?;
                 let secondary=exe.with_file_name("standby-secondary.exe");
                 let secondary_marker=secondary.with_extension("done");
                 let policy=MemoryPolicy{estimated_peak_bytes:MIN_ESTIMATE_BYTES};
