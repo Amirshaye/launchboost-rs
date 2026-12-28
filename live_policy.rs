@@ -24,6 +24,16 @@ pub(crate) fn retain(age: Duration, loaded: bool, elapsed: Duration, cpu: Option
 }
 
 
+/// A failed native priority query is not evidence that we still own
+/// the priority. Release/retry restoration without discarding the lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PriorityObservation { Owned, Changed, Unknown }
+pub(crate) fn priority_observation(class: u32, owned_class: u32) -> PriorityObservation {
+    if class == 0 { PriorityObservation::Unknown }
+    else if class == owned_class { PriorityObservation::Owned }
+    else { PriorityObservation::Changed }
+}
+
 /// Set a conservative global cap on simultaneous priority leases. Smaller
 /// CPUs have fewer independent scheduling slots to spare.
 pub(crate) fn lease_slots(logical_cpus: usize) -> usize {
@@ -114,6 +124,14 @@ mod tests {
         assert!(!retain(age,true,SAMPLE*2+Duration::from_millis(1),Some(u64::MAX)));
         assert!(!retain(Duration::from_secs(3),true,SAMPLE*2+Duration::from_millis(1),Some(u64::MAX)));
         assert!(retain(age,true,SAMPLE-Duration::from_millis(1),None)); // not due yet
+    }
+    #[test]
+    fn unknown_priority_stops_retention_without_assuming_external_change() {
+        use PriorityObservation::*;
+        assert_eq!(priority_observation(0,0x8000),Unknown);
+        assert_eq!(priority_observation(0x8000,0x8000),Owned);
+        assert_eq!(priority_observation(0x4000,0x8000),Changed);
+        assert_eq!(priority_observation(0x20,0x8000),Changed);
     }
     #[test]
     fn bounded_slots_for_slow_and_fast_cpus() {

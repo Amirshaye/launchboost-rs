@@ -25,7 +25,9 @@ No stable release is claimed.
   workers, reused scan buffers and 500 ms renderer
   classification without intervening repeated name checks. Retain the
   50 ms contention scan cadence. Reject missing/reset or over-delayed
-  individual process CPU samples even inside two-second probation.
+  individual process CPU samples even inside two-second probation. Stop lease
+  retention when the current priority cannot be queried; preserve a newer
+  user-selected priority when releasing the lease.
   75/100 ms experiments saved resident CPU
   but slowed paired launches by 1.57%/2.60% and were rejected.
 - Glass dashboard: direct Standby/Smart Cache menus, local live session and

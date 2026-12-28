@@ -232,7 +232,11 @@ impl Lease {
         // If another app or the user has since changed the priority, give up
         // ownership. Don't hold a slot or later overwrite their choice.
         let class=unsafe { GetPriorityClass(self.process.0) };
-        if class!=0 && class!=ABOVE { self.pending=false; return false; }
+        match live_policy::priority_observation(class,ABOVE) {
+            live_policy::PriorityObservation::Owned => {},
+            live_policy::PriorityObservation::Changed => {self.pending=false;return false;},
+            live_policy::PriorityObservation::Unknown => return false,
+        }
         // During probation, refresh the sample too, so continuation is
         // based on current activity and not a burst at process start.
         let Some(cpu) = cpu_time(self.process.0) else { return false; };
@@ -631,6 +635,29 @@ mod tests {
         drop(process);
         drop(child.stdin.take());
         child.wait().unwrap();
+    }
+    #[test]
+    fn user_priority_change_survives_lease_release() {
+        use std::{process::{Command,Stdio},os::windows::process::CommandExt};
+        const BELOW:u32=0x4000;
+        let mut watch=Watch::new().unwrap();
+        let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
+            .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let h=Owned(unsafe{OpenProcess(0x101200,0,child.id())});
+        assert_ne!(h.0,0);
+        assert!(watch.boost_checked(child.id(),Instant::now(),None,None));
+        assert_eq!(unsafe{GetPriorityClass(h.0)},ABOVE);
+        assert_ne!(unsafe{SetPriorityClass(h.0,BELOW)},0);
+        // An external priority change at a due observation relinquishes
+        // ownership. The monitor must not subsequently restore NORMAL.
+        let lease=watch.leases.first_mut().unwrap();
+        let due=lease.sampled+live_policy::SAMPLE;
+        assert!(!lease.should_retain(due,true));
+        assert!(!lease.pending);
+        drop(watch);
+        assert_eq!(unsafe{GetPriorityClass(h.0)},BELOW);
+        drop(child.stdin.take());child.wait().unwrap();
     }
     #[test]
     fn captured_root_stops_authorizing_on_process_exit() {
