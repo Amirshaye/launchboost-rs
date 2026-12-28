@@ -44,10 +44,15 @@ pub struct ResourceObservation {
 fn reserve_bytes(total:u64)->u64 {
     (total/5+u64::from(total%5!=0)).max(2*GIB)
 }
-pub fn reserve_at_risk(memory:MemorySnapshot)->bool{
+pub fn reserve_at_risk(memory:MemorySnapshot)->bool{reserve_with_growth_at_risk(memory,0)}
+
+/// Available memory already excludes resident usage; reserve remaining
+/// growth and any extra requested headroom without wrapping.
+pub fn reserve_with_growth_at_risk(memory:MemorySnapshot,extra:u64)->bool{
+    let Some(required)=reserve_bytes(memory.total_physical_bytes).checked_add(extra) else{return true;};
     memory.total_physical_bytes==0||memory.available_physical_bytes>memory.total_physical_bytes
-        ||memory.available_physical_bytes<reserve_bytes(memory.total_physical_bytes)
-        ||memory.available_commit_bytes<reserve_bytes(memory.total_physical_bytes)
+        ||memory.available_physical_bytes<required
+        ||memory.available_commit_bytes<required
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +244,9 @@ impl Standby {
             if matches!(self.parked[i].status().map_err(StandbyError::Probe)?,StandbyStatus::Exited{..}){self.parked.remove(i);}
             else{i+=1;}
         }
+        // Preserve the single-active invariant even when the previous
+        // active app exited but a parked app is still alive.
+        if self.tracked.is_none(){self.tracked=self.parked.pop();}
         Ok(())
     }
 
@@ -304,19 +312,29 @@ impl Standby {
         #[cfg(windows)] {
             let memory=native::snapshot_memory().map_err(StandbyError::Probe)?;
             let process=self.tracked.as_mut().and_then(native::Tracked::metrics);
-            Ok(ResourceObservation{memory,process,reserve_at_risk:reserve_at_risk(memory)})
+            let growth=self.tracked_list()?.iter().map(|t|t.remaining_estimate_bytes).sum::<u64>();
+            Ok(ResourceObservation{memory,process,reserve_at_risk:reserve_with_growth_at_risk(memory,growth)})
         }
         #[cfg(not(windows))] {Err(StandbyError::UnsupportedPlatform)}
+    }
+    /// Check headroom for a bounded cache operation as well as future
+    /// growth of all tracked apps. No process or application is modified.
+    pub fn cache_headroom(&mut self,bytes:u64)->Result<bool,StandbyError>{
+        #[cfg(windows)] {
+            let memory=native::snapshot_memory().map_err(StandbyError::Probe)?;
+            let growth=self.tracked_list()?.iter().map(|t|t.remaining_estimate_bytes).sum::<u64>();
+            Ok(growth.checked_add(bytes).is_some_and(|extra|!reserve_with_growth_at_risk(memory,extra)))
+        }
+        #[cfg(not(windows))] {let _=bytes;Err(StandbyError::UnsupportedPlatform)}
     }
     /// Release process handles only. No process is signaled, closed, or
     /// terminated, even if it was started by this controller.
     pub fn detach_tracking(&mut self) {
         #[cfg(windows)]
-        { self.tracked = None; }
+        { self.tracked = self.parked.pop(); }
     }
     pub fn detach_all(&mut self){
-        self.detach_tracking();
-        #[cfg(windows)]{self.parked.clear();}
+        #[cfg(windows)]{self.tracked=None;self.parked.clear();}
     }
 }
 
@@ -681,6 +699,15 @@ mod tests {
         assert!(!reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:16*GIB,available_commit_bytes:16*GIB}));
         assert!(reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:8*GIB,available_commit_bytes:16*GIB}));
         assert!(reserve_at_risk(MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:16*GIB,available_commit_bytes:8*GIB}));
+    }
+    #[test]
+    fn reserved_growth_and_cache_headroom_are_jointly_checked(){
+        let m=memory(16,6,6);
+        assert!(!reserve_at_risk(m));
+        assert!(!reserve_with_growth_at_risk(m,2*GIB));
+        assert!(reserve_with_growth_at_risk(m,3*GIB));
+        assert!(reserve_with_growth_at_risk(memory(16,10,5),2*GIB));
+        assert!(reserve_with_growth_at_risk(m,u64::MAX));
     }
     #[test]
     fn enough_memory_on_large_system() {

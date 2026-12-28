@@ -84,8 +84,12 @@ RAM estimate (2–16 GiB); admission checks both available physical memory and
 commit, preserving at least 2 GiB and 20% physical RAM. It does not enforce a
 working-set limit. Standby starts without launch arguments, never starts at
 dashboard startup, and never terminates an app. Check or detach its tracked
-process from the same menu. Status includes observed available RAM/commit and
-owned process memory where supplied by Windows; a low reserve is advisory, never an automatic eviction. A running process is not proof of readiness: keep
+process from the same menu. Up to three individually approved apps may be
+tracked; use the explicit additional option and reserve remaining estimated
+growth for the other tracked apps. Detaching the active app promotes another
+tracked app without closing or starting anything. Status includes observed
+available RAM/commit and owned process memory where supplied by Windows; a
+low reserve including outstanding growth is advisory, never an automatic eviction. A running process is not proof of readiness: keep
 click-to-ready, prior preparation, memory and all-in times separate.
 
 ### Performance Dashboard
@@ -108,7 +112,12 @@ module files in that folder, not startup critical-path evidence. Choose **warm
 once when idle** to arm a single opt-in read, for at most five minutes waiting
 and 5 seconds / 32 MiB reading. It requires a 60-second idle input gap, low CPU
 and available memory. New input, a new launch/calibration, changing the selected
-app, cancellation or closing the dashboard stops it cooperatively. It neither
+app, cancellation or closing the dashboard stops it cooperatively. A manual
+measurement/calibration waits for acknowledgement of cancellation before it
+can start; clearing a cache is not implied. The GUI also reserves memory
+for the estimated remaining growth of all tracked standby apps before and
+during this optional preparation. If the joint reserve is no longer safe,
+the bounded read stops without closing any application. It neither
 starts the application nor guarantees a cached page or an improvement. The loaded GUI profile is in memory; use Save/Load private profile to explicitly reuse a matching, bounded local file across sessions. A mismatched or stale profile is rejected.
 
 Auto Learn also offers **Observed foreground launches (session only)** in

@@ -2,6 +2,8 @@
 
 ## 0.3.1-rc.1 (development candidate)
 
+- Prevent manual measurements or calibration from racing a cancelled background cache read; require acknowledgement. Promote remaining standby tracking when the active app exits or detaches. Check joint standby growth and cache headroom before and during preparation; no automatic app closure.
+
 - Add explicit After Effects/Premiere responsive application-window pilots; retain Photoshop synthetic-document readiness. Native fixture verifies ordinary owned close, not Adobe readiness.
 - Preserve unpaired transition observations separately in sanitized reports and prevent single pilot comparisons from being presented as measured savings.
 - Display current monitor scan, timing, contention, guard and lease counts in Telemetry even without a selected application. No speed percentage inferred. Compact summary and scrollable result area keep session data and longer calibration histories accessible. Hide the native scrollbar when content fits, redraw capture synchronously, use dark fallback for owner-drawn controls, and avoid cloning chart evidence on every control paint.

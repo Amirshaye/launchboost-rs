@@ -327,7 +327,7 @@ mod win {
     }
     fn begin_calibration() {
         if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; start calibration again after cancellation is acknowledged.");}return}
-        cancel_smart_cache();
+        if cancel_smart_cache(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending Smart Cache cancelled; begin calibration again after cancellation is acknowledged.");}return}
         let data=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
             if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None}
@@ -465,10 +465,10 @@ mod win {
             item(standby,"Start additional selected standby now…",260,false,!has_path||cache_running||standby_armed);
             item(standby,"Arm additional selected standby…",261,false,!has_path||cache_running||standby_armed);
             item(standby,"Cancel armed standby",248,false,!standby_armed);
-            item(standby,"Check tracked process",241,false,standby_armed);
-            item(standby,"Probe own standby window (responsive only)",249,false,standby_armed);
-            item(standby,"Detach selected tracking (leave app open)",242,false,standby_armed);
-            item(standby,"Detach all tracked apps (leave them open)",262,false,standby_armed);
+            item(standby,"Check tracked process",241,false,standby_armed||cache_running);
+            item(standby,"Probe own standby window (responsive only)",249,false,standby_armed||cache_running);
+            item(standby,"Detach selected tracking (leave app open)",242,false,standby_armed||cache_running);
+            item(standby,"Detach all tracked apps (leave them open)",262,false,standby_armed||cache_running);
             for (i,v) in [2,4,8,16].into_iter().enumerate(){item(standby,&format!("Peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
         }
         if let Some(cache)=section("Smart Cache"){
@@ -558,7 +558,7 @@ mod win {
             return;
         }
         let data=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;
-            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None;}
+            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some()||st.cache_worker.is_some(){return None;}
             Some((st.controls,st.selected.clone(),Arc::clone(&st.standby),st.standby_estimate))});
         let Some((c,path,controller,estimate))=data else{return};
         if (244..=247).contains(&choice){
@@ -677,10 +677,11 @@ mod win {
         });
         if let Some((c,result))=done {text(c.result,&result.unwrap_or_else(|e|e));refresh_controls();}
     }
-    fn cancel_smart_cache(){
-        STATE.with(|s|if let Some(st)=s.borrow().as_ref(){
+    fn cancel_smart_cache()->bool{
+        STATE.with(|s|s.borrow().as_ref().is_some_and(|st|{
             if let Some(flag)=&st.cache_cancel{flag.store(true,Ordering::Relaxed);}
-        });
+            st.cache_worker.is_some()
+        }))
     }
     fn pick_cache_profile(owner:Handle,save:bool)->Result<Option<PathBuf>,String>{
         let mut file=vec![0u16;32768];
@@ -702,6 +703,7 @@ mod win {
     }
     fn smart_cache_action(hwnd:Handle,choice:usize){
         let data=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?;
+            if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None;}
             Some((st.controls,st.selected.clone()?,Arc::clone(&st.standby),st.smart_profile.clone(),st.cache_worker.is_some()))});
         let Some((c,exe,standby,profile,busy))=data else{return};
         if choice==252{cancel_smart_cache();text(c.result,"Smart Cache: cancellation requested; any current bounded read will stop cooperatively.");return}
@@ -769,7 +771,25 @@ mod win {
                 while started.elapsed()<Duration::from_secs(300) {
                     if flag.load(Ordering::Relaxed){return Ok(CacheWork::Stopped("Smart Cache cancelled before preparation.".into()));}
                     let remaining=Duration::from_secs(300).saturating_sub(started.elapsed()).min(Duration::from_secs(5));
-                    let report=smart_cache::prepare_with_strategy(&profile,&root,32*smart_cache::MIB,remaining,strategy,||flag.load(Ordering::Relaxed)).map_err(|e|e.to_string())?;
+                    const BUDGET:u64=32*smart_cache::MIB;
+                    let headroom=||standby.lock().ok().and_then(|mut s|s.cache_headroom(BUDGET).ok()).unwrap_or(false);
+                    if !headroom(){
+                        // Existing standby apps may still grow. No file
+                        // preparation takes place until the joint reserve is safe.
+                        for _ in 0..40 {
+                            if flag.load(Ordering::Relaxed)||started.elapsed()>=Duration::from_secs(300){break;}
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                        continue;
+                    }
+                    let mut checked=Instant::now();
+                    let mut safe=true;
+                    let report=smart_cache::prepare_with_strategy(&profile,&root,BUDGET,remaining,strategy,||{
+                        if flag.load(Ordering::Relaxed){return true;}
+                        if checked.elapsed()>=Duration::from_millis(250){safe=headroom();checked=Instant::now();}
+                        !safe
+                    }).map_err(|e|e.to_string())?;
+                    if !safe{return Ok(CacheWork::Stopped(format!("Smart Cache stopped on standby memory reserve; read {:.2} MiB in {} file(s). No app was closed.",report.bytes as f64/1048576.0,report.files)));}
                     if report.stop!=Stop::Busy || report.bytes>0 {return Ok(CacheWork::Warmed(report));}
                     // Short interruptible waits, no spin and no repeated data
                     // reads if the first preparation is partially completed.
@@ -850,7 +870,7 @@ mod win {
     }
     fn launch(action:Action,guided:bool) {
         if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; launch again after cancellation is acknowledged.");}return}
-        cancel_smart_cache();
+        if cancel_smart_cache(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending Smart Cache cancelled; launch again after cancellation is acknowledged.");}return}
         let info=STATE.with(|s|{
             let guard=s.borrow();let st=guard.as_ref()?;
             if st.worker.is_some()||st.standby_worker.is_some(){return None}
@@ -1687,6 +1707,10 @@ mod win {
                             StandbyStatus::Exited{code:Some(0),..}=>{
                                 if std::fs::read_to_string(&done).map_err(|e|e.to_string())?.trim()!="done"{return Err("fixture completion marker missing".into());}
                                 standby.detach_tracking();
+                                // Detaching active must promote a remaining
+                                // tracked process, not leave an empty active slot.
+                                let entries=standby.tracked_list().map_err(|e|e.to_string())?;
+                                if !entries.is_empty()&&!entries.iter().any(|entry|entry.active){return Err("remaining standby was not promoted".into());}
                                 break
                             }
                             StandbyStatus::Exited{..}=>return Err("fixture exited unexpectedly".into()),
