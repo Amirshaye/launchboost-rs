@@ -375,7 +375,7 @@ fn cache_reserve(physical:u64,commit:u64,load:u32)->Option<u64>{
 /// Read only the bounded Windows idle/CPU/memory gate. Used by explicit
 /// one-shot scheduling; no files are read and no application is started.
 pub fn idle_ready()->bool{
-    #[cfg(windows)] { platform::Gate::acquire().is_some() }
+    #[cfg(windows)] { platform::Gate::acquire(||false).is_some() }
     #[cfg(not(windows))] { false }
 }
 /// Recheck user inactivity immediately before an already admitted armed
@@ -403,10 +403,13 @@ pub fn prepare_with_strategy(profile:&Profile,approved_root:&Path,requested:u64,
     if requested==0 || limit.is_zero() {report.stop=Stop::NoBudget;return Ok(report);}
     #[cfg(windows)] {
         // No filesystem warming or stat traversal if host isn't safe to warm.
-        let Some(mut gate)=platform::Gate::acquire() else {report.stop=Stop::Busy;report.elapsed=start.elapsed();return Ok(report);};
+        let Some(mut gate)=platform::Gate::acquire(||cancelled()||start.elapsed()>=limit) else {
+            report.stop=if cancelled(){Stop::Cancelled}else if start.elapsed()>=limit{Stop::Deadline}else{Stop::Busy};
+            report.elapsed=start.elapsed();return Ok(report);
+        };
         let budget=requested.min(MAX_BUDGET).min(gate.budget());
         gate.require_budget(budget);
-        let mut r=prepare_inner_strategy(profile,approved_root,budget,limit,start,strategy,||!cancelled()&&gate.ok())?;
+        let mut r=prepare_inner_strategy(profile,approved_root,budget,limit,start,strategy,|force_memory|!cancelled()&&gate.ok(force_memory))?;
         if cancelled(){r.stop=Stop::Cancelled;} Ok(r)
     }
     #[cfg(not(windows))] {
@@ -415,15 +418,15 @@ pub fn prepare_with_strategy(profile:&Profile,approved_root:&Path,requested:u64,
 }
 
 #[cfg(test)]
-fn prepare_inner(profile:&Profile, approved_root:&Path, budget:u64, limit:Duration, start:Instant, gate:impl FnMut()->bool)->io::Result<Report> {
-    prepare_inner_strategy(profile,approved_root,budget,limit,start,Strategy::Sequential,gate)
+fn prepare_inner(profile:&Profile, approved_root:&Path, budget:u64, limit:Duration, start:Instant, mut gate:impl FnMut()->bool)->io::Result<Report> {
+    prepare_inner_strategy(profile,approved_root,budget,limit,start,Strategy::Sequential,|_|gate())
 }
 #[cfg(any(windows,test))]
-fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, limit:Duration, start:Instant, strategy:Strategy,mut gate:impl FnMut()->bool)->io::Result<Report> {
+fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, limit:Duration, start:Instant, strategy:Strategy,mut gate:impl FnMut(bool)->bool)->io::Result<Report> {
     let mut r=Report::new();r.budget=budget.min(MAX_BUDGET);r.strategy=strategy;
     if r.budget==0 {r.stop=Stop::NoBudget;return Ok(r);}
     if let Some(reason)=validate_profile_guarded(profile,approved_root,||{
-        if !gate(){Some(Stop::Busy)}else if start.elapsed()>=limit{Some(Stop::Deadline)}else{None}
+        if !gate(false){Some(Stop::Busy)}else if start.elapsed()>=limit{Some(Stop::Deadline)}else{None}
     })? {r.stop=reason;r.elapsed=start.elapsed();return Ok(r);}
     let mut buf=vec![0u8;READ_CHUNK]; let read_start=Instant::now();
     let sizes:Vec<u64>=profile.modules.iter().map(|m|m.stamp.len).collect();
@@ -432,7 +435,7 @@ fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, lim
         else{sizes.iter().map(|&n|n.min(MAX_FILE_BYTES)).collect()};
     'files: for (m,quota) in profile.modules.iter().zip(quotas) {
         if quota==0{continue;}
-        if !gate() {r.stop=Stop::Busy;break;}
+        if !gate(false) {r.stop=Stop::Busy;break;}
         if start.elapsed()>=limit {r.stop=Stop::Deadline;break;}
         if r.bytes>=r.budget {r.stop=Stop::Budget;break;}
         let Ok(path)=module_at(&profile.root,&m.relative) else {r.stop=Stop::Stale;break;};
@@ -443,7 +446,7 @@ fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, lim
         let mut range_left=if image_strategy{quota.min(READ_CHUNK as u64)}else{quota};
         let mut section=false;let mut section_observed=false;
         while local<quota && local<m.stamp.len {
-            if !gate() {r.stop=Stop::Busy;break 'files;}
+            if !gate(false) {r.stop=Stop::Busy;break 'files;}
             if start.elapsed()>=limit {r.stop=Stop::Deadline;break 'files;}
             if r.bytes>=r.budget {r.stop=Stop::Budget;break;}
             // Throttle actual reads rather than burst hundreds of MiB. Sleep
@@ -481,7 +484,7 @@ fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, lim
         // The last synchronous read can overrun a cooperative limit or
         // finish just as the machine becomes busy. Validate even when this
         // was the final file or a partial file exhausted the budget.
-        if !gate(){r.stop=Stop::Busy;break;}
+        if !gate(true){r.stop=Stop::Busy;break;}
         if start.elapsed()>=limit{r.stop=Stop::Deadline;break;}
         if !f.metadata().ok().and_then(|meta|Stamp::from_metadata(&meta).ok()).is_some_and(|stamp|stamp==m.stamp){
             r.stop=Stop::Stale;break;
@@ -655,22 +658,30 @@ mod platform {
         let (Some(idle),Some(total))=(current.0.checked_sub(previous.0),current.1.checked_sub(previous.1))else{return false;};
         total>0 && idle<=total && (u128::from(idle)*100>=u128::from(total)*80)
     }
+    fn memory_admitted(required:u64,refresh:bool,mut probe:impl FnMut()->Option<u64>)->bool {
+        !refresh || probe().is_some_and(|cap|cap>=required)
+    }
     pub(super) struct Gate { previous:(u64,u64), last:Instant, cap:u64, required:u64, render:crate::live::IdleRenderGate }
     impl Gate {
-        pub(super) fn acquire()->Option<Self> {
-            if !idle_ok(){return None;}
+        pub(super) fn acquire(mut stopped:impl FnMut()->bool)->Option<Self> {
+            if stopped()||!idle_ok(){return None;}
             let first=cpu()?;let before=memory()?;
             let mut render=crate::live::IdleRenderGate::new()?;
             // Even a single busy render worker may be hidden below the
             // aggregate CPU threshold on a many-core machine. Establish
             // read-only per-process evidence before optional background work.
             render.sample()?;
+            if stopped(){return None;}
             let start=Instant::now();
             let observation=crate::render_policy::SAMPLE;
             // Deliberate, measured idle observation; abort if user resumes.
-            while start.elapsed()<observation {std::thread::sleep(Duration::from_millis(25));if !idle_ok(){return None;}}
+            while start.elapsed()<observation {
+                if stopped()||!idle_ok(){return None;}
+                std::thread::sleep(Duration::from_millis(25).min(observation.saturating_sub(start.elapsed())));
+            }
+            if stopped(){return None;}
             let current=cpu()?;let cap=before.min(memory()?);
-            if start.elapsed()>observation*2 || !cpu_ok(first,current) || !render.sample()? || !idle_ok(){return None;}
+            if start.elapsed()>observation*2 || !cpu_ok(first,current) || !render.sample()? || !idle_ok()||stopped(){return None;}
             Some(Self{previous:current,last:Instant::now(),cap,required:cap.min(MAX_BUDGET),render})
         }
         pub(super) fn budget(&self)->u64 {self.cap}
@@ -678,13 +689,15 @@ mod platform {
         // initial system capacity. In particular a 16 MiB request should not
         // stop solely because spare capacity fell from 48 to 47 MiB.
         pub(super) fn require_budget(&mut self,bytes:u64){self.required=bytes.min(self.cap).min(MAX_BUDGET);}
-        pub(super) fn ok(&mut self)->bool {
+        pub(super) fn ok(&mut self,force_memory:bool)->bool {
             if !idle_ok(){return false;}
             let elapsed=self.last.elapsed();
-            if elapsed<CPU_SAMPLE{return true;}
+            let due=elapsed>=CPU_SAMPLE;
+            if !memory_admitted(self.required,force_memory||due,memory){return false;}
+            if !due{return true;}
             if elapsed>CPU_SAMPLE*2{return false;}
             let Some(current)=cpu()else{return false;};
-            if memory().map_or(true,|cap|cap<self.required) || !cpu_ok(self.previous,current) || self.render.sample()!=Some(true){return false;}
+            if !cpu_ok(self.previous,current) || self.render.sample()!=Some(true){return false;}
             self.previous=current;self.last=Instant::now();true
         }
     }
@@ -782,6 +795,15 @@ mod platform {
             gate.require_budget(64*MIB);
             assert_eq!(gate.required,48*MIB);
         }
+        #[test] fn forced_final_resource_probe_cannot_use_cached_admission(){
+            let mut calls=0;
+            assert!(memory_admitted(16*MIB,false,||{calls+=1;None}));
+            assert_eq!(calls,0);
+            assert!(!memory_admitted(16*MIB,true,||{calls+=1;None}));
+            assert!(!memory_admitted(16*MIB,true,||{calls+=1;Some(15*MIB)}));
+            assert!(memory_admitted(16*MIB,true,||{calls+=1;Some(16*MIB)}));
+            assert_eq!(calls,3);
+        }
         #[test] fn cpu_checks_are_fail_closed(){assert!(cpu_ok((0,0),(80,100)));assert!(!cpu_ok((0,0),(79,100)));assert!(!cpu_ok((5,10),(0,100)));assert!(!cpu_ok((0,0),(101,100)));assert!(!cpu_ok((0,0),(0,0)));}
         #[test] fn lexical_path_guards(){let root=Path::new(r"\\?\C:\Program Files\Adobe\Photoshop");assert_eq!(relative_to_canonical(root,Path::new(r"c:\PROGRAM FILES\Adobe\PhotoShop\Plug-ins\x.aex")).unwrap(),PathBuf::from(r"Plug-ins\x.aex"));assert!(relative_to_canonical(root,Path::new(r"C:\Program Files\Adobe\Photoshop2\x.dll")).is_err());assert!(relative_to_canonical(root,Path::new(r"C:\Program Files\Adobe\Photoshop\..\x.dll")).is_err());assert!(disk_parts(Path::new(r"\\server\share\app\x.dll")).is_err());assert!(require_specific_installation(Path::new(r"C:\Users\me\Documents\app")).is_err());assert!(require_specific_installation(Path::new(r"C:\Users\me\AppData\Local\Programs\Editor")).is_ok());}
     }
@@ -850,11 +872,11 @@ mod tests {
         header[150..154].copy_from_slice(&(384*1024u32).to_le_bytes());
         bytes[..header.len()].copy_from_slice(&header);fs::write(&exe,&bytes).unwrap();
         let profile=learn(&root,&exe,&[]).unwrap();
-        let r=prepare_inner_strategy(&profile,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,||true).unwrap();
+        let r=prepare_inner_strategy(&profile,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,|_|true).unwrap();
         assert_eq!((r.bytes,r.files,r.section_modules,r.section_bytes),(256*1024,1,1,2048));
         assert_eq!(fs::read(&exe).unwrap(),bytes);
         let bad=t.file("app/y.exe",512*1024);let p=learn(&root,&bad,&[]).unwrap();
-        let r=prepare_inner_strategy(&p,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,||true).unwrap();
+        let r=prepare_inner_strategy(&p,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,|_|true).unwrap();
         assert_eq!((r.bytes,r.files,r.section_modules,r.section_bytes),(256*1024,1,0,0));
     }
     #[test] fn malformed_image_header_fuzz_is_bounded(){
@@ -874,7 +896,7 @@ mod tests {
         let t=Temp::new();let root=t.dir("app");let exe=root.join("native-fixture.exe");
         fs::copy(std::env::current_exe().unwrap(),&exe).unwrap();
         let p=learn(&root,&exe,&[]).unwrap();
-        let report=prepare_inner_strategy(&p,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,||true).unwrap();
+        let report=prepare_inner_strategy(&p,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,|_|true).unwrap();
         assert_eq!(report.bytes,256*1024);
         assert_eq!(report.section_modules,1);
         assert!(report.section_bytes>0&&report.section_bytes<report.bytes);
@@ -883,7 +905,7 @@ mod tests {
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1024);
         let y=t.file("app/y.dll",1024);let z=t.file("app/z.dll",1024);let p=learn(&root,&exe,&[y,z]).unwrap();
         let a=prepare_inner(&p,&root,900,MAX_DURATION,Instant::now(),||true).unwrap();
-        let b=prepare_inner_strategy(&p,&root,900,MAX_DURATION,Instant::now(),Strategy::Coverage,||true).unwrap();
+        let b=prepare_inner_strategy(&p,&root,900,MAX_DURATION,Instant::now(),Strategy::Coverage,|_|true).unwrap();
         assert_eq!((a.bytes,b.bytes),(900,900));assert_eq!((a.files,b.files),(1,3));
         assert_eq!(b.stop,Stop::Budget);assert_eq!(b.strategy,Strategy::Coverage);
     }
@@ -903,6 +925,15 @@ mod tests {
             true
         }).unwrap();
         assert_eq!((r.bytes,r.stop),(1,Stop::Stale));
+    }
+    #[test] fn post_read_explicitly_requests_uncached_memory_check(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1024);
+        let p=learn(&root,&exe,&[]).unwrap();let mut forced=0;
+        let r=prepare_inner_strategy(&p,&root,1,MAX_DURATION,Instant::now(),Strategy::Sequential,|fresh|{
+            if fresh{forced+=1;false}else{true}
+        }).unwrap();
+        assert_eq!(forced,1);
+        assert_eq!((r.bytes,r.stop),(1,Stop::Busy));
     }
     #[test] fn final_read_does_not_hide_cooperative_deadline(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1024);
@@ -969,6 +1000,14 @@ mod tests {
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);let p=learn(&root,&exe,&[]).unwrap();
         let r=prepare_cancellable(&p,&root,128,MAX_DURATION,||true).unwrap();
         assert_eq!((r.bytes,r.files,r.stop),(0,0,Stop::Cancelled));
+    }
+    #[cfg(windows)]
+    #[test] fn cancellation_during_gate_admission_reads_zero(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);
+        let p=learn(&root,&exe,&[]).unwrap();let mut polls=0;
+        let r=prepare_cancellable(&p,&root,128,MAX_DURATION,||{polls+=1;polls>=2}).unwrap();
+        assert_eq!((r.bytes,r.files,r.stop),(0,0,Stop::Cancelled));
+        assert!(polls>=2);
     }
     #[test] fn gate_refusal_reads_zero(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);let p=learn(&root,&exe,&[]).unwrap();let r=prepare_inner(&p,&root,256,MAX_DURATION,Instant::now(),||false).unwrap();

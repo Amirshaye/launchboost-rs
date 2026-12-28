@@ -119,3 +119,10 @@ as a strategy measurement. Compare separately with
 This heuristic is not a startup trace and no speedup is established.
 Sequential and coverage remain the established choices; the GUI default
 is unchanged.
+
+The initial CPU/render observation checks explicit cancellation and the
+cooperative deadline while waiting, before any file preparation. After each
+file's final read, including a partial-budget read, a new memory/commit
+query checks the budget independent of the normal CPU sample cadence.
+A missing or insufficient observation ends preparation instead of reporting
+a successful cache operation. A synchronous OS call remains non-interruptible.
