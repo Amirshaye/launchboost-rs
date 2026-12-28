@@ -273,13 +273,14 @@ class Probe(Windows):
         if not button or not result:return None
         try:
             if self.caption(button)!="Telemetry":return None
-            if not self.u.PostMessageW(hwnd,0x111,118,button):return None
-            until=time.monotonic()+1.0
-            while time.monotonic()<until:
-                if p.poll() is not None or not self.window_thread(hwnd,p.pid):return None
-                summary=monitor_telemetry(self.caption(result,2048))
-                if summary is not None:return summary
-                time.sleep(.025)
+            # A synchronous bounded WM_COMMAND completes the actual refresh
+            # before reading the result; PostMessage followed by WM_GETTEXT
+            # could otherwise return the previous dashboard snapshot.
+            completed=C.c_size_t()
+            if not self.u.SendMessageTimeoutW(hwnd,0x111,118,button,2|32,500,C.byref(completed)):
+                return None
+            if p.poll() is not None or not self.window_thread(hwnd,p.pid):return None
+            return monitor_telemetry(self.caption(result,2048))
         except (OSError,RuntimeError):pass
         return None
 
@@ -464,6 +465,12 @@ def main():
                     workers=stack.enter_context(pressure(args.workers,root))
                     settled_from=time.monotonic()
                     gui=stack.enter_context(nullcontext(None) if mode=="off" else dashboard(probe,paths[mode]))
+                    # Monitor counters observed BEFORE the matched settling
+                    # deadline can distinguish pre-existing leases from new
+                    # activity around the launch. Unsupported dashboards
+                    # stay unknown; none of this is inside the launch clock.
+                    check_idle()
+                    monitor_before=probe.dashboard_telemetry(gui) if gui is not None else None
                     pressure_age=settle_existing_pressure(settled_from) if workers else None
                     if not normal_workers(probe,workers):
                         raise RuntimeError("Pressure workers exited or were not Normal priority before launch")
@@ -483,6 +490,7 @@ def main():
                     row=dict(pair=pair,mode=mode,workers=args.workers,readiness_event=args.readiness,
                              prelaunch_system_cpu_pct=prelaunch_cpu,closed_normally=False,
                              worker_priority_normal_before=True,pressure_settle_age_s=pressure_age)
+                    if gui is not None:row["monitor_telemetry_before"]=monitor_before
                     report["rows"].append(row)
                     start=time.perf_counter()
                     timeline=Timeline(start);priority=[]

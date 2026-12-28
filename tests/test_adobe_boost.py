@@ -77,7 +77,7 @@ class ComparisonTest(unittest.TestCase):
         import tempfile
         from types import SimpleNamespace
         # The test runner only: no Win32 or real process launch.
-        for interrupted_at in (1,3,4,6):
+        for interrupted_at in (1,4,5,7):
             with self.subTest(interrupted_at=interrupted_at), tempfile.TemporaryDirectory() as temp:
                 root=Path(temp)
                 exe=root/"Photoshop.exe";exe.write_bytes(b"fixture")
@@ -115,7 +115,7 @@ class ComparisonTest(unittest.TestCase):
                      patch("sys.stderr"):
                     with self.assertRaises(SystemExit if interrupted_at==1 else bench.InputInterrupted):
                         bench.main()
-                self.assertEqual(spawn.call_count,int(interrupted_at>=4))
+                self.assertEqual(spawn.call_count,int(interrupted_at>=5))
                 probe.close_owned.assert_not_called()
                 if interrupted_at==1:
                     self.assertFalse(output.exists())
@@ -123,7 +123,7 @@ class ComparisonTest(unittest.TestCase):
                     report=json.loads((output/"adobe-boost-report.json").read_text())
                     self.assertEqual(report["status"],"incomplete")
                     self.assertNotIn("summary",report)
-                    if interrupted_at>=4:
+                    if interrupted_at>=5:
                         self.assertTrue(report["rows"][0]["session_input_interrupted"])
                         self.assertFalse(report["rows"][0]["closed_normally"])
 

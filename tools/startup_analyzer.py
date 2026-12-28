@@ -349,8 +349,8 @@ MONITOR_COUNTS=("active_leases","total_leases","foreground_leases","scans","erro
                 "late_samples","max_sample_gap_ms","max_scan_ms")
 
 
-def monitor_snapshot(row):
-    source=row.get("monitor_telemetry")
+def monitor_snapshot(row, field="monitor_telemetry"):
+    source=row.get(field)
     if not isinstance(source,dict):return None
     data={key:count_value(source.get(key)) for key in MONITOR_COUNTS}
     if any(v is None for v in data.values()):return None
@@ -363,6 +363,22 @@ def monitor_snapshot(row):
     return data
 
 
+MONITOR_DELTA_KEYS=("total_leases","foreground_leases","scans","errors",
+                    "cpu_samples","busy_samples","render_guarded_samples","renderer_checks","late_samples")
+
+
+def monitor_delta(row):
+    before=monitor_snapshot(row,"monitor_telemetry_before")
+    after=monitor_snapshot(row)
+    if before is None or after is None:return None
+    a,b=row["monitor_telemetry_before"],row["monitor_telemetry"]
+    if (a["running"] is not True or b["running"] is not True
+        or number(a.get("uptime_s"),0,86400) is None or number(b.get("uptime_s"),0,86400) is None
+        or not b["uptime_s"]>=a["uptime_s"]):return None
+    if any(after[k]<before[k] for k in MONITOR_DELTA_KEYS):return None
+    return {k:after[k]-before[k] for k in MONITOR_DELTA_KEYS}
+
+
 def summarize_monitor(arms):
     out={}
     for arm,rows in arms.items():
@@ -370,6 +386,15 @@ def summarize_monitor(arms):
         out[arm]={"valid_snapshots":sum(x is not None for x in snapshots),
                   **{key:metric([x[key] if x is not None else None for x in snapshots],len(rows))
                      for key in MONITOR_COUNTS}}
+        if any("monitor_telemetry_before" in row for row in rows):
+            before=[monitor_snapshot(row,"monitor_telemetry_before") for row in rows]
+            deltas=[monitor_delta(row) for row in rows]
+            out[arm]["prelaunch_total_leases"]=metric(
+                [x["total_leases"] if x is not None else None for x in before],len(rows))
+            out[arm]["observed_monitor_delta"]={
+                "valid_snapshots":sum(x is not None for x in deltas),
+                **{k:metric([x[k] if x is not None else None for x in deltas],len(rows))
+                   for k in MONITOR_DELTA_KEYS}}
     return out
 
 

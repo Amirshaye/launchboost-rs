@@ -114,8 +114,11 @@ as verified reuse or a comparative result.
   can include the small gap between the preparation sample and request plus
   the post-readiness counter sampling delay.
 - `monitor_telemetry_by_arm` optionally shows sanitized local dashboard
-  counters observed *after* the readiness clock and counter snapshot:
-  total leases, render-guarded samples and delay/scan metrics. These are
+  counters refreshed synchronously before the matched settling deadline and
+  after the readiness clock and counter snapshot: total leases,
+  render-guarded samples and delay/scan metrics. It also shows the prelaunch
+  total leases and valid monotonic deltas between those observations; the
+  interval includes settling/sampling overhead, not solely the launch. These are
   **monitor-wide**, not evidence that the measured target was boosted.
   Missing/unsupported dashboard snapshots remain unknown. No captions,
   filenames or private history are exported. Explicit invalid worker

@@ -187,6 +187,22 @@ class StartupAnalyzer(unittest.TestCase):
             self.assertEqual(group["pressure_setup_status"],"invalid")
             self.assertEqual(group["comparisons"]["off_vs_on"],{"status":"unknown_invalid_pressure_setup"})
 
+    def test_monitor_deltas_refuse_missing_reset_or_stopped_snapshots(self):
+        before=dict.fromkeys(analyzer.MONITOR_COUNTS,0)
+        before.update(running=True,uptime_s=5,total_leases=2,foreground_leases=1,cpu_samples=20,busy_samples=18)
+        after=dict(before,uptime_s=9,total_leases=4,cpu_samples=35,busy_samples=29)
+        row=sample(0,"on",100,monitor_telemetry_before=before,monitor_telemetry=after)
+        out=analyzer.analyze(dict(rows=[row]))["groups"][0]["monitor_telemetry_by_arm"]["on"]
+        self.assertEqual(out["prelaunch_total_leases"]["median"],2)
+        self.assertEqual(out["observed_monitor_delta"]["total_leases"]["median"],2)
+        self.assertEqual(out["observed_monitor_delta"]["cpu_samples"]["median"],15)
+        for malformed in (dict(after,total_leases=1),dict(after,uptime_s=4),
+                          dict(after,running=False),dict(after,cpu_samples=1)):
+            changed=dict(row,monitor_telemetry=malformed)
+            out=analyzer.analyze(dict(rows=[changed]))["groups"][0]["monitor_telemetry_by_arm"]["on"]
+            self.assertEqual(out["observed_monitor_delta"]["valid_snapshots"],0)
+            self.assertIsNone(out["observed_monitor_delta"]["total_leases"]["median"])
+
     def test_pilot_never_claims_paired_savings(self):
         r=analyzer.analyze(dict(status="pilot",rows=[sample(0,"off"),sample(0,"candidate",50)]))
         self.assertEqual(r["evidence_status"],"diagnostic_pilot_only")

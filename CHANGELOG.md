@@ -5,9 +5,12 @@
 See the [draft release notes](docs/release-notes/v0.3.1-draft.md).
 No stable release is claimed.
 
-- Local Adobe Boost: optional post-readiness, sanitized monitor-wide
+- Local Adobe Boost: optional pre- and post-readiness, sanitized monitor-wide
   dashboard counters (leases, render guard, delays) to distinguish activity
-  from sampled target priority. Analyzer keeps them separate and rejects
+  from sampled target priority. Use a synchronous bounded refresh; analyzer
+  retains prelaunch lease counts and monotonic observation deltas separately
+  (not exact launch-time events). Native GUI smoke verifies telemetry.
+  Analyzer rejects
   explicitly invalid worker priority/settling evidence.
 - Local Adobe Boost: create competing workers before opening the dashboard,
   then match their settling age across OFF/released/candidate arms. Workers

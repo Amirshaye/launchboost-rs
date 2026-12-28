@@ -288,6 +288,14 @@ try:
     assert len(result)==1 and "Live monitor: running" in result[0] and "Maximum sample gap" in result[0]
     assert "Choose an application" in result[0]
     capture(hwnd,pathlib.Path("gui-telemetry-preview.bmp"))
+    telemetry_probe=Probe()
+    first=telemetry_probe.dashboard_telemetry(p)
+    assert first and first["running"],"native bounded telemetry refresh failed"
+    time.sleep(.25)
+    second=telemetry_probe.dashboard_telemetry(p)
+    assert second and second["running"] and second["uptime_s"]>=first["uptime_s"]
+    assert second["cpu_samples"]>=first["cpu_samples"],"native monitor counters regressed"
+    print("Native bounded monitor telemetry snapshots passed.",flush=True)
 
     assert move(hwnd,x+5,y+5,w-10,h-10,True)
     assert frame()==(x+5,y+5,w-10,h-10)
