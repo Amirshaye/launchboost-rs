@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch,MagicMock
 
 tools=Path(__file__).resolve().parents[1]/"tools"
 sys.path.insert(0,str(tools))
@@ -19,6 +20,20 @@ class ComparisonTest(unittest.TestCase):
             self.assertEqual(len(set(rows)),6)
             for i in range(3):
                 self.assertEqual(Counter(row[i] for row in rows),{k:2*blocks for k in bench.MODES})
+    def test_pressure_worker_lifetime_is_explicit_and_bounded(self):
+        for invalid in (0,-1,361,True,180.0):
+            with self.assertRaises(ValueError):
+                with bench.pressure(0,Path("."),invalid):pass
+        with bench.pressure(0,Path("."),360) as workers:
+            self.assertEqual(workers,[])
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(bench.subprocess,"Popen",return_value=MagicMock()) as spawn, patch.object(bench.time,"sleep"):
+                with bench.pressure(1,Path(root),360) as workers:
+                    self.assertEqual(len(workers),1)
+                    self.assertEqual(spawn.call_args.args[0][-1],"360")
+                self.assertTrue((Path(root)/"stop").is_file())
+                workers[0].wait.assert_called_once_with(timeout=15)
     def test_system_counters_fail_closed(self):
         self.assertEqual(bench.system_cpu_pct((100,100),(125,200)),75)
         self.assertIsNone(bench.system_cpu_pct((100,100),(99,200)))

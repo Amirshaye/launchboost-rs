@@ -30,7 +30,9 @@ No stable release is claimed.
   unchanged PID-sequence shortcut to avoid rebuilding membership sets,
   first same-host matched comparison under artificial CPU load saved
   3.34% median vs its immediate predecessor and used 30.2% less monitor CPU
-  time/sec; idle median -0.23%. Repeat with more pairs before accepting.
+  time/sec; idle median -0.23%. First 12-triple replication reached all launch trials but the bounded
+  pressure fixture expired before resident observations completed. Fix the
+  explicit test worker lifetime for two blocks, then repeat before accepting.
   This is synthetic CPU exit, not an Adobe speedup. Retain the
   50 ms contention scan cadence. Reject missing/reset or over-delayed
   individual process CPU samples even inside two-second probation. Stop lease

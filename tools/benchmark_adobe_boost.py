@@ -272,19 +272,24 @@ def dashboard(probe,path):
             p.wait(timeout=15)
 
 @contextmanager
-def pressure(count,root):
+def pressure(count,root,worker_lifetime_seconds=180):
+    # Every test-owned worker has a bounded independent lifetime, even if
+    # the controller crashes. Longer synthetic matched runs need a longer
+    # but still explicit cap; ordinary Adobe per-trial pressure remains 180s.
+    if type(worker_lifetime_seconds) is not int or not 1<=worker_lifetime_seconds<=360:
+        raise ValueError("Pressure worker lifetime must be 1..360 seconds")
     if count==0:
         yield []
         return
     stop=root/"stop"; workers=[]
     code="""import pathlib,sys,time,zlib
-stop=pathlib.Path(sys.argv[1]); deadline=time.monotonic()+180
+stop=pathlib.Path(sys.argv[1]); deadline=time.monotonic()+int(sys.argv[2])
 data=bytes(1024*1024)
 while time.monotonic()<deadline and not stop.exists(): zlib.compress(data,6)
 """
     try:
         for _ in range(count):
-            workers.append(subprocess.Popen([sys.executable,"-c",code,str(stop)],creationflags=NORMAL))
+            workers.append(subprocess.Popen([sys.executable,"-c",code,str(stop),str(worker_lifetime_seconds)],creationflags=NORMAL))
         time.sleep(.8)
         yield workers
     finally:

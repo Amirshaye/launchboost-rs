@@ -20,6 +20,14 @@ from benchmark_synthetic import trial,WORK
 
 ARMS=("off","original","candidate")
 
+def pressure_worker_lifetime(blocks):
+    if type(blocks) is not int or blocks not in (1,2):
+        raise ValueError("One or two matched blocks required")
+    # Two matched blocks keep the same preconditioned pressure throughout
+    # all 36 loaded launches plus the separate resident observations.
+    return 360 if blocks==2 else 180
+
+
 def summary(rows,pairs_expected):
     groups={}
     for row in rows:
@@ -113,7 +121,8 @@ def main():
     report=dict(method="fixed external zlib CPU workload to successful exit, not window or Adobe readiness",
                 gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=len(orders),status="in_progress",
                 pressure_state="preconditioned by separate first-loaded transition",transition_probes=[],rows=[],
-                resident_overhead=[],extra_settle_before_trial_ms=args.settle_before_trial_ms)
+                resident_overhead=[],extra_settle_before_trial_ms=args.settle_before_trial_ms,
+                worker_lifetime_seconds=pressure_worker_lifetime(args.blocks))
     probe=Probe();probe.normalize_controller()
     try:
         start=time.perf_counter()
@@ -123,7 +132,7 @@ def main():
         report["loops"]=loops
         for count in (0,min(os.cpu_count() or 1,4)):
             root=args.output/f"pressure-{count}";root.mkdir()
-            with pressure(count,root) as workers:
+            with pressure(count,root,report["worker_lifetime_seconds"]) as workers:
                 if count:
                     row=trial(probe,loops,None,workers)
                     row.update(workers=count,mode="off",kind="first-loaded-transition")
@@ -155,8 +164,8 @@ def main():
         if args.overhead_seconds:report["resident_overhead_summary"]=overhead_summary(report["resident_overhead"])
         report["status"]="complete"
         print(json.dumps(report["summary"],indent=2))
-    except BaseException:
-        report["status"]="incomplete";raise
+    except BaseException as exc:
+        report["status"]="incomplete";report["failure_type"]=type(exc).__name__;raise
     finally:
         report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
 if __name__=="__main__":main()

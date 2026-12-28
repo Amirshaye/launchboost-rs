@@ -5,6 +5,8 @@ on:
       - experiment/v031-adobe-proxy-telemetry
     paths:
       - .github/workflows/compare-monitor-cadence.yml
+      - tools/benchmark_synthetic_compare.py
+      - tools/benchmark_adobe_boost.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,19 +24,25 @@ jobs:
           ref: 16be3f5f35786effa17b8ca9ff081907e4e5bfbe
           path: before
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b40a7199c10c0975ead0455d41aad70ea7957838
+          path: trial
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: cargo build --release --locked --manifest-path before/Cargo.toml
-      - run: cargo build --release --locked --manifest-path candidate/Cargo.toml
+      - run: cargo build --release --locked --manifest-path trial/Cargo.toml
       - name: Confirm exact predecessor and compare same-host binary builds
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if ((git -C before rev-parse HEAD).Trim() -ne '16be3f5f35786effa17b8ca9ff081907e4e5bfbe') { throw 'Predecessor identity mismatch' }
+          if ((git -C trial rev-parse HEAD).Trim() -ne 'b40a7199c10c0975ead0455d41aad70ea7957838') { throw 'Trial identity mismatch' }
           $before = (Get-Item before/target/release/launchboost-gui.exe).FullName
-          $after = (Get-Item candidate/target/release/launchboost-gui.exe).FullName
+          $after = (Get-Item trial/target/release/launchboost-gui.exe).FullName
           $sha = (Get-FileHash $before -Algorithm SHA256).Hash.ToLowerInvariant()
           python candidate/tools/benchmark_synthetic_compare.py --original $before --candidate $after --original-sha256 $sha --output snapshot-reuse-comparison --blocks 2 --overhead-seconds 10 --settle-before-trial-ms 1500
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
