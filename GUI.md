@@ -78,8 +78,9 @@ history or guessed performance. No applications start automatically.
 
 ### Smart Standby (experimental)
 
-Select a trusted installed executable, open Cache options and choose **Smart
-Standby: start selected app now**. Confirm the ordinary start. Select a peak
+Select a trusted installed executable, open the top **Standby** menu and
+choose **Start selected app now**. The same actions are also available under
+Cache options. Confirm the ordinary start. Select a peak
 RAM estimate (2–16 GiB); admission checks both available physical memory and
 commit, preserving at least 2 GiB and 20% physical RAM. It does not enforce a
 working-set limit. Standby starts without launch arguments, never starts at
@@ -112,8 +113,8 @@ traffic, or proof of a causal bottleneck. Use Copy for the shown summary.
 ### Smart Cache (experimental)
 
 Start the selected trusted app with Smart Standby, wait for the app to become
-usable, then explicitly select **Smart Cache: learn mapped modules from
-standby** and confirm its installation folder. This captures currently mapped
+usable, then open the top **Smart Cache** menu and explicitly select
+**Learn mapped modules from standby** and confirm its installation folder. This captures currently mapped
 module files in that folder, not startup critical-path evidence. Choose **warm
 once when idle** to arm a single opt-in read, for at most five minutes waiting
 and 5 seconds / 32 MiB reading. It requires a 60-second idle input gap, low CPU

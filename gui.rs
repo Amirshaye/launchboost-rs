@@ -172,7 +172,7 @@ mod win {
     const ID_ADAPTIVE:usize=110;
 
     #[derive(Clone,Copy)]
-    struct Controls { live:Handle,footer_status:Handle,heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle,cache_options:Handle }
+    struct Controls { live:Handle,footer_status:Handle,heading:Handle,subtitle:Handle,path:Handle,browse:Handle,measure:Handle,warm:Handle,prepare:Handle,exit:Handle,cwd:Handle,arguments:Handle,timeout:Handle,result:Handle,calibrate:Handle,next:Handle,finish:Handle,progress:Handle,save:Handle,profile_path:Handle,profile_pick:Handle,adaptive:Handle,chart:Handle,clear:Handle,cache_options:Handle,standby_nav:Handle,smart_cache_nav:Handle }
     #[derive(Clone,Copy)]
     struct Placement { handle:Handle,rect:(i32,i32,i32,i32),heading:bool }
     enum CacheWork{
@@ -264,16 +264,17 @@ mod win {
             let guard=s.borrow();let state=guard.as_ref()?;
             let active=state.calibration.is_some();
             let next=state.calibration.as_ref().and_then(GuidedCalibration::next_action);
-            Some((state.controls,state.worker.is_some()||(state.standby_worker.is_some()&&!state.standby_armed),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone(),state.learning,state.standby_armed))
+            Some((state.controls,state.worker.is_some()||(state.standby_worker.is_some()&&!state.standby_armed),state.selected.is_some(),active,next,state.calibration.as_ref().and_then(GuidedCalibration::decision).is_some(),state.profile.clone(),state.preparation.clone(),state.learning,state.standby_armed,state.cache_worker.is_some()))
         });
-        if let Some((c,busy,has_path,active,next,complete,profile,preparation,learning,standby_armed))=data {
-            text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else if standby_armed{"●  STANDBY ARMED"}else{"●  ENGINE READY"});
+        if let Some((c,busy,has_path,active,next,complete,profile,preparation,learning,standby_armed,cache_running))=data {
+            text(c.footer_status,if busy{"●  ENGINE RUNNING"}else if active{"●  CALIBRATION"}else if standby_armed{"●  STANDBY ARMED"}else if cache_running{"●  SMART CACHE WORK"}else{"●  ENGINE READY"});
             enable(c.browse,!busy&&!active);enable(c.exit,!busy&&!active);
             for h in [c.cwd,c.arguments,c.timeout]{enable(h,!busy&&!active);}
             for h in [c.measure,c.warm,c.prepare,c.calibrate] {enable(h,!busy&&has_path&&!active);}
             enable(c.next,!busy&&next.is_some());
             enable(c.finish,!busy&&active);enable(c.save,!busy&&complete);
             enable(c.clear,!busy&&!active);enable(c.cache_options,!busy&&!active);
+            enable(c.standby_nav,!busy&&!active);enable(c.smart_cache_nav,!busy&&!active);
             let cache_label=if preparation.assets.is_empty()&&!preparation.neighbors&&preparation.budget_mib==64&&preparation.warm_ms==1500{"Cache options".to_owned()}else{format!("Cache: {} files",preparation.assets.len())};text(c.cache_options,&cache_label);enable(c.profile_pick,!busy&&has_path&&!active);enable(c.adaptive,!busy&&has_path&&!active&&(profile.is_some()||learning));
             if let Some(path)=profile{selected_text(c.profile_path,&path);}else{text(c.profile_path,if learning{"Auto Learn: enabled"}else{"No saved profile selected"});}
             text(c.finish,if active&&next.is_none(){"Finish"}else{"Cancel"});
@@ -422,7 +423,9 @@ mod win {
         let input:Vec<u16>="C:\\Folder with spaces\0asset one.bin\0asset two.dll\0\0".encode_utf16().collect();
         assert_eq!(selected_assets_buffer(&input).unwrap(),vec![PathBuf::from(r"C:\Folder with spaces\asset one.bin"),PathBuf::from(r"C:\Folder with spaces\asset two.dll")]);
     }
-    fn cache_options_menu(hwnd:Handle){
+    #[derive(Clone,Copy,PartialEq,Eq)]
+    enum MenuView{All,Standby,SmartCache}
+    fn cache_options_menu(hwnd:Handle,view:MenuView){
         let state=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&(st.standby_worker.is_none()||st.standby_armed)&&st.calibration.is_none())
             .map(|st|(st.controls,st.preparation.clone(),st.learning,st.standby_estimate,st.smart_profile.is_some(),st.cache_worker.is_some(),st.selected.is_some(),st.standby_armed)));
         let Some((c,p,learning,standby_estimate,has_smart,cache_running,has_path,standby_armed))=state else{return};
@@ -430,17 +433,20 @@ mod win {
         let item=|target:Handle,label:&str,id:usize,checked:bool,disabled:bool|unsafe{
             AppendMenuW(target,(if checked{8}else{0})|(if disabled{1}else{0}),id,wide(label).as_ptr())
         };
-        let section=|label:&str|->Option<Handle>{
+        let section=|label:&str,kind:MenuView|->Option<Handle>{
+            if view!=MenuView::All{return (view==kind).then_some(menu);}
             let child=unsafe{CreatePopupMenu()};if child==0{return None}
             if unsafe{AppendMenuW(menu,0x10,child as usize,wide(label).as_ptr())}==0 {
                 unsafe{DestroyMenu(child);}return None;
             }
             Some(child)
         };
-        item(menu,"Auto Learn: local evidence + session launch suggestions",231,learning,false);
-        item(menu,"Performance history for selected app",256,false,!has_path);
-        let suggestions=if learning{LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.suggestions()).unwrap_or_default())}else{vec![]};
-        if let Some(recent)=section("Observed foreground launches (session only)"){
+        if view==MenuView::All{
+            item(menu,"Auto Learn: local evidence + session launch suggestions",231,learning,false);
+            item(menu,"Performance history for selected app",256,false,!has_path);
+        }
+        let suggestions=if learning&&view==MenuView::All{LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.suggestions()).unwrap_or_default())}else{vec![]};
+        if let Some(recent)=section("Observed foreground launches (session only)",MenuView::All){
             if suggestions.is_empty(){item(recent,if learning{"No new foreground launches observed"}else{"Enable Auto Learn first"},299,false,true);}
             for (i,suggestion) in suggestions.iter().enumerate(){
                 let name=suggestion.executable.file_name().map(|n|n.to_string_lossy()).unwrap_or_default();
@@ -448,7 +454,7 @@ mod win {
                 item(recent,&format!("{} · {} observed",label.replace('&',"&&"),suggestion.observed_launches),300+i,false,false);
             }
         }
-        if let Some(cache)=section("Cache preparation settings"){
+        if let Some(cache)=section("Cache preparation settings",MenuView::All){
             item(cache,"Add selected application files…",201,false,!has_path);
             item(cache,"Review selected files…",202,false,!has_path||p.assets.is_empty());
             item(cache,"Clear selected files (not from disk)",203,false,!has_path||p.assets.is_empty());
@@ -459,7 +465,7 @@ mod win {
             for (i,v) in [500,1500,5000].into_iter().enumerate(){item(cache,&format!("Preparation time limit: {v} ms"),220+i,p.warm_ms==v,!has_path);}
             item(cache,"Reset cache options",230,false,!has_path);
         }
-        if let Some(standby)=section("Smart Standby"){
+        if let Some(standby)=section("Smart Standby",MenuView::Standby){
             item(standby,"Start selected app now…",240,false,!has_path||cache_running||standby_armed);
             item(standby,"Start once at next safe idle window…",243,false,!has_path||cache_running||standby_armed);
             item(standby,"Start additional selected standby now…",260,false,!has_path||cache_running||standby_armed);
@@ -472,7 +478,7 @@ mod win {
             item(standby,"Detach all tracked apps (leave them open)",262,false,standby_armed||cache_running);
             for (i,v) in [2,4,8,16].into_iter().enumerate(){item(standby,&format!("Peak RAM estimate: {v} GiB"),244+i,standby_estimate==v,false);}
         }
-        if let Some(cache)=section("Smart Cache"){
+        if let Some(cache)=section("Smart Cache",MenuView::SmartCache){
             item(cache,"Learn mapped modules from standby…",250,false,!has_path||cache_running||standby_armed);
             item(cache,"Learn a short module series from standby…",258,false,!has_path||cache_running||standby_armed);
             item(cache,"Warm once when idle (up to 5 min)",251,false,cache_running||!has_smart||standby_armed);
@@ -483,7 +489,8 @@ mod win {
             item(cache,"Load matching local profile…",255,false,!has_path||cache_running||standby_armed);
         }
         let mut rect=Rect{left:0,top:0,right:0,bottom:0};
-        if unsafe{GetWindowRect(c.cache_options,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
+        let anchor=match view{MenuView::All=>c.cache_options,MenuView::Standby=>c.standby_nav,MenuView::SmartCache=>c.smart_cache_nav};
+        if unsafe{GetWindowRect(anchor,&mut rect)}==0{unsafe{DestroyMenu(menu);}return}
         let choice=unsafe{TrackPopupMenu(menu,0x0100|0x0080,rect.left,rect.bottom,0,hwnd,null())};
         unsafe{DestroyMenu(menu);}
         if choice==0{return}
@@ -822,10 +829,11 @@ mod win {
             })
         }else{return};
         STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=Some(rx);st.cache_cancel=Some(cancel);});
+        refresh_controls();
         text(c.result,if choice==250||choice==258{"Smart Cache: observing selected installation modules…"}else if choice==255{"Smart Cache: verifying the selected local profile…"}else{"Smart Cache armed once. You can continue working; it waits for an idle/low-load window, or cancel from Cache options."});
         if let Err(e)=thread::Builder::new().name("launchboost-smart-cache".into()).spawn(move||{let _=tx.send(work());}){
             STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=None;st.cache_cancel=None;});
-            text(c.result,&format!("Smart Cache worker could not start: {e}"));
+            refresh_controls();text(c.result,&format!("Smart Cache worker could not start: {e}"));
         }
     }
     fn poll_smart_cache(){
@@ -847,7 +855,7 @@ mod win {
             // Do not replace an in-progress calibration/launch result.
             if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){None}else{Some((st.controls,message))}
         });
-        if let Some((c,message))=done{text(c.result,&message);}
+        if let Some((c,message))=done{refresh_controls();text(c.result,&message);}
     }
     fn current_calibration_identity()->Option<u64>{
         let info=STATE.with(|s|{let guard=s.borrow();let st=guard.as_ref()?; st.calibration.as_ref()?;Some((st.controls,st.selected.clone()?,st.calibration_window))});
@@ -1469,14 +1477,16 @@ mod win {
                     }
                     119=>switch_live(),
                     118=>performance_history(),
-                    id @ 115..=117=>{
+                    115=>cache_options_menu(hwnd,MenuView::Standby),
+                    117=>cache_options_menu(hwnd,MenuView::SmartCache),
+                    116=>{
                         // Navigate by focus only. No shortcut launches a target.
                         let target=STATE.with(|s|{
                             let guard=s.borrow();let st=guard.as_ref()?;let c=st.controls;
-                            Some(if st.worker.is_some() || id==118 {c.result}
+                            Some(if st.worker.is_some() {c.result}
                                 else if let Some(cal)=&st.calibration {if cal.next_action().is_some(){c.next}else{c.save}}
                                 else if st.selected.is_none(){c.browse}
-                                else {match id {116=>c.calibrate,117=>c.profile_pick,_=>c.browse}})
+                                else {c.calibrate})
                         });
                         if let Some(h)=target{unsafe{SetFocus(h);}}
                     }
@@ -1495,7 +1505,7 @@ mod win {
                             }
                         }
                     }
-                    ID_CACHE_OPTIONS=>cache_options_menu(hwnd),
+                    ID_CACHE_OPTIONS=>cache_options_menu(hwnd,MenuView::All),
                     ID_MODE=>{let changed=STATE.with(|s|{let mut g=s.borrow_mut();let st=g.as_mut()?;if st.worker.is_some()||st.standby_worker.is_some()||st.calibration.is_some(){return None}
                         if st.exit_mode{st.exit_mode=false;st.responsive_mode=false;}else if st.responsive_mode{st.exit_mode=true;st.responsive_mode=false;}else{st.responsive_mode=true;}
                         Some((st.controls.exit,st.exit_mode,st.responsive_mode))});if let Some((h,exit,responsive))=changed{text(h,if exit{"Mode: process exit"}else if responsive{"Mode: responsive window"}else{"Mode: first visible window"});refresh_series_context();}},
@@ -1609,18 +1619,18 @@ mod win {
         let result=l.child("EDIT","Select an application to begin. No app is started automatically.",WS_TABSTOP|0x0800|0x0004|0x0040|0x00200000,(42,575,1096,116),ID_RESULT,false);
         let footer=l.child("STATIC","Time includes cache preparation. Close the target manually between trials.",0,(28,716,870,20),0,false);
         let footer_status=l.child("STATIC","●  LOCAL ENGINE  /  NO INJECTION",0,(902,716,250,20),0,false);
-        let profiler=l.child("BUTTON","Profiler",WS_TABSTOP|11,(624,23,80,36),115,false);
-        let calibration=l.child("BUTTON","Calibration",WS_TABSTOP|11,(708,23,102,36),116,false);
-        let policies=l.child("BUTTON","Policies",WS_TABSTOP|11,(814,23,82,36),117,false);
-        let telemetry=l.child("BUTTON","Telemetry",WS_TABSTOP|11,(900,23,100,36),118,false);
+        let standby_nav=l.child("BUTTON","Standby",WS_TABSTOP|11,(624,23,80,36),115,false);
+        let calibration=l.child("BUTTON","Calibration",WS_TABSTOP|11,(708,23,98,36),116,false);
+        let smart_cache_nav=l.child("BUTTON","Smart Cache",WS_TABSTOP|11,(810,23,100,36),117,false);
+        let telemetry=l.child("BUTTON","Telemetry",WS_TABSTOP|11,(914,23,86,36),118,false);
         let minimize=l.child("BUTTON","Minimize",WS_TABSTOP|11,(1020,19,46,44),ID_MIN,false);
         let maximize=l.child("BUTTON","Maximize",WS_TABSTOP|11,(1070,19,46,44),ID_MAX,false);
         let close=l.child("BUTTON","Close",WS_TABSTOP|11,(1120,19,46,44),ID_CLOSE,false);
-        let children=[minimize,maximize,close,profiler,calibration,policies,telemetry,heading,subtitle,live,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
+        let children=[minimize,maximize,close,standby_nav,calibration,smart_cache_nav,telemetry,heading,subtitle,live,label,cache_options,path,browse,cwd_label,cwd,args_label,arguments,exit,timeout_label,timeout,measure,warm,prepare,calibration_label,progress,calibrate,next,finish,save,profile_label,profile_path,profile_pick,adaptive,label_result,result,footer,footer_status,chart,copy,clear];
         if children.contains(&0)||((self_test.is_some()||guided_test||guided_full_test)&&!layout_fits(hwnd,&children)){
             unsafe{DestroyWindow(hwnd);if font!=0{DeleteObject(font);}if title_font!=0{DeleteObject(title_font);}}return 1
         }
-        let c=Controls{live,footer_status,heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear,cache_options};
+        let c=Controls{live,footer_status,heading,subtitle,path,browse,measure,warm,prepare,exit,cwd,arguments,timeout,result,calibrate,next,finish,progress,save,profile_path,profile_pick,adaptive,chart,clear,cache_options,standby_nav,smart_cache_nav};
         let mut hc=HighContrast{size:size_of::<HighContrast>() as u32,flags:0,scheme:null_mut()};
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
@@ -1644,7 +1654,7 @@ mod win {
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);SetFocus(browse);}
         update_result_scroll(result);
         if layout_test{
-            let buttons=[live,profiler,calibration,policies,telemetry,browse,cache_options,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
+            let buttons=[live,standby_nav,calibration,smart_cache_nav,telemetry,browse,cache_options,exit,measure,warm,prepare,calibrate,next,finish,save,profile_pick,adaptive,copy,clear];
             let normal_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
             unsafe{ShowWindow(hwnd,3);UpdateWindow(hwnd);}
             let max_ok=layout_fits(hwnd,&children)&&button_labels_fit(&buttons);
@@ -1765,14 +1775,15 @@ mod win {
                 refresh_controls();
                 text(c.timeout,"0");
                 unsafe{SendMessageW(c.calibrate,BM_CLICK,0,0);}
-                let invalid_ok=unsafe{IsWindowEnabled(c.next)}==0&&get_text(c.result).contains("1 and 600 seconds");
+                let invalid_ok=unsafe{IsWindowEnabled(c.next)}==0&&get_text(c.result).contains("1 and 600 seconds")
+                    &&get_text(c.standby_nav)=="Standby"&&get_text(c.smart_cache_nav)=="Smart Cache";
                 text(c.timeout,"90");text(c.arguments,r#"--fixture "two words""#);
                 if let Some(parent)=test_path.as_ref().and_then(|p|p.parent()){selected_text(c.cwd,&parent.to_path_buf());}
                 unsafe{SendMessageW(c.calibrate,BM_CLICK,0,0);}
-                let active_ok=invalid_ok&&[c.cwd,c.arguments,c.timeout,c.cache_options].iter().all(|h|unsafe{IsWindowEnabled(*h)}==0)&&unsafe{IsWindowEnabled(c.next)}!=0&&unsafe{IsWindowEnabled(c.browse)}==0
+                let active_ok=invalid_ok&&[c.cwd,c.arguments,c.timeout,c.cache_options,c.standby_nav,c.smart_cache_nav].iter().all(|h|unsafe{IsWindowEnabled(*h)}==0)&&unsafe{IsWindowEnabled(c.next)}!=0&&unsafe{IsWindowEnabled(c.browse)}==0
                     &&get_text(c.progress).contains("0 / 8");
                 unsafe{SendMessageW(c.finish,BM_CLICK,0,0);}
-                let cancelled_ok=[c.cwd,c.arguments,c.timeout,c.cache_options].iter().all(|h|unsafe{IsWindowEnabled(*h)}!=0)&&unsafe{IsWindowEnabled(c.next)}==0&&unsafe{IsWindowEnabled(c.browse)}!=0
+                let cancelled_ok=[c.cwd,c.arguments,c.timeout,c.cache_options,c.standby_nav,c.smart_cache_nav].iter().all(|h|unsafe{IsWindowEnabled(*h)}!=0)&&unsafe{IsWindowEnabled(c.next)}==0&&unsafe{IsWindowEnabled(c.browse)}!=0
                     &&get_text(c.result).contains("No policy was created");
                 unsafe{PostQuitMessage(if active_ok&&cancelled_ok{0}else{1});}
             }else{unsafe{PostQuitMessage(1);}}

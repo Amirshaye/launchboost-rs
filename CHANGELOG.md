@@ -2,6 +2,8 @@
 
 ## 0.3.1-rc.1 (development candidate)
 
+- Replace duplicate header focus shortcuts with direct Standby and Smart Cache menus. Disable them during active calibration/measurement; preserve the existing advanced Cache options menu.
+
 - Avoid renderer-name classification on the intervening 50 ms launch scans; keep classification only on the existing 500 ms guard cadence and expose the count. Skip new candidate collection when admissions are disallowed, while preserving the launch scan frequency and fail-closed behavior.
 
 - Add user-click-only switching to an already-open, exact owned standby window, including ordinary minimized-window restoration, unique window and foreground checks. No process start or speed claim; Windows can deny the request.
