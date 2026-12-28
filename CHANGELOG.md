@@ -9,6 +9,9 @@ No stable release is claimed.
   existing destinations and malformed decision flags.
 - Benchmarks: bound whole-system pre-intervention CPU observations, and stop
   unequal-load Adobe Boost/Smart Cache comparisons before the next intervention.
+- Smart Cache learning: retain and recheck the original tracking handle,
+  preventing an exited standby process from authorizing a replacement PID.
+  Refresh dashboard RAM/commit after tracked growth counters.
 - Smart Standby: up to three explicitly approved apps, growth-reserved
   physical and commit admission, refresh all tracked growth and system memory
   after the final duplicate-start preflight, exact tracked selection, promotion after

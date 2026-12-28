@@ -770,17 +770,12 @@ mod win {
             let prompt=format!("Observe currently mapped application modules from the exact selected standby process, only inside this installation folder?\r\n\r\n{}\r\n\r\n{} This is a private in-memory profile, not a startup critical-path trace. No files or processes will be modified.",root.display(),if series{"Four bounded snapshots, first-observed order."}else{"Single module snapshot."});
             if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Learn Smart Cache?").as_ptr(),0x124)}!=6{return;}
             Box::new(move||{
-                use launchboost::standby::StandbyStatus::*;
-                let status={
+                let observed={
                     let mut tracked=standby.lock().map_err(|_|"Standby unavailable.".to_owned())?;
-                    if !tracked.activate_tracking(&exe).map_err(|e|e.to_string())?{return Err("Selected executable is not tracked. Start it explicitly in Smart Standby first.".into());}
-                    tracked.observe().map_err(|e|e.to_string())?
+                    tracked.observe_tracked_modules(&root,&exe,if series{4}else{1},||flag.load(Ordering::Relaxed))
+                        .map_err(|e|e.to_string())?
                 };
-                let pid=match status {Started{pid}|AlreadyRunning{pid}=>pid,_=>return Err("Start the selected app with Smart Standby and wait until it is ready, then learn.".into())};
                 if flag.load(Ordering::Relaxed){return Ok(CacheWork::Stopped("Smart Cache learning cancelled.".into()));}
-                let observed=if series{
-                    launchboost::smart_cache::observe_module_series(&root,&exe,pid,4,||flag.load(Ordering::Relaxed))
-                }else{launchboost::smart_cache::observe_modules(&root,&exe,pid)}.map_err(|e|e.to_string())?;
                 let profile=launchboost::smart_cache::learn(&root,&exe,&observed).map_err(|e|e.to_string())?;
                 Ok(CacheWork::Learned{exe,root,profile})
             })
@@ -1768,10 +1763,10 @@ mod win {
                     Err(e)=>return Err(e.to_string()),
                 };
                 thread::sleep(Duration::from_millis(100));
-                let observed=smart_cache::observe_modules(root,exe,pid).map_err(|e|e.to_string())?;
-                let series=smart_cache::observe_module_series(root,exe,pid,3,||false).map_err(|e|e.to_string())?;
+                let observed=standby.observe_tracked_modules(root,exe,1,||false).map_err(|e|e.to_string())?;
+                let series=standby.observe_tracked_modules(root,exe,3,||false).map_err(|e|e.to_string())?;
                 if series.is_empty(){return Err("empty module series".into());}
-                if smart_cache::observe_module_series(root,exe,pid,3,||true).is_ok(){return Err("cancelled series was accepted".into());}
+                if standby.observe_tracked_modules(root,exe,3,||true).is_ok(){return Err("cancelled series was accepted".into());}
                 let profile=smart_cache::learn(root,exe,&observed).map_err(|e|e.to_string())?;
                 if profile.file_count()==0{return Err("empty module profile".into());}
                 let cancel=smart_cache::prepare_cancellable(&profile,root,1024,Duration::from_secs(1),||true).map_err(|e|e.to_string())?;
@@ -1826,6 +1821,9 @@ mod win {
                         match standby.observe().map_err(|e|e.to_string())?{
                             StandbyStatus::Exited{code:Some(0),..}=>{
                                 if std::fs::read_to_string(&done).map_err(|e|e.to_string())?.trim()!="done"{return Err("fixture completion marker missing".into());}
+                                if standby.observe_tracked_modules(root,&target,1,||false).is_ok(){
+                                    return Err("exited tracked process accepted as module evidence".into());
+                                }
                                 standby.detach_tracking();
                                 // Detaching active must promote a remaining
                                 // tracked process, not leave an empty active slot.

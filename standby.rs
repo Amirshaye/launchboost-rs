@@ -172,6 +172,24 @@ impl fmt::Display for StandbyError {
 
 impl std::error::Error for StandbyError {}
 
+// Keep the original tracking handle alive across a PID-based, bounded
+// observer. A successful snapshot of a reused PID (even the same executable)
+// cannot become learning evidence if the original process has exited.
+#[cfg(any(windows,test))]
+fn observe_while_tracked<T>(mut status:impl FnMut()->io::Result<StandbyStatus>,
+                            observe:impl FnOnce(u32)->io::Result<T>)->io::Result<T>{
+    let active=|state|match state{
+        StandbyStatus::Started{pid}|StandbyStatus::AlreadyRunning{pid}=>Some(pid),
+        _=>None,
+    };
+    let pid=active(status()?).ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"no active same-session tracked process"))?;
+    let result=observe(pid)?;
+    if active(status()?)!=Some(pid){
+        return Err(io::Error::new(io::ErrorKind::InvalidData,"original tracked process exited or changed during module observation"));
+    }
+    Ok(result)
+}
+
 /// Independent benchmark preflight. Checks an exact local executable without
 /// tracking, launching, closing or modifying any process. Unknown is an error,
 /// never evidence of a closed target.
@@ -325,13 +343,36 @@ impl Standby {
         }
         #[cfg(not(windows))] {Err(StandbyError::UnsupportedPlatform)}
     }
+    /// Observe module paths only for the selected, already tracked process.
+    /// Hold its original process handle throughout the bounded observation,
+    /// and recheck liveness before accepting the result. No launch or close.
+    pub fn observe_tracked_modules(&mut self,root:&Path,exe:&Path,samples:usize,mut cancelled:impl FnMut()->bool)
+        ->Result<Vec<std::path::PathBuf>,StandbyError>{
+        if cancelled(){return Err(StandbyError::Cancelled);}
+        #[cfg(windows)] {
+            if !self.activate_tracking(exe)?{
+                return Err(StandbyError::InvalidSelection("selected application is not tracked"));
+            }
+            let t=self.tracked.as_mut().ok_or(StandbyError::InvalidSelection("no tracked process"))?;
+            let result=observe_while_tracked(||t.status(),|pid|{
+                if cancelled(){return Err(io::Error::new(io::ErrorKind::Interrupted,"module observation cancelled"));}
+                if samples==1{crate::smart_cache::observe_modules(root,exe,pid)}
+                else{crate::smart_cache::observe_module_series(root,exe,pid,samples,&mut cancelled)}
+            }).map_err(StandbyError::Probe)?;
+            if cancelled(){return Err(StandbyError::Cancelled);}
+            Ok(result)
+        }
+        #[cfg(not(windows))] {let _=(root,exe,samples);Err(StandbyError::UnsupportedPlatform)}
+    }
     /// Read system memory and optional exact owned process counters only.
     /// Memory pressure is advisory: never evict, close or suspend an app.
     pub fn resources(&mut self)->Result<ResourceObservation,StandbyError>{
         #[cfg(windows)] {
-            let memory=native::snapshot_memory().map_err(StandbyError::Probe)?;
             let process=self.tracked.as_mut().and_then(native::Tracked::metrics);
             let growth=self.tracked_list()?.iter().map(|t|t.remaining_estimate_bytes).sum::<u64>();
+            // Available RAM/commit must be observed after refreshing tracked
+            // growth, not before a potentially slow process-counter scan.
+            let memory=native::snapshot_memory().map_err(StandbyError::Probe)?;
             Ok(ResourceObservation{memory,process,reserve_at_risk:reserve_with_growth_at_risk(memory,growth)})
         }
         #[cfg(not(windows))] {Err(StandbyError::UnsupportedPlatform)}
@@ -861,6 +902,21 @@ mod tests {
         assert!(matches!(standby.start_cancellable(Path::new("not-a-real-executable"),MemoryPolicy::default(),||true),Err(StandbyError::Cancelled)));
         assert_eq!(standby.observe().unwrap(),StandbyStatus::Idle);
     }
+    #[test]
+    fn module_observations_require_the_original_tracked_process_after_read(){
+        let alive=StandbyStatus::Started{pid:42};
+        let same=observe_while_tracked(||Ok(alive),|pid|Ok(pid)).unwrap();
+        assert_eq!(same,42);
+        for final_state in [StandbyStatus::Exited{pid:42,code:Some(0)},StandbyStatus::Idle,
+                            StandbyStatus::Started{pid:43},StandbyStatus::ExistingOtherSession{pid:42}]{
+            let mut states=[alive,final_state].into_iter();
+            assert!(observe_while_tracked(||Ok(states.next().unwrap()),|pid|Ok(pid)).is_err());
+        }
+        assert!(observe_while_tracked(||Ok(StandbyStatus::ExistingOtherSession{pid:42}),|_|->io::Result<()>{panic!("must not observe a different session")}).is_err());
+        let mut standby=Standby::default();
+        assert!(matches!(standby.observe_tracked_modules(Path::new("x"),Path::new("y"),1,||true),Err(StandbyError::Cancelled)));
+    }
+
     #[test]
     fn idle_and_detach_have_no_launch_side_effect() {
         let mut standby = Standby::default();

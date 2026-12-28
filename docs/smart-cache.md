@@ -90,7 +90,7 @@ same approved local installation and count limits. The sample series expires
 after four seconds (cooperative OS calls), fails on process exit or incomplete
 enumeration, and does not launch/close an app. This is observation of mapped
 modules during the sampled interval, not proof of startup-critical I/O.
-Profile remains private and existing profile files are never overwritten.
+The dashboard also retains the original Standby tracking handle before and after the observation; a reused PID cannot qualify if that original process exited. Profile remains private and existing profile files are never overwritten.
 
 Use `check-for <installation> <executable> <private-profile>` to verify exact
 match, approved root, bounded input and module metadata without warming or
