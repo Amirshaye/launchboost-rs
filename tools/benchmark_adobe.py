@@ -84,6 +84,7 @@ class Windows:
         self.proc_callback=C.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
         self.u.EnumWindows.argtypes=[self.proc_callback,W.LPARAM]
         self.u.IsWindowVisible.argtypes=[W.HWND]
+        self.u.IsWindowVisible.restype=W.BOOL
         self.u.IsIconic.argtypes=[W.HWND]
         self.u.IsIconic.restype=W.BOOL
         self.u.IsWindowEnabled.argtypes=[W.HWND]
@@ -95,6 +96,7 @@ class Windows:
         self.u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)]
         self.u.GetWindowRect.restype=W.BOOL
         self.u.GetWindowThreadProcessId.argtypes=[W.HWND,C.POINTER(W.DWORD)]
+        self.u.GetWindowThreadProcessId.restype=W.DWORD
         self.u.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,C.c_int]
         self.u.GetWindowTextW.argtypes=[W.HWND,W.LPWSTR,C.c_int]
         self.u.SendMessageTimeoutW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM,W.UINT,W.UINT,C.POINTER(C.c_size_t)]
@@ -135,7 +137,21 @@ class Windows:
 
     def responsive(self, hwnd):
         out=C.c_size_t(0)
-        return bool(self.u.SendMessageTimeoutW(hwnd,0,0,0,2,100,C.byref(out)))
+        # SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT: a disappearing owner is
+        # not a successful responsiveness sample.
+        return bool(self.u.SendMessageTimeoutW(hwnd,0,0,0,0x22,100,C.byref(out)))
+
+    def window_thread(self,hwnd,pid):
+        owner=W.DWORD()
+        thread=self.u.GetWindowThreadProcessId(hwnd,C.byref(owner))
+        return thread if thread and owner.value==pid else None
+
+    def eligible_responsive(self,hwnd,pid):
+        thread=self.window_thread(hwnd,pid)
+        if not thread or not self.u.IsWindowVisible(hwnd) or not eligible_window_shape(self.window_shape(hwnd)):
+            return False
+        return (self.responsive(hwnd) and self.window_thread(hwnd,pid)==thread
+                and bool(self.u.IsWindowVisible(hwnd)) and eligible_window_shape(self.window_shape(hwnd)))
 
     def window_shape(self,hwnd):
         """Reject tool, disabled, minimized and owned windows, even if titled."""
@@ -150,22 +166,28 @@ class Windows:
 
     def document_ready_window(self,p,marker):
         hwnd=unique_document_window(self.windows(p.pid),marker)
-        if not hwnd or not eligible_window_shape(self.window_shape(hwnd)):
-            return None
-        return hwnd if self.responsive(hwnd) else None
+        return hwnd if hwnd and self.eligible_responsive(hwnd,p.pid) else None
 
-    def ready(self,p,marker,deadline,observe=None):
+    def wait_stable_window(self,p,deadline,probe,observe=None):
+        """Stable readiness must be observed before the deadline, on the live child."""
         stable=None
         while time.monotonic()<deadline:
             if p.poll() is not None:
-                raise RuntimeError("Original Photoshop process exited before readiness.")
+                raise RuntimeError("Original application process exited before readiness.")
             if observe is not None: observe(p)
-            found=self.document_ready_window(p,marker)
+            found=probe()
             now=time.monotonic()
+            if now>=deadline:
+                break
+            if p.poll() is not None:
+                raise RuntimeError("Original application exited during the readiness probe.")
             stable,confirmed=readiness_sample(stable,found,now)
             if confirmed:return found
-            time.sleep(.025)
-        raise TimeoutError("No stable responsive Photoshop document window before deadline.")
+            time.sleep(min(.025,max(0,deadline-now)))
+        raise TimeoutError("No stable responsive application window before deadline.")
+
+    def ready(self,p,marker,deadline,observe=None):
+        return self.wait_stable_window(p,deadline,lambda:self.document_ready_window(p,marker),observe)
 
     def memory(self,p):
         class Counters(C.Structure):

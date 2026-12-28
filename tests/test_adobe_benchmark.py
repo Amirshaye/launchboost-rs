@@ -98,9 +98,13 @@ class AdobeBenchmark(unittest.TestCase):
 
     def test_document_gate_refuses_noninteractive_match(self):
         class Probe(adobe.Windows):
-            def __init__(self):self.shape=dict(enabled=True,minimized=False,owned=False,tool=False,width=1000,height=800)
+            def __init__(self):
+                self.shape=dict(enabled=True,minimized=False,owned=False,tool=False,width=1000,height=800)
+                self.u=type("User32",(),{"IsWindowVisible":lambda self,hwnd:True})()
+                self.thread=9
             def windows(self,_):return [(7,"Photoshop","LB_TEST.png")]
             def window_shape(self,_):return self.shape
+            def window_thread(self,hwnd,pid):return self.thread
             def responsive(self,_):return True
         class Target:pid=42
         probe=Probe()
@@ -109,3 +113,37 @@ class AdobeBenchmark(unittest.TestCase):
             old=probe.shape[key];probe.shape[key]=value
             self.assertIsNone(probe.document_ready_window(Target(),"lb_test"))
             probe.shape[key]=old
+
+
+    def test_owner_change_during_message_is_not_ready(self):
+        class Probe(adobe.Windows):
+            def __init__(self):
+                self.thread=9
+                self.u=type("User32",(),{"IsWindowVisible":lambda self,hwnd:True})()
+            def window_thread(self,hwnd,pid):return self.thread
+            def window_shape(self,_):return dict(enabled=True,minimized=False,owned=False,tool=False,width=1000,height=800)
+            def responsive(self,_):
+                self.thread=10
+                return True
+        self.assertFalse(Probe().eligible_responsive(7,42))
+
+    def test_deadline_and_child_liveness_checked_after_probe(self):
+        class Probe(adobe.Windows):
+            def __init__(self):pass
+        class Target:
+            returncode=None
+            def poll(self):return self.returncode
+        for outcome in ("valid","deadline","exit"):
+            clock=[0.0]
+            target=Target()
+            def sample():
+                clock[0]+=.09
+                if outcome=="exit" and clock[0]>.2:target.returncode=0
+                return 7
+            def sleep(seconds):clock[0]+=seconds
+            with patch.object(adobe.time,"monotonic",side_effect=lambda:clock[0]),patch.object(adobe.time,"sleep",side_effect=sleep):
+                if outcome=="deadline":
+                    with self.assertRaises(TimeoutError):Probe().wait_stable_window(target,.30,sample)
+                elif outcome=="exit":
+                    with self.assertRaises(RuntimeError):Probe().wait_stable_window(target,1,sample)
+                else:self.assertEqual(Probe().wait_stable_window(target,1,sample),7)

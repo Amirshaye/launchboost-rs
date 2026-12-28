@@ -19,8 +19,8 @@ import subprocess
 import sys
 import time
 
-from benchmark_adobe import (Windows, png, running, sha256_file, readiness_sample,
-                             eligible_window_shape, other_adobe_running, require_no_creative_apps)
+from benchmark_adobe import (Windows, png, running, sha256_file,
+                             other_adobe_running, require_no_creative_apps)
 
 MODES=("off","original","candidate")
 NORMAL=0x20
@@ -184,8 +184,7 @@ class Probe(Windows):
         result=[]
         for hwnd,cls,title in self.windows(p.pid):
             if not proxy_window_title(title,cls,expected):continue
-            if not eligible_window_shape(self.window_shape(hwnd)):continue
-            if self.responsive(hwnd):result.append(hwnd)
+            if self.eligible_responsive(hwnd,p.pid):result.append(hwnd)
         return result
 
     def failure_snapshot(self,p,expected,document):
@@ -202,15 +201,10 @@ class Probe(Windows):
         return result
 
     def ready_proxy(self,p,expected,deadline,observe=None):
-        stable=None
-        while time.monotonic()<deadline:
-            if p.poll() is not None:raise RuntimeError("Owned Adobe executable exited before readiness.")
-            if observe:observe(p)
+        def unique_proxy():
             windows=self.proxy_windows(p,expected)
-            stable,confirmed=readiness_sample(stable,windows[0] if len(windows)==1 else None,time.monotonic())
-            if confirmed:return windows[0]
-            time.sleep(.025)
-        raise TimeoutError("No unique stable responsive application window; not a document-ready measurement.")
+            return windows[0] if len(windows)==1 else None
+        return self.wait_stable_window(p,deadline,unique_proxy,observe)
 
     def close_proxy(self,p,hwnd,expected):
         if p.poll() is not None:raise RuntimeError("Adobe exited before ordinary close; trial not complete.")

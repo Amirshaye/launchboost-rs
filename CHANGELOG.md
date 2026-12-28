@@ -53,6 +53,8 @@ No stable release is claimed.
   Effects/Premiere responsive-window proxies remain distinct. Generic Rust
   readiness refuses disabled/dialog/tool windows, revalidates the owning thread
   after WM_NULL, and checks child liveness before recording readiness.
+  The local Photoshop/After Effects/Premiere probes now apply equivalent
+  before/after ownership, interaction shape, process liveness and deadline checks.
 - Startup Analyzer: reject impossible all-in totals, including preparation,
   and suppress paired savings if a declared comparison arm is incomplete. All six benchmark
   producers declare fixed expected arm rosters; missing entire arms or invalid
