@@ -91,6 +91,12 @@ mod win {
         fn DrawFocusRect(dc:Handle,rect:*const Rect)->i32;
         fn InvalidateRect(hwnd:Handle,rect:*const Rect,erase:i32)->i32;
     }
+    #[link(name="comctl32")]
+    extern "system" {
+        fn SetWindowSubclass(hwnd:Handle,proc:extern "system" fn(Handle,u32,usize,isize,usize,usize)->isize,id:usize,data:usize)->i32;
+        fn RemoveWindowSubclass(hwnd:Handle,proc:extern "system" fn(Handle,u32,usize,isize,usize,usize)->isize,id:usize)->i32;
+        fn DefSubclassProc(hwnd:Handle,msg:u32,wp:usize,lp:isize)->isize;
+    }
     #[link(name="kernel32")]
     extern "system" { fn GetModuleHandleW(name:*const u16)->Handle; fn LocalFree(mem:Handle)->Handle; }
     #[link(name="dwmapi")]
@@ -1283,6 +1289,28 @@ mod win {
         }
         if item.state&16!=0 {unsafe{DrawFocusRect(dc,r);}}
     }
+    // Native BUTTON supplies mouse, keyboard and accessibility behavior.
+    // For client printing explicitly use the same caption painter as
+    // WM_DRAWITEM: the stock button print path can paint a white rectangle
+    // instead of forwarding its owner draw when PrintWindow captures it.
+    extern "system" fn caption_subclass(hwnd:Handle,msg:u32,wp:usize,lp:isize,id:usize,_data:usize)->isize{
+        const WM_PRINT:u32=0x0317;
+        const WM_PRINTCLIENT:u32=0x0318;
+        const WM_NCDESTROY:u32=0x0082;
+        if msg==WM_NCDESTROY {
+            unsafe{RemoveWindowSubclass(hwnd,caption_subclass,id);}
+        }else if (msg==WM_PRINTCLIENT || (msg==WM_PRINT && lp&4!=0)) && wp!=0 {
+            let mut rect=Rect{left:0,top:0,right:0,bottom:0};
+            if unsafe{GetClientRect(hwnd,&mut rect)}!=0 {
+                let state=unsafe{SendMessageW(hwnd,0x00f2,0,0)}; // BM_GETSTATE
+                let item=DrawItem{ctl_type:4,ctl_id:id as u32,item_id:0,action:1,
+                    state:(if state&4!=0{1}else{0})|(if state&8!=0{16}else{0}),
+                    hwnd,dc:wp as Handle,rect,data:0};
+                if draw_item(&item){return 0}
+            }
+        }
+        unsafe{DefSubclassProc(hwnd,msg,wp,lp)}
+    }
     fn draw_item(item:&DrawItem)->bool{
         // Non-chart control paint must not allocate/clone calibration data
         // or target paths, especially for frequently repainted live/caption
@@ -1681,6 +1709,16 @@ mod win {
         let high_contrast=unsafe{SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)}==0 || hc.flags&1!=0;
         let brush=if high_contrast{0}else{unsafe{CreateSolidBrush(DARK)}};
         STATE.with(|s|*s.borrow_mut()=Some(State{controls:c,selected:None,profile:if args.len()==3&&args[0]=="--self-test-profile"{Some(PathBuf::from(&args[2]))}else{None},worker:None,calibration:None,calibration_window:true,learning:guided_learning,worker_learning:None,standby:Arc::new(Mutex::new(launchboost::standby::Standby::default())),standby_worker:None,standby_estimate:4,standby_armed:false,standby_cancel:None,smart_profile:None,cache_worker:None,cache_cancel:None,guided_test_marker:guided_marker,guided_preview,self_test,asset_test,test_start:Instant::now(),header_brush:brush,branded:!high_contrast&&brush!=0,dpi,font,title_font,texture:if high_contrast{Vec::new()}else{glass::texture()},series:Vec::new(),exit_mode:false,responsive_mode:responsive_test,placements:l.placements.into_inner(),client:(glass::WIDTH*dpi/96,glass::HEIGHT*dpi/96),preparation:PreparationOptions::default(),series_context:None,series_stale:false}));
+        // A system caption remains a fully accessible native button; only
+        // its explicit print path is overridden. Fail initialization if the
+        // subclass cannot be installed rather than silently ship a mixed UI.
+        for (handle,id) in [(minimize,ID_MIN),(maximize,ID_MAX),(close,ID_CLOSE)] {
+            if unsafe{SetWindowSubclass(handle,caption_subclass,id,0)}==0 {
+                unsafe{DestroyWindow(hwnd);}
+                STATE.with(|s|if let Some(st)=s.borrow_mut().take(){unsafe{if st.font!=0{DeleteObject(st.font);}if st.title_font!=0{DeleteObject(st.title_font);}if st.header_brush!=0{DeleteObject(st.header_brush);}}});
+                return 1
+            }
+        }
         if !high_contrast {
             let dark:i32=1;
             let no_border:u32=0xffff_fffe;

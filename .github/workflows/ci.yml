@@ -25,6 +25,13 @@ jobs:
       - name: Native GUI self-test
         if: runner.os == 'Windows'
         run: python gui_smoke.py target/release/launchboost-gui.exe
+      - name: Preserve failed native GUI captures
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-native-gui-captures
+          path: gui-*-preview.bmp
+          if-no-files-found: ignore
       - name: Windows benchmark
         if: runner.os == 'Windows'
         run: |

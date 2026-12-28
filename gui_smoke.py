@@ -72,6 +72,9 @@ def capture(hwnd,path):
         def rgb_at(x,y):
             i=(h-1-y)*w*4+x*4
             return raw[i:i+3]
+        with path.open("xb") as f:
+            f.write(struct.pack("<2sIHHI",b"BM",14+C.sizeof(Header)+len(raw),0,0,14+C.sizeof(Header)))
+            f.write(bytes(hdr));f.write(raw)
         # The branded header is dark; a mostly white caption rectangle
         # indicates a missed owner draw rather than a hovered close button.
         # High-contrast/system-light rendering is intentionally exempt.
@@ -83,10 +86,7 @@ def capture(hwnd,path):
                             for y in range(max(0,cr.top-rc.top+2),min(h,cr.bottom-rc.top-2),2)
                             for x in range(max(0,cr.left-rc.left+2),min(w,cr.right-rc.left-2),2)]
                     if pixels:
-                        assert sum(min(px)>230 for px in pixels)<len(pixels)*.8,"unpainted caption control"
-        with path.open("xb") as f:
-            f.write(struct.pack("<2sIHHI",b"BM",14+C.sizeof(Header)+len(raw),0,0,14+C.sizeof(Header)))
-            f.write(bytes(hdr));f.write(raw)
+                        assert sum(min(px)>230 for px in pixels)<len(pixels)*.8, f"unpainted caption control {ident} in {path.name}"
     finally:
         if old:select(mem,old)
         if bitmap:delete_bitmap(bitmap)
