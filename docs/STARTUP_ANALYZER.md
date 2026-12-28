@@ -329,3 +329,12 @@ The next run is unloaded preflight-only, not a full comparison; a bounded
 diagnostic of the owned fixture's own window class, title, dimensions,
 and status is retained on a failed readiness observation.
 Never substitute an arbitrary visible/splash window for document readiness.
+
+### Pre-launch pressure comparability
+
+For reports with per-trial `prelaunch_system_cpu_pct`, the analyzer recomputes
+within-pair CPU-load spread from the raw rows. Missing/invalid samples or more
+than 15 percentage points between arms invalidate savings, even if a stored
+summary says the comparison succeeded. Older reports without these samples
+are marked `not_observed`, not presumed load-balanced. This is a conservative
+comparison-quality gate, not evidence that all system conditions were equal.

@@ -193,6 +193,25 @@ class StartupAnalyzer(unittest.TestCase):
         self.assertIsNone(off["trials_observed_above_normal"])
         self.assertEqual(off["target_above_normal_sample_ratio"]["samples"], 0)
 
+    def test_prelaunch_load_gate_recomputed_from_raw_rows(self):
+        rows=[sample(0,"off",100,prelaunch_system_cpu_pct=75),
+              sample(0,"original",90,prelaunch_system_cpu_pct=90),
+              sample(0,"candidate",50,prelaunch_system_cpu_pct=82)]
+        def analyze(raw):
+            return analyzer.analyze(dict(status="complete",pairs=1,rows=raw,
+                prelaunch_load_balance={"status":"within_limit","max_spread_pp":0}))
+        group=analyze(rows)["groups"][0]
+        self.assertEqual(group["prelaunch_load_balance"]["max_spread_pp"],15)
+        self.assertEqual(group["comparisons"]["off_vs_candidate"]["median_paired_saving_pct"],50)
+        self.assertEqual(group["observations_by_arm"]["original"]["prelaunch_system_cpu_pct"]["median"],90)
+        for val in (59,91,None,True,float("nan"),101):
+            changed=[*rows[:-1],{**rows[-1],"prelaunch_system_cpu_pct":val}]
+            result=analyze(changed);group=result["groups"][0]
+            self.assertEqual(result["evidence_status"],"partial_or_invalid_measurements")
+            self.assertTrue(all(v=={"status":"unknown_unbalanced_or_missing_prelaunch_cpu"} for v in group["comparisons"].values()))
+        old=[{k:v for k,v in row.items() if k!="prelaunch_system_cpu_pct"} for row in rows]
+        self.assertEqual(analyze(old)["groups"][0]["prelaunch_load_balance"],{"status":"not_observed"})
+
     def test_top_level_pressure_preserved_and_invalid_cpu_omitted(self):
         report = analyzer.analyze(dict(pressure="low", rows=[
             sample(0, "off", system_cpu_pct=-1), sample(0, "candidate", system_cpu_pct=True)

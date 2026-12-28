@@ -15,6 +15,7 @@ MAX_ROWS = 10000
 MAX_GROUPS = 256
 MAX_TIMELINE_SAMPLES = 480
 MAX_OBSERVED_GAP_MS = 750.0
+MAX_PRELAUNCH_SPREAD_PP = 15.0
 # Bounds keep derived ratios/sums finite, including for hostile JSON input.
 MAX_MS = 3_600_000
 MAX_COUNTER = 1_000_000_000_000
@@ -311,6 +312,8 @@ def summarize_observations(arms):
                 boosted.append(above)
                 ratios.append(above / samples if samples else None)
         observations[arm] = {
+            "prelaunch_system_cpu_pct": metric([number(row.get("prelaunch_system_cpu_pct"), 0, 100)
+                                                for row in rows], total),
             "system_cpu_pct": metric([number(row.get("system_cpu_pct"), 0, 100)
                                       for row in rows], total),
             "priority_samples": metric(counts, total),
@@ -401,6 +404,25 @@ def summarize_timelines(arms, clock):
     return result
 
 
+def observed_prelaunch_balance(rows):
+    # Recompute from raw per-trial samples: never accept a prepared summary
+    # or assume that equal intended worker counts mean equal CPU load.
+    if not any("prelaunch_system_cpu_pct" in row for row in rows):
+        return {"status": "not_observed"}
+    grouped = {}
+    for row in rows:
+        ident = pair_id(row.get("pair"))
+        observed = number(row.get("prelaunch_system_cpu_pct"), 0, 100)
+        if ident is None or observed is None:
+            return {"status": "missing_or_invalid", "limit_pp": MAX_PRELAUNCH_SPREAD_PP}
+        grouped.setdefault(ident, []).append(observed)
+    if not grouped or any(len(values) < 2 for values in grouped.values()):
+        return {"status": "incomplete_pairs", "limit_pp": MAX_PRELAUNCH_SPREAD_PP}
+    spread = max(max(values) - min(values) for values in grouped.values())
+    return {"status": "within_limit" if spread <= MAX_PRELAUNCH_SPREAD_PP else "unbalanced",
+            "max_spread_pp": round(spread, 6), "limit_pp": MAX_PRELAUNCH_SPREAD_PP}
+
+
 def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_status, pressure):
     arms = {}
     phases = {}
@@ -444,6 +466,10 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
     if comparisons and not complete_arms:
         comparisons = {key: {"status": "unknown_incomplete_or_invalid_pairs"}
                        for key in comparisons}
+    load_balance = observed_prelaunch_balance(rows)
+    if comparisons and complete_arms and load_balance["status"] not in ("not_observed", "within_limit"):
+        comparisons = {key: {"status": "unknown_unbalanced_or_missing_prelaunch_cpu"}
+                       for key in comparisons}
     if unknown or unclosed or parent_status in ("in_progress", "incomplete", "failed", "cancelled") or group_status in ("in_progress", "incomplete", "failed", "cancelled"):
         # Full-run provenance matters: a fully matched subset of an
         # interrupted run is still not a complete comparative experiment.
@@ -459,6 +485,7 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
         "readiness_event": event if event in ("application-window","photoshop-document") else "not_declared",
         "source_status": group_status,
         "pressure_level": pressure,
+        "prelaunch_load_balance": load_balance,
         "rows": len(rows),
         "unknown_or_conflicting_arm_rows": unknown,
         "declared_pairs": declared_pairs,
