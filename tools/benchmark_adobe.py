@@ -27,13 +27,16 @@ def png(path, rgb):
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 256, 256, 8, 2, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
-def summary(rows):
-    if any(r.get("mode") not in ("normal","standby") for r in rows):
+def summary(rows, expected_pairs=None):
+    if any(r.get("mode") not in ("normal","standby") or
+           ("closed_normally" in r and r["closed_normally"] is not True) for r in rows):
         raise ValueError("Invalid trial mode")
     groups = {name:[r for r in rows if r["mode"]==name] for name in ("normal","standby")}
     normal, standby = groups["normal"], groups["standby"]
     a_ids=[r["pair"] for r in normal];b_ids=[r["pair"] for r in standby]
-    if not normal or not standby or a_ids!=b_ids or len(set(a_ids))!=len(a_ids):
+    if (not normal or not standby or a_ids!=b_ids or len(set(a_ids))!=len(a_ids)
+        or any(type(i) is not int or i<0 for i in a_ids)
+        or (expected_pairs is not None and set(a_ids)!=set(range(expected_pairs)))):
         raise ValueError("Incomplete, duplicate or unmatched measurement pairs")
     def valid(value,minimum):
         return type(value) in (int,float) and minimum<=value<=3_600_000 and math.isfinite(value)
@@ -176,22 +179,26 @@ class Windows:
 
     def close_owned(self,p,marker):
         if p.poll() is not None:
-            return
+            raise RuntimeError("Owned Photoshop exited before close; trial not complete.")
         hwnd=self.document_ready_window(p,marker)
         if not hwnd:
             raise RuntimeError("No unique responsive synthetic test document; leaving Photoshop open for inspection.")
         owner=W.DWORD()
-        if p.poll() is not None:return
+        if p.poll() is not None:raise RuntimeError("Owned Photoshop exited before close; trial not complete.")
         if not self.u.GetWindowThreadProcessId(hwnd,C.byref(owner)) or owner.value!=p.pid:
             raise RuntimeError("Synthetic window identity changed; no close was requested.")
         if not self.u.PostMessageW(hwnd,0x10,0,0):
             raise OSError("Unable to request ordinary window close")
         try:
-            p.wait(timeout=45)
+            if p.wait(timeout=45)!=0:
+                raise RuntimeError("Photoshop exited with a nonzero status; trial not complete.")
         except subprocess.TimeoutExpired as e:
             raise RuntimeError("Photoshop did not close normally; no forced terminate.") from e
 
-def running(exe):
+CREATIVE_IMAGES = ("photoshop.exe", "afterfx.exe", "adobe premiere pro.exe",
+                   "adobe media encoder.exe", "adobe audition.exe", "illustrator.exe")
+
+def running_any(exes, exclude_pid=None):
     """Fail closed on a process enumeration error, without tasklist/WMI.
 
     A snapshot avoids launching another utility during CPU-saturated trials.
@@ -199,6 +206,8 @@ def running(exe):
     """
     if os.name!="nt":
         raise RuntimeError("Run on Windows.")
+    names = {Path(exe).name.casefold() for exe in exes}
+    if not names:raise ValueError("Supply at least one exact process name")
     class Entry(C.Structure):
         _fields_=[("size",W.DWORD),("usage",W.DWORD),("pid",W.DWORD),("heap",C.c_size_t),
                   ("module",W.DWORD),("threads",W.DWORD),("parent",W.DWORD),("priority",W.LONG),
@@ -214,12 +223,26 @@ def running(exe):
         e=Entry();e.size=C.sizeof(e)
         if not k.Process32FirstW(h,C.byref(e)):raise OSError("Process snapshot unavailable")
         while True:
-            if e.name.casefold()==exe.name.casefold():return True
+            if e.pid!=exclude_pid and e.name.casefold() in names:return True
             if not k.Process32NextW(h,C.byref(e)):
                 if C.get_last_error()!=18:raise OSError("Incomplete process snapshot")
                 return False
     finally:
         k.CloseHandle(h)
+
+def running(exe):
+    return running_any((exe,))
+
+def other_adobe_running(exclude_pid=None):
+    """Check all known creative editors using one fail-closed snapshot."""
+    return running_any(CREATIVE_IMAGES, exclude_pid=exclude_pid)
+
+def require_no_creative_apps(exclude_pid=None):
+    # This narrows the check-to-spawn race. It is not an OS-atomic reservation;
+    # all readiness and close actions still verify the exact owned PID.
+    names = (*CREATIVE_IMAGES, "launchboost-gui.exe")
+    if running_any(names, exclude_pid=exclude_pid):
+        raise RuntimeError("Unexpected editor or dashboard; no test launch requested.")
 
 def sha256_file(path):
     h=hashlib.sha256()
@@ -237,7 +260,7 @@ def main():
     exe=args.exe.resolve(strict=True)
     if os.name!="nt" or exe.name.casefold()!="photoshop.exe" or not exe.is_file():
         raise SystemExit("Supply an installed Photoshop.exe on Windows.")
-    if running(exe) or running(Path("launchboost-gui.exe")):
+    if other_adobe_running() or running(Path("launchboost-gui.exe")):
         raise SystemExit("Close Photoshop and LaunchBoost first; pre-existing processes are never touched.")
     args.output.mkdir(parents=True,exist_ok=False)
     win=Windows()
@@ -252,13 +275,14 @@ def main():
         root=args.output/"synthetic"; root.mkdir()
         for pair,first in enumerate(order):
             for mode in (first,"normal" if first=="standby" else "standby"):
-                if running(exe) or running(Path("launchboost-gui.exe")):
+                if other_adobe_running() or running(Path("launchboost-gui.exe")):
                     raise RuntimeError("Photoshop or dashboard is already running before trial.")
                 files=[root/f"LB_probe_{pair}_{mode}_{kind}.png" for kind in ("prepare","request")]
                 png(files[0],(10,30,80)); png(files[1],(80,30,10))
                 def launch(file):
                     return subprocess.Popen([str(exe),str(file.resolve())],cwd=exe.parent,
                                             creationflags=subprocess.NORMAL_PRIORITY_CLASS)
+                require_no_creative_apps()
                 start=time.perf_counter()
                 p=launch(files[0] if mode=="standby" else files[1])
                 prep=0; private=working=None; pre_counters=None
@@ -269,6 +293,11 @@ def main():
                     prep=ready
                     pre_counters=win.counters(p)
                     private,working=win.memory(p)
+                    if p.poll() is not None:
+                        raise RuntimeError("Prepared Photoshop exited; no reuse request was sent.")
+                    require_no_creative_apps(exclude_pid=p.pid)
+                    if p.poll() is not None:
+                        raise RuntimeError("Prepared Photoshop exited; no reuse request was sent.")
                     start=time.perf_counter()
                     # Ordinary second invocation: no injection, remote threads,
                     # hiding, shortcut interception or undocumented Adobe flags.
@@ -290,11 +319,14 @@ def main():
                 row=dict(pair=pair,mode=mode,ready_ms=ready,prepare_ms=prep,
                          private_mib=private,working_set_mib=working,request_private_mib=ready_private,
                          request_working_set_mib=ready_working,first=mode==first,
-                         readiness_event="photoshop-document",process_counters=counters,prepare_counters=pre_counters)
+                         readiness_event="photoshop-document",process_counters=counters,prepare_counters=pre_counters,
+                         closed_normally=True)
                 report["rows"].append(row)
                 report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 print(json.dumps(row),flush=True)
                 time.sleep(1)
+        if sha256_file(exe)!=report["exe_sha256"]:
+            raise RuntimeError("Photoshop executable changed during measurement.")
         # Small diagnostic runs retain raw measurements, without publishing
         # a paired performance percentage. Eight or more pairs are still
         # descriptive, not a guarantee of cold-start improvement.
@@ -302,7 +334,7 @@ def main():
             report["status"]="pilot"
             print("Standby pilot complete; no comparative savings claim.")
         else:
-            report["summary"]=summary(report["rows"])
+            report["summary"]=summary(report["rows"],args.pairs)
             report["status"]="complete"
             print(json.dumps(report["summary"],indent=2))
     except BaseException as e:

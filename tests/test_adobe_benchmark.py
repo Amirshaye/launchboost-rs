@@ -1,7 +1,10 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import os
+import sys
 import unittest
+from unittest.mock import patch
 
 spec=importlib.util.spec_from_file_location("adobe",Path(__file__).resolve().parents[1]/"tools"/"benchmark_adobe.py")
 adobe=importlib.util.module_from_spec(spec); spec.loader.exec_module(adobe)
@@ -21,6 +24,52 @@ class AdobeBenchmark(unittest.TestCase):
         self.assertEqual(r["standby_max_observed_private_mib"],1024)
         for rows in ([normal,standby,normal,standby],[normal,dict(standby,prepare_ms=0)],[dict(normal,ready_ms=float("nan")),standby]):
             with self.assertRaises(ValueError):adobe.summary(rows)
+    def test_close_rejects_already_exited_process(self):
+        class Probe(adobe.Windows):
+            def __init__(self):pass
+        class Target:
+            def poll(self):return 0
+        with self.assertRaises(RuntimeError):Probe().close_owned(Target(),"synthetic")
+
+    def test_close_rejects_nonzero_exit_status(self):
+        class User32:
+            def GetWindowThreadProcessId(self,hwnd,owner):
+                owner._obj.value=42
+                return 1
+            def PostMessageW(self,*args):return 1
+        class Probe(adobe.Windows):
+            def __init__(self):self.u=User32()
+            def document_ready_window(self,*args):return 7
+        class Target:
+            pid=42
+            def poll(self):return None
+            def wait(self,timeout):return 5
+        with self.assertRaises(RuntimeError):Probe().close_owned(Target(),"synthetic")
+
+    @unittest.skipUnless(os.name=="nt","native multi-name process snapshot")
+    def test_native_snapshot_matches_expected_image_names(self):
+        self.assertTrue(adobe.running_any((Path(sys.executable), "lb_nonexistent_684f.exe")))
+        self.assertFalse(adobe.running_any(("lb_nonexistent_684f.exe","lb_nonexistent_eacb.exe")))
+
+    def test_launch_preflight_requires_all_creative_apps_closed(self):
+        with patch.object(adobe,"running_any",return_value=False) as scan:
+            adobe.require_no_creative_apps()
+            self.assertIn("launchboost-gui.exe",scan.call_args.args[0])
+            self.assertIn("adobe media encoder.exe",scan.call_args.args[0])
+            adobe.require_no_creative_apps(exclude_pid=42)
+            self.assertEqual(scan.call_args.kwargs["exclude_pid"],42)
+            self.assertIn("launchboost-gui.exe",scan.call_args.args[0])
+        with patch.object(adobe,"running_any",return_value=True):
+            with self.assertRaises(RuntimeError):adobe.require_no_creative_apps()
+
+    def test_standby_complete_count_and_explicit_close(self):
+        rows=[dict(pair=0,mode="normal",ready_ms=1000,prepare_ms=0,closed_normally=True),
+              dict(pair=0,mode="standby",ready_ms=100,prepare_ms=1000,closed_normally=True)]
+        self.assertEqual(adobe.summary(rows,1)["pairs"],1)
+        with self.assertRaises(ValueError):adobe.summary(rows,2)
+        rows[1]["closed_normally"]=False
+        with self.assertRaises(ValueError):adobe.summary(rows,1)
+
     def test_incomplete_pairs_refused(self):
         with self.assertRaises(ValueError):
             adobe.summary([dict(pair=0,mode="normal",ready_ms=100)])

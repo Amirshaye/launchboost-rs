@@ -53,6 +53,14 @@ class ComparisonTest(unittest.TestCase):
         with self.assertRaises(ValueError):bench.comparison_summary(rows[:-1],2)
         with self.assertRaises(ValueError):bench.comparison_summary(rows[:3],1)
 
+    def test_proxy_close_rejects_already_exited_process(self):
+        class Probe(bench.Probe):
+            def __init__(self):pass
+        class Target:
+            def poll(self):return 0
+        with self.assertRaises(RuntimeError):
+            Probe().close_proxy(Target(),123,"after effects")
+
     def test_sparse_timeline_keeps_missing_and_bounded_samples(self):
         class Probe:
             def counters(self,_):return {"cpu_ms":10,"read_mib":2}

@@ -16,7 +16,7 @@ import statistics
 import subprocess
 import time
 
-from benchmark_adobe import Windows,png,sha256_file,running
+from benchmark_adobe import Windows,png,sha256_file,running,require_no_creative_apps
 from benchmark_adobe_boost import other_adobe_running,NORMAL
 
 def preparation(data,expected_strategy="sequential",requested_mib=64):
@@ -129,6 +129,7 @@ def main():
             # Separate preparation/learning launch, explicitly excluded from
             # timing comparisons. Observe early startup only if possible.
             image=args.output/"LB_cache_learning.png";png(image,(20,40,60))
+            require_no_creative_apps()
             child=subprocess.Popen([str(exe),str(image.resolve())],cwd=exe.parent,creationflags=NORMAL)
             try:
                 subprocess.run([str(cache),"learn-series",str(root),str(exe),str(child.pid),str(profile),"4"],
@@ -173,7 +174,7 @@ def main():
                     raw=json.loads(output.stdout)
                     report["last_preparation_stop"]=raw.get("stop") if isinstance(raw,dict) and raw.get("stop") in ("Complete","Budget","Deadline","Busy","Stale","ReadError","Cancelled","NoBudget","Unsupported") else "unknown"
                     warm=preparation(raw,strategy,args.budget_mib)
-                    if other_adobe_running():raise RuntimeError("Unexpected Adobe process after preparation")
+                require_no_creative_apps()
                 start=time.perf_counter()
                 child=subprocess.Popen([str(exe),str(image.resolve())],cwd=exe.parent,creationflags=NORMAL)
                 win.ready(child,image.stem,time.monotonic()+120)

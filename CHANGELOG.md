@@ -32,6 +32,9 @@ No stable release is claimed.
   Effects/Premiere responsive-window proxies remain distinct.
 - Startup Analyzer: reject impossible all-in totals, including preparation,
   and suppress paired savings if a declared comparison arm is incomplete.
+- Local Adobe test safety: single-snapshot creative-app checks immediately
+  before a test launch, strict ordinary zero-status closure, standby
+  exact-process and complete-pair validation.
 - Diagnostic tooling: private opt-in named memory-mode WPR helper with
   mocked lifecycle tests; same-budget Photoshop cache-strategy comparison;
   separate real open-source graphics editor hosted test. No traced timing or

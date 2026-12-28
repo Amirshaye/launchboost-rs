@@ -16,6 +16,7 @@ import time
 
 from benchmark_adobe import png, running, sha256_file
 from benchmark_adobe_boost import Probe, app_readiness, other_adobe_running, NORMAL
+from benchmark_adobe import require_no_creative_apps
 
 # Fixed documented WPR profile. No arbitrary profile / provider input.
 PROFILE="GeneralProfile"
@@ -144,6 +145,7 @@ def main():
             if other_adobe_running() or running(Path("launchboost-gui.exe")):
                 raise RuntimeError("Unexpected editor or dashboard; no target launched")
             session.marker("LaunchBoost_Request")
+            require_no_creative_apps()
             start=time.perf_counter()
             child=subprocess.Popen([str(exe),str(image)] if document else [str(exe)],
                                    cwd=exe.parent,creationflags=NORMAL)

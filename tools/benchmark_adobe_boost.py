@@ -19,7 +19,8 @@ import subprocess
 import sys
 import time
 
-from benchmark_adobe import Windows, png, running, sha256_file, readiness_sample, eligible_window_shape
+from benchmark_adobe import (Windows, png, running, sha256_file, readiness_sample,
+                             eligible_window_shape, other_adobe_running, require_no_creative_apps)
 
 MODES=("off","original","candidate")
 NORMAL=0x20
@@ -40,13 +41,6 @@ def app_readiness(executable,mode):
 def proxy_window_title(title, cls, expected):
     title=title.casefold();cls=cls.casefold()
     return expected in title and "splash" not in title and "splash" not in cls and cls!="#32770"
-
-def other_adobe_running():
-    # Conservative preflight: do not benchmark while a known creative editor
-    # or media encoder is already open, even if it is not the selected one.
-    known=(*ADOBE_APPLICATIONS,"adobe media encoder.exe","adobe audition.exe","illustrator.exe")
-    return any(running(Path(name)) for name in known)
-
 
 def trial_order(blocks=1):
     if not 1<=blocks<=2:
@@ -196,13 +190,15 @@ class Probe(Windows):
         raise TimeoutError("No unique stable responsive application window; not a document-ready measurement.")
 
     def close_proxy(self,p,hwnd,expected):
-        if p.poll() is not None:return
+        if p.poll() is not None:raise RuntimeError("Adobe exited before ordinary close; trial not complete.")
         # Do not send close to an ambiguous, modal, changed, or old window.
         if self.proxy_windows(p,expected)!=[hwnd]:raise RuntimeError("Owned proxy window changed; leaving app open for inspection.")
-        owner=W.DWORD();self.u.GetWindowThreadProcessId(hwnd,C.byref(owner))
-        if owner.value!=p.pid or not self.u.PostMessageW(hwnd,0x10,0,0):
+        owner=W.DWORD()
+        if p.poll() is not None or not self.u.GetWindowThreadProcessId(hwnd,C.byref(owner)) or owner.value!=p.pid or not self.u.PostMessageW(hwnd,0x10,0,0):
             raise RuntimeError("Unable to request ordinary Adobe window close.")
-        try:p.wait(timeout=45)
+        try:
+            if p.wait(timeout=45)!=0:
+                raise RuntimeError("Adobe exited with a nonzero status; trial not complete.")
         except subprocess.TimeoutExpired as e:
             raise RuntimeError("Adobe app did not close normally; no process was terminated.") from e
 
@@ -333,6 +329,9 @@ def main():
                         raise RuntimeError("Pressure ended before launch.")
                     before_bg=sum(probe.counters(w)["cpu_ms"] for w in workers)
                     before_gui=probe.counters(gui)["cpu_ms"] if gui else None
+                    # Recheck after slow dashboard/worker setup, immediately
+                    # before the timed region. The test-owned dashboard is expected.
+                    require_no_creative_apps(exclude_pid=gui.pid if gui is not None else None)
                     row=dict(pair=pair,mode=mode,workers=args.workers,readiness_event=args.readiness,
                              prelaunch_system_cpu_pct=prelaunch_cpu,closed_normally=False)
                     report["rows"].append(row)
