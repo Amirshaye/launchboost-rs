@@ -31,13 +31,16 @@ with tempfile.TemporaryDirectory() as tmp:
         fixture_source=pathlib.Path(__file__).parent/"tests"/"fixtures"/"windows_window.rs"
         fixture=pathlib.Path(tmp)/"native-window.exe"
         subprocess.run(["rustc","--edition=2021",str(fixture_source),"-o",str(fixture)],check=True,timeout=60)
-        for mode,timeout,expected,code in (
-            ("visible","10000","first_visible_window",0),
-            ("hidden","10000","exited_before_ready",1),
-            ("delayed","100","timeout",1),
+        for mode,measure,timeout,expected,code in (
+            ("visible","window","10000","first_visible_window",0),
+            ("hidden","window","10000","exited_before_ready",1),
+            ("delayed","window","100","timeout",1),
+            ("responsive","responsive","10000","responsive_window",0),
+            ("disabled","responsive","10000","exited_before_ready",1),
+            ("tool","responsive","10000","exited_before_ready",1),
         ):
             marker=pathlib.Path(tmp)/f"{mode}-finished"
-            r=invoke(["--mode","window","--timeout-ms",timeout,"--",str(fixture),mode,str(marker)])
+            r=invoke(["--mode",measure,"--timeout-ms",timeout,"--",str(fixture),mode,str(marker)])
             data=json.loads(r.stdout)
             assert r.returncode==code and data["status"]==expected,(mode,r.stdout,r.stderr)
             if code==0:

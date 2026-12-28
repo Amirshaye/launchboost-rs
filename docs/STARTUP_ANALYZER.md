@@ -61,6 +61,12 @@ level through `pressure`, `pressure_level`, `load_level`, `condition`,
 only to separate groups, not copied into the exported report. A field that was
 not recorded is unknown, not zero.
 
+The generic Windows responsive-window proxy rejects disabled, dialog, owned,
+tool, minimized, or untitled windows, requires the same owning thread after
+a bounded WM_NULL using SMTO_ERRORONEXIT, and checks that the original child
+still lives before recording readiness. A responsive window is still not
+proof of editing-ready state. See the [Win32 timeout documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw).
+
 ## Read the result
 
 - `phases` shows sample count, valid/missing-or-invalid count, median,

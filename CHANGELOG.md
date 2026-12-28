@@ -49,7 +49,9 @@ No stable release is claimed.
   points maximum spread within a triple),
   all-in and worst-case evidence, pilot savings suppression, and independent
   resident monitor overhead. Photoshop document readiness and After
-  Effects/Premiere responsive-window proxies remain distinct.
+  Effects/Premiere responsive-window proxies remain distinct. Generic Rust
+  readiness refuses disabled/dialog/tool windows, revalidates the owning thread
+  after WM_NULL, and checks child liveness before recording readiness.
 - Startup Analyzer: reject impossible all-in totals, including preparation,
   and suppress paired savings if a declared comparison arm is incomplete. All six benchmark
   producers declare fixed expected arm rosters; missing entire arms or invalid

@@ -140,8 +140,8 @@ to clear the session suggestions. Cache options are grouped into separate
 submenus to keep the dashboard usable on smaller screens.
 
 The Mode control cycles through first visible window, responsive top-level
-window, and process exit. Responsive mode waits for a titled, unowned visible
-window to respond consistently for at least 200 ms. It is an improved generic
+window, and process exit. Responsive mode waits for a titled, enabled, unowned
+visible non-tool/non-dialog window to respond consistently for at least 200 ms. It is an improved generic
 proxy, not proof of document readiness. Use the same mode for every paired
 trial; changing it invalidates reused evidence. Adobe-specific tests retain
 their stronger requested-document marker.

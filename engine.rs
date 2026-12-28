@@ -253,8 +253,15 @@ pub fn execute(c: Config) -> Result<LaunchReport,String> {
                 stable.observe(target,Instant::now())
             }else{has_visible_window(pid)};
             if ready {
+                // A window can disappear while the bounded probe is in
+                // progress. Require the exact child still alive before
+                // recording its readiness, just as the standby probe does.
+                let exited=child.try_wait().map_err(|e|e.to_string())?.is_some();
                 let observed=started.elapsed();
-                if observed<timeout {status=if c.responsive{LaunchStatus::ResponsiveWindow}else{LaunchStatus::FirstVisibleWindow};elapsed=Some(observed);}
+                if observed<timeout {
+                    if exited{status=LaunchStatus::ExitedBeforeReady;}
+                    else{status=if c.responsive{LaunchStatus::ResponsiveWindow}else{LaunchStatus::FirstVisibleWindow};elapsed=Some(observed);}
+                }
                 break;
             }
             if started.elapsed() >= timeout { break; }

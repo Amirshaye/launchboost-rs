@@ -27,12 +27,30 @@ pub fn responsive_candidate(pid:u32,budget:Duration)->Option<isize>{
         fn EnumWindows(callback:extern "system" fn(Handle,isize)->i32,param:isize)->i32;
         fn GetWindowThreadProcessId(hwnd:Handle,pid:*mut u32)->u32;
         fn IsWindowVisible(hwnd:Handle)->i32;
+        fn IsWindowEnabled(hwnd:Handle)->i32;
         fn IsIconic(hwnd:Handle)->i32;
         fn GetWindow(hwnd:Handle,command:u32)->Handle;
         fn GetWindowLongW(hwnd:Handle,index:i32)->i32;
         fn GetWindowTextLengthW(hwnd:Handle)->i32;
+        fn GetClassNameW(hwnd:Handle,name:*mut u16,count:i32)->i32;
         fn GetWindowRect(hwnd:Handle,rect:*mut Rect)->i32;
         fn SendMessageTimeoutW(hwnd:Handle,msg:u32,wp:usize,lp:isize,flags:u32,timeout:u32,result:*mut usize)->isize;
+    }
+    // Return the owning thread to detect a changed/reused HWND after the
+    // synchronous responsiveness probe. Keep only a main-window proxy:
+    // disabled/modal hosts, dialog/tool/owned/minimized windows are not ready.
+    fn eligible(hwnd:Handle,expected:u32)->Option<u32>{
+        let mut pid=0;
+        let thread=unsafe{GetWindowThreadProcessId(hwnd,&mut pid)};
+        if thread==0||pid!=expected||unsafe{IsWindowVisible(hwnd)}==0
+            ||unsafe{IsWindowEnabled(hwnd)}==0||unsafe{IsIconic(hwnd)}!=0
+            ||unsafe{GetWindow(hwnd,4)}!=0||unsafe{GetWindowLongW(hwnd,-20)}&0x80!=0
+            ||unsafe{GetWindowTextLengthW(hwnd)}<=0{return None;}
+        let mut name=[0u16;32];
+        let n=unsafe{GetClassNameW(hwnd,name.as_mut_ptr(),name.len() as i32)};
+        if n<=0||name[..n as usize]==[35,51,50,55,55,48]{return None;}
+        let mut rect=Rect{left:0,top:0,right:0,bottom:0};
+        (unsafe{GetWindowRect(hwnd,&mut rect)}!=0&&rect.right>rect.left&&rect.bottom>rect.top).then_some(thread)
     }
     struct Search {pid:u32,found:Option<Handle>,started:Instant,budget:Duration,queries:u8}
     extern "system" fn callback(hwnd:Handle,ptr:isize)->i32{
@@ -41,20 +59,15 @@ pub fn responsive_candidate(pid:u32,budget:Duration)->Option<isize>{
         let s=unsafe{&mut *(ptr as *mut Search)};
         let remaining=s.budget.saturating_sub(s.started.elapsed());
         if remaining.is_zero()||s.queries>=4{return 0;}
-        let mut pid=0;
-        if unsafe{GetWindowThreadProcessId(hwnd,&mut pid)}==0||pid!=s.pid{return 1;}
-        if unsafe{IsWindowVisible(hwnd)}==0||unsafe{IsIconic(hwnd)}!=0
-            ||unsafe{GetWindow(hwnd,4)}!=0||unsafe{GetWindowLongW(hwnd,-20)}&0x80!=0
-            ||unsafe{GetWindowTextLengthW(hwnd)}<=0{return 1;}
-        let mut rect=Rect{left:0,top:0,right:0,bottom:0};
-        if unsafe{GetWindowRect(hwnd,&mut rect)}==0||rect.right<=rect.left||rect.bottom<=rect.top{return 1;}
-        let timeout=remaining.as_millis().min(50) as u32;
+        let Some(thread)=eligible(hwnd,s.pid) else{return 1;};
+        let timeout=s.budget.saturating_sub(s.started.elapsed()).as_millis().min(50) as u32;
         if timeout==0{return 0;}
         s.queries+=1;
         let mut out=0usize;
-        // WM_NULL, SMTO_BLOCK|SMTO_ABORTIFHUNG. Responsive does not mean
-        // that this isn't a splash or that the app finished loading.
-        if unsafe{SendMessageTimeoutW(hwnd,0,0,0,3,timeout,&mut out)}!=0{
+        // WM_NULL, SMTO_BLOCK|SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT.
+        // Responsive does not mean this isn't a splash or loading view.
+        if unsafe{SendMessageTimeoutW(hwnd,0,0,0,0x23,timeout,&mut out)}!=0
+            &&eligible(hwnd,s.pid)==Some(thread)&&s.started.elapsed()<s.budget{
             s.found=Some(hwnd);0
         }else{1}
     }
@@ -141,7 +154,7 @@ pub(crate) mod activation {
         if unsafe{EnumWindows(callback,&mut s as *mut Search as isize)}==0||s.expired{return None;}
         let h=s.windows.result()?;
         let mut out=0usize;
-        if !eligible(h,pid)||unsafe{SendMessageTimeoutW(h,0,0,0,3,50,&mut out)}==0{return None;}
+        if !eligible(h,pid)||unsafe{SendMessageTimeoutW(h,0,0,0,0x23,50,&mut out)}==0{return None;}
         eligible(h,pid).then_some(h)
     }
     pub(crate) fn request(pid:u32,h:Handle)->Activation{
