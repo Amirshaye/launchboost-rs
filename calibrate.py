@@ -43,7 +43,7 @@ def validate_preparation(data, warming):
         raise CalibrationFailed("Invalid preparation counters")
     size, budget, errors, files = counts
     if (data.get("warm_enabled") is not warming or data.get("warm_applied") is not warming
-            or data.get("adaptive") is not False or errors or size > budget
+            or data.get("adaptive") is not False or data.get("warm_resource_stop",False) is not False or errors or size > budget
             or (size > 0) != warming or (files > 0) != warming):
         raise CalibrationFailed("Incomplete or unexpected preparation. Check files and repeat calibration.")
 

@@ -176,3 +176,18 @@ boost, no added load and bounded competing workers. It records actual sampled
 target priority and competing-process CPU time; it does not measure GUI or
 Adobe readiness and must not be used to market real-PC acceleration. The
 disposable Windows CI runs it; local CPU-load runs require explicit opt-in.
+
+
+### Inline preparation resource guard (development)
+
+The manual and evidence-enabled inline preparation path is distinct from
+Smart Cache's idle arm. On Windows it now requires a valid physical-memory
+and available-commit snapshot, preserves at least 1 GiB and 10% of physical
+RAM, and refuses memory load of 90% or more. At most 1/16 of available RAM
+is admitted. During bounded reads it rechecks the remaining budget at
+100 ms intervals. If headroom disappears, the optional preparation stops
+without closing any app; an ordinary requested launch still proceeds.
+The JSON `warm_resource_stop` boolean and dashboard message distinguish
+this from file-read errors; a resource-stopped trial cannot train an adaptive
+policy. The memory limits are conservative admission checks, not guarantees
+about future application allocation. No memory cache is flushed.

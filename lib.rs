@@ -15,6 +15,8 @@ pub struct WarmReport {
     pub files: usize,
     pub bytes: u64,
     pub failed: usize,
+    /// Optional preparation stopped because physical/commit headroom fell.
+    pub resource_stop: bool,
     pub elapsed: Duration,
     pub budget: u64,
 }
@@ -71,12 +73,26 @@ pub fn candidates(exe: &Path, assets: &[PathBuf], neighbors: bool) -> Vec<PathBu
 /// Best-effort synchronous reads; the time limit is cooperative between reads.
 /// The OS may evict cached pages at any time. No changes are made to files.
 pub fn warm(paths: &[PathBuf], budget: u64, time_limit: Duration) -> WarmReport {
+    #[cfg(windows)] {
+        let mut last=None;
+        warm_with_guard(paths,budget,time_limit,|remaining|{
+            let now=Instant::now();
+            if last.is_some_and(|at:Instant|now.saturating_duration_since(at)<Duration::from_millis(100)){return true;}
+            last=Some(now);
+            memory_budget(remaining)==remaining
+        })
+    }
+    #[cfg(not(windows))] {warm_with_guard(paths,budget,time_limit,|_|true)}
+}
+
+fn warm_with_guard(paths:&[PathBuf],budget:u64,time_limit:Duration,mut allowed:impl FnMut(u64)->bool)->WarmReport{
     let start = Instant::now();
     let mut report = WarmReport { budget, ..WarmReport::default() };
     if paths.is_empty() || budget == 0 || time_limit.is_zero() { return report; }
     let mut buf = vec![0u8; budget.min(256 * 1024) as usize];
     for path in paths.iter().take(MAX_FILES) {
         if start.elapsed() >= time_limit || report.bytes >= budget { break; }
+        if !allowed(budget-report.bytes){report.resource_stop=true;break;}
         if !regular(path) { report.failed += 1; continue; }
         let mut file = match File::open(path) {
             Ok(f) => f,
@@ -85,6 +101,7 @@ pub fn warm(paths: &[PathBuf], budget: u64, time_limit: Duration) -> WarmReport 
         let mut local = 0;
         let mut failed = false;
         while local < PER_FILE && report.bytes < budget && start.elapsed() < time_limit {
+            if !allowed(budget-report.bytes){report.resource_stop=true;break;}
             let n = (PER_FILE - local).min(budget - report.bytes).min(buf.len() as u64) as usize;
             match file.read(&mut buf[..n]) {
                 Ok(0) => break,
@@ -95,11 +112,21 @@ pub fn warm(paths: &[PathBuf], budget: u64, time_limit: Duration) -> WarmReport 
         }
         if local != 0 { report.files += 1; }
         if failed { report.failed += 1; }
+        if report.resource_stop{break;}
     }
     report.elapsed = start.elapsed();
     report
 }
 
+/// Conservative inline preparation reserve. Commit is distinct from RAM:
+/// a low or unavailable counter must not authorize more optional reads.
+#[cfg(any(windows,test))]
+fn inline_budget(requested:u64,total:u64,physical:u64,commit:u64,load:u32)->u64{
+    if total==0||physical>total||load>=90{return 0;}
+    let floor=(total/10+u64::from(total%10!=0)).max(1024*MIB);
+    requested.min(physical/16)
+        .min(physical.saturating_sub(floor)).min(commit.saturating_sub(floor))
+}
 #[cfg(windows)]
 pub fn memory_budget(requested: u64) -> u64 {
     #[repr(C)]
@@ -112,8 +139,8 @@ pub fn memory_budget(requested: u64) -> u64 {
         total_virtual: 0, avail_virtual: 0, avail_extended: 0 };
     // SAFETY: initialized, correctly sized writable structure with Win32 ABI.
     if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
-        if status.avail_phys < 512 * MIB { 0 } else { requested.min(status.avail_phys / 16) }
-    } else { requested.min(32 * MIB) }
+        inline_budget(requested,status.total_phys,status.avail_phys,status.avail_page,status.load)
+    } else { 0 }
 }
 #[cfg(not(windows))]
 pub fn memory_budget(requested: u64) -> u64 { requested.min(128 * MIB) }
@@ -182,6 +209,19 @@ mod tests {
     #[test] fn missing_path_reported() {
         let t = Temp::new(); let r = warm(&[t.0.join("missing")], 20, Duration::from_secs(3));
         assert_eq!((r.bytes,r.failed),(0,1));
+    }
+    #[test] fn inline_budget_preserves_physical_and_commit_headroom(){
+        let g=1024*MIB;
+        assert_eq!(inline_budget(512*MIB,64*g,32*g,32*g,50),512*MIB);
+        assert_eq!(inline_budget(64*MIB,8*g,2*g,g,75),0);
+        assert_eq!(inline_budget(64*MIB,8*g,g+16*MIB,4*g,75),16*MIB);
+        assert_eq!(inline_budget(64*MIB,8*g,4*g,4*g,90),0);
+        assert_eq!(inline_budget(64*MIB,0,4*g,4*g,10),0);
+    }
+    #[test] fn warmed_partial_read_stops_on_resource_gate(){
+        let t=Temp::new();let a=t.file("a",768*1024);let mut calls=0;
+        let r=warm_with_guard(&[a],768*1024,Duration::from_secs(3),|_|{calls+=1;calls<=2});
+        assert_eq!((r.bytes,r.files,r.failed,r.resource_stop),(256*1024,1,0,true));
     }
     #[test] fn cap_respected() { assert!(memory_budget(MIB) <= MIB); }
 }

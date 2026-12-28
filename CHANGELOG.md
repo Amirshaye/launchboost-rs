@@ -2,6 +2,8 @@
 
 ## 0.3.1-rc.1 (development candidate)
 
+- Inline user-requested preparation now requires available physical RAM and commit, refuses unavailable counters, and rechecks headroom during reads. Resource-stopped preparation is surfaced and cannot train a policy.
+
 - Check activity and deadlines while validating Smart Cache metadata, before any file-content read. Compare available resource reserve against the actual admitted budget instead of a larger unrelated initial capacity.
 
 - Add equal-budget counterbalanced Smart Cache strategy comparison (16/32/64 MiB opt-in requests); keep separately measured click-to-ready and all-in results, refuse skipped or unclosed arms.

@@ -161,8 +161,8 @@ impl LaunchReport {
         let ms = |d: Duration| d.as_secs_f64()*1000.0;
         let metrics_json=self.metrics.map(crate::metrics::ProcessMetrics::to_json).unwrap_or("null".into());
         let elapsed_json = self.launch_elapsed.map(|d| format!("{:.3}", ms(d))).unwrap_or_else(||"null".into());
-        format!("{{\"schema_version\":2,\"warm_requested\":{},\"warm_enabled\":{},\"warm_applied\":{},\"adaptive\":{},\"warm_files\":{},\"warm_bytes\":{},\"warm_errors\":{},\"budget_bytes\":{},\"warm_ms\":{:.3},\"launch_ms\":{},\"total_ms\":{:.3},\"status\":\"{}\",\"process_counters\":{}}}",
-            self.warm_requested,self.warm_enabled,self.warm.bytes>0,self.adaptive,self.warm.files,self.warm.bytes,self.warm.failed,self.warm.budget,ms(self.warm.elapsed),elapsed_json,ms(self.total_elapsed),self.status.as_str(),metrics_json)
+        format!("{{\"schema_version\":2,\"warm_requested\":{},\"warm_enabled\":{},\"warm_applied\":{},\"adaptive\":{},\"warm_files\":{},\"warm_bytes\":{},\"warm_errors\":{},\"warm_resource_stop\":{},\"budget_bytes\":{},\"warm_ms\":{:.3},\"launch_ms\":{},\"total_ms\":{:.3},\"status\":\"{}\",\"process_counters\":{}}}",
+            self.warm_requested,self.warm_enabled,self.warm.bytes>0,self.adaptive,self.warm.files,self.warm.bytes,self.warm.failed,self.warm.resource_stop,self.warm.budget,ms(self.warm.elapsed),elapsed_json,ms(self.total_elapsed),self.status.as_str(),metrics_json)
     }
 }
 pub fn train(c: Config) -> Result<String,String> {
@@ -193,7 +193,9 @@ pub fn execute(c: Config) -> Result<LaunchReport,String> {
     } else { (paths,false) };
     let enabled=c.warming||allowed;
     let r = if enabled {
-        warm(&paths, memory_budget(c.budget), Duration::from_millis(c.warm_ms))
+        let admitted=memory_budget(c.budget);
+        if admitted==0 { WarmReport{resource_stop:true,..WarmReport::default()} }
+        else {warm(&paths,admitted,Duration::from_millis(c.warm_ms))}
     } else { WarmReport::default() };
     let mut elapsed = None;
     let mut metrics=None;

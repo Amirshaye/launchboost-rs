@@ -57,6 +57,7 @@ impl GuidedCalibration {
         if report.warm_requested!=warm || report.adaptive || report.warm_enabled!=warm{
             return Err("Trial mode did not match the calibration step.");
         }
+        if warm && report.warm.resource_stop{return Err("Preparation stopped on memory/commit headroom; repeat with sufficient resources.")}
         if warm && report.warm.failed != 0 {
             return Err("Preparation had read errors. Check the files and repeat this trial.");
         }
@@ -124,6 +125,9 @@ mod tests{
         cal.record(&report(false,500,LaunchStatus::ExitedOk),Some(123)).unwrap();
         let mut partial=report(true,350,LaunchStatus::ExitedOk);
         partial.warm.failed=1;
+        assert!(cal.record(&partial,Some(123)).is_err());
+        assert_eq!(cal.trial_count(),1);
+        partial.warm.failed=0;partial.warm.resource_stop=true;
         assert!(cal.record(&partial,Some(123)).is_err());
         assert_eq!(cal.trial_count(),1);
         cal.record(&report(true,400,LaunchStatus::ExitedOk),Some(123)).unwrap();

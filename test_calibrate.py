@@ -18,7 +18,7 @@ class CalibrationTests(unittest.TestCase):
         calibrate.validate_preparation(valid, True)
         for field,value in (("warm_bytes",0),("warm_bytes",17),("warm_errors",1),
                             ("warm_files",0),("warm_enabled",False),("warm_applied",False),
-                            ("adaptive",True),("warm_bytes",True),("budget_bytes",None)):
+                            ("adaptive",True),("warm_resource_stop",True),("warm_bytes",True),("budget_bytes",None)):
             with self.subTest(field=field,value=value), self.assertRaises(calibrate.CalibrationFailed):
                 calibrate.validate_preparation({**valid,field:value}, True)
         with self.assertRaises(calibrate.CalibrationFailed):
