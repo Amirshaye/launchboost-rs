@@ -16,7 +16,7 @@ import sys
 import time
 from benchmark_adobe import running,sha256_file
 from benchmark_adobe_boost import Probe,dashboard,pressure,trial_order,NORMAL
-from benchmark_synthetic import trial,WORK
+from benchmark_synthetic import trial,WORK,local_preflight
 
 ARMS=("off","original","candidate")
 
@@ -54,6 +54,7 @@ def resident_measure(probe,gui,workers,seconds):
     """No new app launch: measure exact resident dashboard resource usage."""
     if gui.poll() is not None or any(w.poll() is not None for w in workers):
         raise RuntimeError("Resident overhead fixture unavailable")
+    local_preflight(gui)
     before=probe.counters(gui)
     system_before=probe.system()
     start=time.perf_counter()
@@ -116,6 +117,7 @@ def main():
     hashes={k:sha256_file(p) for k,p in paths.items()}
     if hashes["original"]!=args.original_sha256.casefold() or hashes["original"]==hashes["candidate"]:
         parser.error("Original executable identity mismatch or identical binaries")
+    local_preflight()
     args.output.mkdir(parents=True,exist_ok=False)
     report_file=args.output/"synthetic-three-arm.json";orders=trial_order(args.blocks)
     report=dict(method="fixed external zlib CPU workload to successful exit, not window or Adobe readiness",
@@ -132,6 +134,7 @@ def main():
         report["loops"]=loops
         for count in (0,min(os.cpu_count() or 1,4)):
             root=args.output/f"pressure-{count}";root.mkdir()
+            local_preflight()
             with pressure(count,root,report["worker_lifetime_seconds"]) as workers:
                 if count:
                     row=trial(probe,loops,None,workers)

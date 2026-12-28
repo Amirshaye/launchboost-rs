@@ -55,7 +55,8 @@ class AdobeBenchmark(unittest.TestCase):
         with patch.object(adobe,"running_any",return_value=False) as scan:
             adobe.require_no_creative_apps()
             self.assertIn("launchboost-gui.exe",scan.call_args.args[0])
-            self.assertIn("adobe media encoder.exe",scan.call_args.args[0])
+            for name in ("adobe media encoder.exe","aerender.exe","aerendercore.exe","ffmpeg.exe","handbrakecli.exe","lightroom.exe","blender.exe","resolve.exe"):
+                self.assertIn(name,scan.call_args.args[0])
             adobe.require_no_creative_apps(exclude_pid=42)
             self.assertEqual(scan.call_args.kwargs["exclude_pid"],42)
             self.assertIn("launchboost-gui.exe",scan.call_args.args[0])

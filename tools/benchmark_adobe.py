@@ -196,7 +196,9 @@ class Windows:
             raise RuntimeError("Photoshop did not close normally; no forced terminate.") from e
 
 CREATIVE_IMAGES = ("photoshop.exe", "afterfx.exe", "adobe premiere pro.exe",
-                   "adobe media encoder.exe", "adobe audition.exe", "illustrator.exe")
+                   "adobe media encoder.exe", "adobe audition.exe", "illustrator.exe",
+                   "aerender.exe", "aerendercore.exe", "ffmpeg.exe", "handbrakecli.exe",
+                   "lightroom.exe", "blender.exe", "resolve.exe")
 
 def running_any(exes, exclude_pid=None):
     """Fail closed on a process enumeration error, without tasklist/WMI.
@@ -234,7 +236,7 @@ def running(exe):
     return running_any((exe,))
 
 def other_adobe_running(exclude_pid=None):
-    """Check all known creative editors using one fail-closed snapshot."""
+    """Check known creative editors and render workers using one fail-closed snapshot."""
     return running_any(CREATIVE_IMAGES, exclude_pid=exclude_pid)
 
 def require_no_creative_apps(exclude_pid=None):
@@ -242,7 +244,7 @@ def require_no_creative_apps(exclude_pid=None):
     # all readiness and close actions still verify the exact owned PID.
     names = (*CREATIVE_IMAGES, "launchboost-gui.exe")
     if running_any(names, exclude_pid=exclude_pid):
-        raise RuntimeError("Unexpected editor or dashboard; no test launch requested.")
+        raise RuntimeError("Unexpected editor, render worker or dashboard; no test launch requested.")
 
 def sha256_file(path):
     h=hashlib.sha256()

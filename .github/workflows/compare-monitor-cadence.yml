@@ -5,8 +5,6 @@ on:
       - experiment/v031-adobe-proxy-telemetry
     paths:
       - .github/workflows/compare-monitor-cadence.yml
-      - tools/benchmark_synthetic_compare.py
-      - tools/benchmark_adobe_boost.py
   workflow_dispatch:
 permissions:
   contents: read

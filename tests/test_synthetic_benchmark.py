@@ -1,10 +1,18 @@
 import sys
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from benchmark_synthetic import paired_summary, balanced_order
+from benchmark_synthetic import paired_summary, balanced_order, local_preflight
 
 class SyntheticSummary(unittest.TestCase):
+    def test_local_preflight_excludes_only_own_dashboard(self):
+        class Gui:pid=42
+        with patch.dict("os.environ",{"GITHUB_ACTIONS":"false"}), patch("benchmark_synthetic.require_no_creative_apps") as preflight:
+            local_preflight();preflight.assert_called_with(exclude_pid=None)
+            local_preflight(Gui());preflight.assert_called_with(exclude_pid=42)
+        with patch.dict("os.environ",{"GITHUB_ACTIONS":"true"}),patch("benchmark_synthetic.require_no_creative_apps") as preflight:
+            local_preflight();preflight.assert_not_called()
     def test_counterbalanced_first_arm_preserves_all_pairs(self):
         for first in (False,True):
             order=balanced_order(8,4809,first)

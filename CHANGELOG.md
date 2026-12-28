@@ -54,9 +54,10 @@ No stable release is claimed.
   and suppress paired savings if a declared comparison arm is incomplete.
   Summarize bounded sparse original-process CPU/I/O/memory observations
   with coverage and missed intervals, without inferring the cause of waits.
-- Local Adobe test safety: single-snapshot creative-app checks immediately
+- Local Adobe test safety: single-snapshot creative-app and render-worker checks immediately
   before a test launch, strict ordinary zero-status closure, standby
-  exact-process and complete-pair validation.
+  exact-process and complete-pair validation. Also guard local synthetic CPU
+  trials and resident-overhead measurements against existing creative work.
 - Diagnostic tooling: private opt-in named memory-mode WPR helper with
   mocked lifecycle tests; same-budget Photoshop cache-strategy comparison;
   separate real open-source graphics editor hosted test. No traced timing or
