@@ -11,7 +11,7 @@ import zipfile
 
 REQUIRED = {"BUILD.json","launchboost.exe","launchboost-gui.exe","QUICKSTART.txt",
             "LICENSE","TECHNICAL.md","CODE_SIGNING.md","PRIVACY.md","GUI.md",
-            "calibrate.py","benchmark.py","launchboost-smart-cache.exe","benchmark_adobe.py","benchmark_adobe_boost.py","benchmark_synthetic.py","benchmark_smart_cache_adobe.py","startup_analyzer.py","SMART_STANDBY.md","smart-cache.md","STARTUP_ANALYZER.md"}
+            "calibrate.py","benchmark.py","launchboost-smart-cache.exe","benchmark_adobe.py","benchmark_adobe_boost.py","benchmark_synthetic.py","benchmark_synthetic_compare.py","benchmark_smart_cache_adobe.py","startup_analyzer.py","SMART_STANDBY.md","smart-cache.md","STARTUP_ANALYZER.md"}
 
 def validate_archive(z):
     """Check the deliberate portable layout before extracting anything."""
@@ -57,6 +57,7 @@ def main():
             assert "--exe" in run([sys.executable,script,"--help"])
         assert "--output" in run([sys.executable,"startup_analyzer.py","--help"])
         assert "--gui" in run([sys.executable,"benchmark_synthetic.py","--help"])
+        assert "--original-sha256" in run([sys.executable,"benchmark_synthetic_compare.py","--help"])
         # Same relative paths as the portable documentation. No source checkout.
         run([sys.executable, "benchmark.py", "--tool", "launchboost.exe", "--pairs", "8"], timeout=240)
         reports = list((root / "benchmarks").glob("run-*/report.json"))

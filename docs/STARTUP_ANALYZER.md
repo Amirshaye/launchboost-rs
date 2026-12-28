@@ -206,3 +206,16 @@ responsive, only if no file was created. It labels the settled vs early
 learning result and excludes that entire run from paired measurement.
 No partial/existing profile is overwritten. A failed or ambiguous close
 leaves the application open for inspection rather than terminating it.
+
+### Same-run released vs candidate synthetic comparison
+
+`benchmark_synthetic_compare.py --help` compares OFF, an exact previously
+released GUI and a candidate GUI using six counterbalanced orders on the same
+Windows host (two blocks optionally). Prior release executable SHA-256 must
+match explicitly. The first loaded transition is retained separately before
+the paired trials; both GUI variants receive the same ordinary startup,
+worker pressure and workload. These are synthetic CPU-exit measurements
+only, not Adobe readiness or a cold-start claim. A dedicated read-only CI
+workflow pins the maintainer's own v0.2.9 published ZIP and executable hashes;
+it builds the candidate from its tested branch, never publishes or changes
+a release, and uploads raw comparison results, including incomplete runs.

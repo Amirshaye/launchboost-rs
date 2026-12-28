@@ -1,0 +1,43 @@
+name: Compare released and candidate CPU launch
+on:
+  push:
+    branches:
+      - experiment/v031-adobe-proxy-telemetry
+    paths:
+      - tools/benchmark_synthetic_compare.py
+      - .github/workflows/compare-released.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo build --release --locked
+      - name: Fetch and verify the maintainer's previous published binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip'
+          Invoke-WebRequest -Uri $url -OutFile 'original.zip'
+          $expected = 'f5fa81d385e9d17595c606ff3306f10db3e771bc6e3c2ac3a37b655b5ca0e4ac'
+          if ((Get-FileHash original.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Original release ZIP hash mismatch' }
+          Expand-Archive -Path original.zip -DestinationPath original
+          $guiSha = 'c329c5b0324d62ee6c4154450d483a71680e7f44b42efff57b18096d321286b4'
+          if ((Get-FileHash original/launchboost-gui.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $guiSha) { throw 'Original GUI hash mismatch' }
+      - name: Balanced external synthetic comparison only (not Adobe readiness)
+        run: python tools/benchmark_synthetic_compare.py --original original/launchboost-gui.exe --candidate target/release/launchboost-gui.exe --original-sha256 c329c5b0324d62ee6c4154450d483a71680e7f44b42efff57b18096d321286b4 --output comparison --blocks 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-three-arm
+          path: comparison/
+          if-no-files-found: warn
