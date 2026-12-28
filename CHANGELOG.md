@@ -15,7 +15,10 @@ No stable release is claimed.
   arbitration. Standalone warm-for reports sanitized counters and offers a
   CLI-only experimental bounded PE raw-section allocation; no speed claim.
   Verify the final read against the resource gate, cooperative deadline
-  and opened module stamp, including partial-file budget exhaustion.
+  and opened module stamp, including partial-file budget exhaustion. Idle Smart Cache and armed Standby
+  also sample recognized render processes before optional work, even with
+  Live Boost off, so low aggregate CPU load cannot conceal active workers.
+  Recheck armed standby inactivity and expiry at pre-spawn cancellation points.
 - Inline adaptive/manual preparation: fail closed on missing RAM/commit
   counters, preserve reserve during bounded reads, and reject
   resource-stopped calibration evidence. Invalidate learned profiles when the

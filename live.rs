@@ -222,6 +222,32 @@ impl RenderGuard {
     }
 }
 
+/// Reuse the read-only render guard for optional idle cache preparation and
+/// an armed standby start, independently of whether Live Boost is running.
+pub(crate) struct IdleRenderGate {
+    guard: RenderGuard,
+    account:(u64,u32,u32),
+    buffer:Vec<ProcessEntry>,
+}
+impl IdleRenderGate {
+    pub(crate) fn new()->Option<Self>{
+        Some(Self{guard:RenderGuard::default(),account:logon(-1)?,buffer:Vec::with_capacity(256)})
+    }
+    /// A complete snapshot is required at each due observation.
+    /// The first sample may be in probation; callers wait one full sample
+    /// before admitting optional work. No priority is ever changed here.
+    pub(crate) fn sample(&mut self)->Option<bool>{
+        self.sample_with(Instant::now(),clock(),|buffer|processes_into(buffer,true))
+    }
+    fn sample_with(&mut self, now:Instant, current:u64, snapshot:impl FnOnce(&mut Vec<ProcessEntry>)->bool)->Option<bool>{
+        if self.guard.due(now){
+            if !snapshot(&mut self.buffer){return None;}
+            self.guard.observe(&self.buffer,self.account,now,current);
+        }
+        Some(!self.guard.active(now))
+    }
+}
+
 struct Lease { process: Arc<Owned>, started: Instant, sampled: Instant, cpu: u64, pending: bool, restoring: bool }
 impl Lease {
     fn should_retain(&mut self, now: Instant, loaded: bool) -> bool {
@@ -718,6 +744,29 @@ mod tests {
         drop(child.stdin.take()); child.wait().unwrap();
         guard.clear();
         assert!(guard.probes.is_empty());
+    }
+    #[test]
+    fn read_only_idle_render_gate_requires_complete_worker_observations() {
+        use std::{process::{Command, Stdio},os::windows::process::CommandExt};
+        let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
+            .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let h=Owned(unsafe{OpenProcess(QUERY_SYNC,0,child.id())});
+        assert_ne!(h.0,0);
+        std::thread::sleep(Duration::from_millis(100));
+        let now=Instant::now();let current=clock();
+        let mut gate=IdleRenderGate::new().unwrap();
+        let worker=ProcessEntry{pid:child.id(),parent:std::process::id(),render_hint:render_policy::RenderKind::Worker};
+        let snapshot=|buffer:&mut Vec<ProcessEntry>|{buffer.clear();buffer.push(worker);true};
+        assert_eq!(gate.sample_with(now,current,snapshot),Some(false));
+        // No early sample or optional admission while probation is active.
+        assert_eq!(gate.sample_with(now+Duration::from_millis(250),current+2_500_000,|_|panic!("not due")),Some(false));
+        std::thread::sleep(render_policy::SAMPLE);
+        let later=now+render_policy::SAMPLE;
+        assert_eq!(gate.sample_with(later,current+5_000_000,|_|false),None);
+        assert_eq!(gate.sample_with(later,current+5_000_000,snapshot),Some(true));
+        assert_eq!(unsafe{GetPriorityClass(h.0)},NORMAL);
+        drop(child.stdin.take());child.wait().unwrap();
     }
     #[test]
     fn learning_queries_owned_process_once_and_clears_on_optout() {

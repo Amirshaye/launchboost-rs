@@ -378,6 +378,12 @@ pub fn idle_ready()->bool{
     #[cfg(windows)] { platform::Gate::acquire().is_some() }
     #[cfg(not(windows))] { false }
 }
+/// Recheck user inactivity immediately before an already admitted armed
+/// standby spawn. Alone this is not CPU/memory admission evidence.
+pub fn idle_still()->bool{
+    #[cfg(windows)] { platform::idle_ok() }
+    #[cfg(not(windows))] { false }
+}
 /// Windows production entry. No worker starts implicitly; the caller must
 /// explicitly request preparation. CPU/idle/memory gates are fail-closed and
 /// checked throughout. Budgets/time limits are cooperative, synchronous local
@@ -628,7 +634,7 @@ mod platform {
         if matches!(auth,0x3e4|0x3e5|0x3e7){return None;}
         Some((auth,query(12,4)?[0] as u32,query(20,4)?[0] as u32))
     }
-    fn idle_ok()->bool {
+    pub(super) fn idle_ok()->bool {
         let mut info=LastInputInfo{size:std::mem::size_of::<LastInputInfo>() as u32,time:0};
         unsafe{GetLastInputInfo(&mut info)!=0 && credible_idle(GetTickCount(),info.time)}
     }
@@ -649,16 +655,23 @@ mod platform {
         let (Some(idle),Some(total))=(current.0.checked_sub(previous.0),current.1.checked_sub(previous.1))else{return false;};
         total>0 && idle<=total && (u128::from(idle)*100>=u128::from(total)*80)
     }
-    pub(super) struct Gate { previous:(u64,u64), last:Instant, cap:u64, required:u64 }
+    pub(super) struct Gate { previous:(u64,u64), last:Instant, cap:u64, required:u64, render:crate::live::IdleRenderGate }
     impl Gate {
         pub(super) fn acquire()->Option<Self> {
             if !idle_ok(){return None;}
-            let first=cpu()?;let start=Instant::now();let before=memory()?;
+            let first=cpu()?;let before=memory()?;
+            let mut render=crate::live::IdleRenderGate::new()?;
+            // Even a single busy render worker may be hidden below the
+            // aggregate CPU threshold on a many-core machine. Establish
+            // read-only per-process evidence before optional background work.
+            render.sample()?;
+            let start=Instant::now();
+            let observation=crate::render_policy::SAMPLE;
             // Deliberate, measured idle observation; abort if user resumes.
-            while start.elapsed()<CPU_SAMPLE {std::thread::sleep(Duration::from_millis(25));if !idle_ok(){return None;}}
+            while start.elapsed()<observation {std::thread::sleep(Duration::from_millis(25));if !idle_ok(){return None;}}
             let current=cpu()?;let cap=before.min(memory()?);
-            if start.elapsed()>CPU_SAMPLE*2 || !cpu_ok(first,current){return None;}
-            Some(Self{previous:current,last:Instant::now(),cap,required:cap.min(MAX_BUDGET)})
+            if start.elapsed()>observation*2 || !cpu_ok(first,current) || !render.sample()? || !idle_ok(){return None;}
+            Some(Self{previous:current,last:Instant::now(),cap,required:cap.min(MAX_BUDGET),render})
         }
         pub(super) fn budget(&self)->u64 {self.cap}
         // Retain full actual operation budget, not the unrelated maximum
@@ -671,7 +684,7 @@ mod platform {
             if elapsed<CPU_SAMPLE{return true;}
             if elapsed>CPU_SAMPLE*2{return false;}
             let Some(current)=cpu()else{return false;};
-            if memory().map_or(true,|cap|cap<self.required) || !cpu_ok(self.previous,current){return false;}
+            if memory().map_or(true,|cap|cap<self.required) || !cpu_ok(self.previous,current) || self.render.sample()!=Some(true){return false;}
             self.previous=current;self.last=Instant::now();true
         }
     }
@@ -763,7 +776,7 @@ mod platform {
     mod tests {
         use super::*;
         #[test] fn guard_requires_actual_admitted_budget(){
-            let mut gate=Gate{previous:(0,0),last:Instant::now(),cap:48*MIB,required:48*MIB};
+            let mut gate=Gate{previous:(0,0),last:Instant::now(),cap:48*MIB,required:48*MIB,render:crate::live::IdleRenderGate::new().unwrap()};
             gate.require_budget(16*MIB);
             assert_eq!(gate.required,16*MIB);
             gate.require_budget(64*MIB);

@@ -655,7 +655,7 @@ mod win {
         let additional=choice==260||choice==261;
         let Some(path)=path else{text(c.result,"Select a trusted application first.");return};
         let prompt=format!("{}\r\n\r\n{}\r\n\r\nEstimated peak RAM: {estimate} GiB. {} It stays open until you close it. This is earlier preparation, not faster closed-to-ready launch.",
-            if armed{"Arm one ordinary start within five minutes, once Windows is idle for at least 60 seconds with low CPU and memory load? You may cancel it."}
+            if armed{"Arm one ordinary start within five minutes, once Windows is idle for at least 60 seconds with low CPU and memory load and no observed active renderer? You may cancel it."}
             else{"Start this trusted application normally now, without the launch arguments?"},path.display(),
             if additional{"This explicitly permits an additional tracked app (max three), with conservative growth reservation. Existing apps are not closed."}else{"A different tracked app requires the explicit additional option."});
         if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Start Smart Standby now?").as_ptr(),0x124)}!=6{return;}
@@ -666,23 +666,27 @@ mod win {
             else{"Smart Standby: verifying memory and existing process before ordinary start…"});
         let spawned=thread::Builder::new().name("launchboost-standby".into()).spawn(move||{
             let result=(||->Result<launchboost::standby::StandbyStatus,String>{
-                if armed {
-                    let started=Instant::now();
+                let expires=armed.then(||Instant::now()+Duration::from_secs(300));
+                if let Some(deadline)=expires {
                     loop {
                         if flag.load(Ordering::Relaxed){return Err("Standby cancelled before starting.".into());}
-                        if started.elapsed()>=Duration::from_secs(300){return Err("Standby expired without a suitable idle window; nothing started.".into());}
+                        if Instant::now()>=deadline{return Err("Standby expired without a suitable idle window; nothing started.".into());}
                         if launchboost::smart_cache::idle_ready(){break;}
                         for _ in 0..40 {
-                            if flag.load(Ordering::Relaxed)||started.elapsed()>=Duration::from_secs(300){break;}
+                            if flag.load(Ordering::Relaxed)||Instant::now()>=deadline{break;}
                             thread::sleep(Duration::from_millis(250));
                         }
                     }
-                    if started.elapsed()>=Duration::from_secs(300){return Err("Standby expired; nothing started.".into());}
+                    if Instant::now()>=deadline{return Err("Standby expired; nothing started.".into());}
                 }
                 let mut standby=controller.lock().map_err(|_|"Standby controller unavailable.".to_owned())?;
                 let policy=launchboost::standby::MemoryPolicy{estimated_peak_bytes:estimate*1024*1024*1024};
-                let result=if additional{standby.start_additional(&path,policy,||flag.load(Ordering::Relaxed))}
-                    else{standby.start_cancellable(&path,policy,||flag.load(Ordering::Relaxed))};
+                // User may resume or the arm expire during path / process /
+                // resource checks; check again at the existing pre-spawn
+                // cancellation points. Explicit immediate starts are unchanged.
+                let cancelled=||flag.load(Ordering::Relaxed)||expires.is_some_and(|deadline|Instant::now()>=deadline||!launchboost::smart_cache::idle_still());
+                let result=if additional{standby.start_additional(&path,policy,cancelled)}
+                    else{standby.start_cancellable(&path,policy,cancelled)};
                 result.map_err(|e|e.to_string())
             })();
             let _=tx.send(result.map(standby_text));
@@ -790,7 +794,7 @@ mod win {
             let Some((profile_exe,root,profile))=profile else{return};
             if profile_exe!=exe{text(c.result,"Select or learn a matching Smart Cache profile first.");return}
             let strategy=if choice==257{launchboost::smart_cache::Strategy::Coverage}else{launchboost::smart_cache::Strategy::Sequential};
-            let prompt=format!("Arm a single bounded cache preparation when Windows is idle for at least 60 seconds?\r\nStrategy: {}. Coverage spreads the byte budget over observed modules; no speedup is established. Expires after five minutes, reads at most 32 MiB for up to five seconds, checks CPU and memory, and never starts the app.",strategy.label());
+            let prompt=format!("Arm a single bounded cache preparation when Windows is idle for at least 60 seconds?\r\nStrategy: {}. Coverage spreads the byte budget over observed modules; no speedup is established. Expires after five minutes, reads at most 32 MiB for up to five seconds, checks CPU, memory and recognized render activity, and never starts the app.",strategy.label());
             if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Arm Smart Cache once?").as_ptr(),0x124)}!=6{return;}
             Box::new(move||{
                 use launchboost::smart_cache::{self,Stop};
