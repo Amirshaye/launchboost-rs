@@ -182,6 +182,16 @@ Keep the ETL and associated symbols local. Share only explicitly reviewed
 aggregate results. Use the measured critical path to choose the next
 optimization, rather than applying generic system tweaks.
 
+The opt-in local helper `benchmark_adobe_wpr.py --help` automates the
+single diagnostic using the documented built-in GeneralProfile in memory
+mode and a unique instance. It requires `--allow-system-trace`, checks for
+a known idle WPR status without elevating, uses neutral start/ready markers,
+and stops only the uniquely named recording before ordinary app close.
+A failed or ambiguous stop is reported; no default session is cancelled.
+The raw trace and WPR log remain in the explicitly chosen private directory.
+The helper has mock state-transition tests, not a live WPR result yet;
+never use it while other traces or private work are active.
+
 Official reference: [WPR command-line options](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/wpr-command-line-options).
 
 ### Smart Cache independent Photoshop comparison (development)

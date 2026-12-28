@@ -47,6 +47,7 @@ class PackagingTest(unittest.TestCase):
                 self.assertEqual(m['smart_cache_executable_sha256'],hashlib.sha256(cache.read_bytes()).hexdigest())
                 self.assertIn('startup_analyzer.py',z.namelist())
                 self.assertIn('benchmark_adobe_boost.py',z.namelist())
+                self.assertIn('benchmark_adobe_wpr.py',z.namelist())
                 self.assertIn('benchmark_smart_cache_adobe.py',z.namelist())
                 self.assertIn('benchmark_synthetic_compare.py',z.namelist())
                 self.assertEqual(m['signature_status'],'not verified by packaging')
