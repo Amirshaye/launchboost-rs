@@ -15,10 +15,12 @@ pub(crate) fn retain(age: Duration, loaded: bool, elapsed: Duration, cpu: Option
     if age >= MAX_LEASE || !loaded {
         return false;
     }
-    if age < MIN_LEASE || elapsed < SAMPLE {
-        return true;
-    }
-    cpu.is_some_and(|ticks| u128::from(ticks) >= elapsed.as_nanos() / 1000)
+    if elapsed < SAMPLE { return true; }
+    // Probation is a minimum lease when observations are valid, not permission
+    // to retain a lease on a reset or an excessively delayed CPU observation.
+    if elapsed > SAMPLE * 2 { return false; }
+    let Some(ticks)=cpu else {return false;};
+    age < MIN_LEASE || u128::from(ticks) >= elapsed.as_nanos() / 1000
 }
 
 
@@ -103,6 +105,15 @@ mod tests {
         assert!(!retain(MIN_LEASE, false, SAMPLE, Some(9_000_000)));
         assert!(!retain(MIN_LEASE, true, SAMPLE, Some(499_999)));
         assert!(retain(MIN_LEASE, true, SAMPLE, Some(500_000)));
+    }
+    #[test]
+    fn probation_never_overrides_missing_reset_or_stale_sample() {
+        let age=Duration::from_secs(1);
+        assert!(retain(age,true,SAMPLE,Some(0)));
+        assert!(!retain(age,true,SAMPLE,None));
+        assert!(!retain(age,true,SAMPLE*2+Duration::from_millis(1),Some(u64::MAX)));
+        assert!(!retain(Duration::from_secs(3),true,SAMPLE*2+Duration::from_millis(1),Some(u64::MAX)));
+        assert!(retain(age,true,SAMPLE-Duration::from_millis(1),None)); // not due yet
     }
     #[test]
     fn bounded_slots_for_slow_and_fast_cpus() {

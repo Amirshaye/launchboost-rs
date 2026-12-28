@@ -22,7 +22,9 @@ No stable release is claimed.
 - Live monitor: direct verified fresh-foreground fallback, broader
   established-renderer hints, reused scan buffers and 500 ms renderer
   classification without intervening repeated name checks. Retain the
-  50 ms contention scan cadence: 75/100 ms experiments saved resident CPU
+  50 ms contention scan cadence. Reject missing/reset or over-delayed
+  individual process CPU samples even inside two-second probation.
+  75/100 ms experiments saved resident CPU
   but slowed paired launches by 1.57%/2.60% and were rejected.
 - Glass dashboard: direct Standby/Smart Cache menus, local live session and
   paired-history telemetry, background state, conditional native result
