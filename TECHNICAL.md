@@ -189,7 +189,10 @@ is admitted. During bounded reads it rechecks the remaining budget at
 without closing any app; an ordinary requested launch still proceeds.
 The JSON `warm_resource_stop` boolean and dashboard message distinguish
 this from file-read errors; a resource-stopped trial cannot train an adaptive
-policy. The memory limits are conservative admission checks, not guarantees
+policy. A reduced admitted budget is marked resource-stopped for manual
+preparation and disables preparation entirely for a learned profile. A fresh
+final reserve check is required even if every admitted byte was read. The
+memory limits are conservative admission checks, not guarantees
 about future application allocation. No memory cache is flushed.
 
 

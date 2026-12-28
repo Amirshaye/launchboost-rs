@@ -75,24 +75,27 @@ pub fn candidates(exe: &Path, assets: &[PathBuf], neighbors: bool) -> Vec<PathBu
 pub fn warm(paths: &[PathBuf], budget: u64, time_limit: Duration) -> WarmReport {
     #[cfg(windows)] {
         let mut last=None;
-        warm_with_guard(paths,budget,time_limit,|remaining|{
+        warm_with_guard(paths,budget,time_limit,|remaining,force|{
             let now=Instant::now();
-            if last.is_some_and(|at:Instant|now.saturating_duration_since(at)<Duration::from_millis(100)){return true;}
+            if !force&&last.is_some_and(|at:Instant|now.saturating_duration_since(at)<Duration::from_millis(100)){return true;}
             last=Some(now);
-            memory_budget(remaining)==remaining
+            // Even when all bytes are consumed, zero is not proof of
+            // available RAM/commit: require a fresh positive admission.
+            let required=remaining.max(1);
+            memory_budget(required)==required
         })
     }
-    #[cfg(not(windows))] {warm_with_guard(paths,budget,time_limit,|_|true)}
+    #[cfg(not(windows))] {warm_with_guard(paths,budget,time_limit,|_,_|true)}
 }
 
-fn warm_with_guard(paths:&[PathBuf],budget:u64,time_limit:Duration,mut allowed:impl FnMut(u64)->bool)->WarmReport{
+fn warm_with_guard(paths:&[PathBuf],budget:u64,time_limit:Duration,mut allowed:impl FnMut(u64,bool)->bool)->WarmReport{
     let start = Instant::now();
     let mut report = WarmReport { budget, ..WarmReport::default() };
     if paths.is_empty() || budget == 0 || time_limit.is_zero() { return report; }
     let mut buf = vec![0u8; budget.min(256 * 1024) as usize];
     for path in paths.iter().take(MAX_FILES) {
         if start.elapsed() >= time_limit || report.bytes >= budget { break; }
-        if !allowed(budget-report.bytes){report.resource_stop=true;break;}
+        if !allowed(budget-report.bytes,false){report.resource_stop=true;break;}
         if !regular(path) { report.failed += 1; continue; }
         let mut file = match File::open(path) {
             Ok(f) => f,
@@ -101,7 +104,7 @@ fn warm_with_guard(paths:&[PathBuf],budget:u64,time_limit:Duration,mut allowed:i
         let mut local = 0;
         let mut failed = false;
         while local < PER_FILE && report.bytes < budget && start.elapsed() < time_limit {
-            if !allowed(budget-report.bytes){report.resource_stop=true;break;}
+            if !allowed(budget-report.bytes,false){report.resource_stop=true;break;}
             let n = (PER_FILE - local).min(budget - report.bytes).min(buf.len() as u64) as usize;
             match file.read(&mut buf[..n]) {
                 Ok(0) => break,
@@ -114,6 +117,10 @@ fn warm_with_guard(paths:&[PathBuf],budget:u64,time_limit:Duration,mut allowed:i
         if failed { report.failed += 1; }
         if report.resource_stop{break;}
     }
+    // The final read may finish just after a resource change and before
+    // the next scheduled check. A full budget is not a successful training
+    // sample if the resource reserve cannot be verified afterwards.
+    if report.bytes>0&&!report.resource_stop&&!allowed(budget-report.bytes,true){report.resource_stop=true;}
     report.elapsed = start.elapsed();
     report
 }
@@ -220,8 +227,17 @@ mod tests {
     }
     #[test] fn warmed_partial_read_stops_on_resource_gate(){
         let t=Temp::new();let a=t.file("a",768*1024);let mut calls=0;
-        let r=warm_with_guard(&[a],768*1024,Duration::from_secs(3),|_|{calls+=1;calls<=2});
+        let r=warm_with_guard(&[a],768*1024,Duration::from_secs(3),|_,_|{calls+=1;calls<=2});
         assert_eq!((r.bytes,r.files,r.failed,r.resource_stop),(256*1024,1,0,true));
+    }
+    #[test] fn completed_inline_read_requires_uncached_resource_check(){
+        let t=Temp::new();let a=t.file("a",512);
+        let mut final_checks=0;
+        let r=warm_with_guard(&[a],128,Duration::from_secs(3),|remaining,force|{
+            if force{final_checks+=1;assert_eq!(remaining,0);false}else{true}
+        });
+        assert_eq!((r.bytes,r.files,r.resource_stop),(128,1,true));
+        assert_eq!(final_checks,1);
     }
     #[test] fn cap_respected() { assert!(memory_budget(MIB) <= MIB); }
 }

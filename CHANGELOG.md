@@ -24,7 +24,8 @@ No stable release is claimed.
   Recheck armed standby inactivity and expiry at pre-spawn cancellation points.
 - Inline adaptive/manual preparation: fail closed on missing RAM/commit
   counters, preserve reserve during bounded reads, and reject
-  resource-stopped calibration evidence. Invalidate learned profiles when the
+  resource-stopped calibration evidence. Recheck memory after a fully consumed
+  inline budget; do not apply learned warming under a reduced admission. Invalidate learned profiles when the
   source/build revision changes, even if the release-candidate version is unchanged.
 - Live monitor: direct verified fresh-foreground fallback, broader
   established-renderer hints and early probation for dedicated render/encode

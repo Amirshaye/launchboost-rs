@@ -193,6 +193,20 @@ fn ensure_closed(c:&Config)->Result<(),String>{
         Err(_)=>Err("Launch measurement refused: could not verify the exact target is closed. No process was started.".into())
     }
 }
+fn prepare_admitted(requested:u64,admitted:u64,learned:bool,read:impl FnOnce(u64)->WarmReport)->WarmReport{
+    let admitted=admitted.min(requested);
+    if admitted==0 || (learned&&admitted<requested) {
+        // A learned policy describes the calibrated budget, not an
+        // arbitrarily reduced one under pressure. Launch normally.
+        WarmReport{resource_stop:true,..WarmReport::default()}
+    } else {
+        let mut r=read(admitted);
+        // An explicit manual request may use the admitted smaller budget,
+        // but this is not comparable evidence for calibration.
+        r.resource_stop|=admitted<requested;
+        r
+    }
+}
 pub fn execute(c: Config) -> Result<LaunchReport,String> {
     if c.train.is_some() { return Err("training is not a launch operation".into()); }
     let all = Instant::now();
@@ -212,8 +226,7 @@ pub fn execute(c: Config) -> Result<LaunchReport,String> {
     let enabled=c.warming||allowed;
     let r = if enabled {
         let admitted=memory_budget(c.budget);
-        if admitted==0 { WarmReport{resource_stop:true,..WarmReport::default()} }
-        else {warm(&paths,admitted,Duration::from_millis(c.warm_ms))}
+        prepare_admitted(c.budget,admitted,allowed,|bytes|warm(&paths,bytes,Duration::from_millis(c.warm_ms)))
     } else { WarmReport::default() };
     let mut elapsed = None;
     let mut metrics=None;
@@ -273,4 +286,25 @@ pub fn execute(c: Config) -> Result<LaunchReport,String> {
         // Never kill a user's application, even after a timeout.
     }
     Ok(LaunchReport { warm_requested:c.warming||c.auto.is_some(),warm_enabled:enabled,adaptive:c.auto.is_some(),warm:r,launch_elapsed:elapsed,total_elapsed:all.elapsed(),status,metrics })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adaptive_policy_does_not_read_on_reduced_budget(){
+        for admitted in [0,32*MIB]{
+            let report=prepare_admitted(64*MIB,admitted,true,|_|panic!("reduced learned budget read"));
+            assert!(report.resource_stop);
+            assert_eq!(report.bytes,0);
+        }
+        let report=prepare_admitted(64*MIB,32*MIB,false,|budget|
+            WarmReport{budget,bytes:1024,..WarmReport::default()});
+        assert!(report.resource_stop);
+        assert_eq!((report.budget,report.bytes),(32*MIB,1024));
+        let report=prepare_admitted(64*MIB,64*MIB,true,|budget|
+            WarmReport{budget,bytes:1024,..WarmReport::default()});
+        assert!(!report.resource_stop);
+        assert_eq!(report.budget,64*MIB);
+    }
 }
