@@ -23,7 +23,9 @@ No stable release is claimed.
 - Live monitor: direct verified fresh-foreground fallback, broader
   established-renderer hints and early probation for dedicated render/encode
   workers, reused scan buffers and 500 ms renderer
-  classification without intervening repeated name checks. Retain the
+  classification without intervening repeated name checks. Trial an exact
+  unchanged PID-sequence shortcut to avoid rebuilding membership sets,
+  pending direct native performance comparison. Retain the
   50 ms contention scan cadence. Reject missing/reset or over-delayed
   individual process CPU samples even inside two-second probation. Stop lease
   retention when the current priority cannot be queried; preserve a newer

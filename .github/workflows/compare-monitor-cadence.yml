@@ -1,4 +1,4 @@
-name: Compare monitor learning-session reset
+name: Compare monitor snapshot reuse
 on:
   push:
     branches:
@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: b5b8820f9a2d9a118063b6e79ae54ac3c209b528
+          ref: 16be3f5f35786effa17b8ca9ff081907e4e5bfbe
           path: before
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -32,15 +32,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git -C before rev-parse HEAD).Trim() -ne 'b5b8820f9a2d9a118063b6e79ae54ac3c209b528') { throw 'Predecessor identity mismatch' }
+          if ((git -C before rev-parse HEAD).Trim() -ne '16be3f5f35786effa17b8ca9ff081907e4e5bfbe') { throw 'Predecessor identity mismatch' }
           $before = (Get-Item before/target/release/launchboost-gui.exe).FullName
           $after = (Get-Item candidate/target/release/launchboost-gui.exe).FullName
           $sha = (Get-FileHash $before -Algorithm SHA256).Hash.ToLowerInvariant()
-          python candidate/tools/benchmark_synthetic_compare.py --original $before --candidate $after --original-sha256 $sha --output learning-reset-comparison --blocks 1 --overhead-seconds 10 --settle-before-trial-ms 1500
+          python candidate/tools/benchmark_synthetic_compare.py --original $before --candidate $after --original-sha256 $sha --output snapshot-reuse-comparison --blocks 1 --overhead-seconds 10 --settle-before-trial-ms 1500
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: learning-reset-comparison
-          path: learning-reset-comparison/
+          name: snapshot-reuse-comparison
+          path: snapshot-reuse-comparison/
           if-no-files-found: warn
