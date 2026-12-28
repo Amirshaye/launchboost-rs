@@ -54,8 +54,9 @@ session and is never controlled or terminated by this component.
 Detach only releases monitoring handles. The user must close an application
 through its ordinary UI. Do not implement standby eviction by killing apps,
 closing windows, trimming somebody else's working set, or cancelling their
-work. One controller tracks at most one live process at a time; detaching
-doesn't stop or free the application's memory.
+work. Ordinary Start refuses a different app while a live active standby is
+tracked; the explicit Additional actions can track up to three apps total.
+Detaching doesn't stop or free the application's memory.
 
 ## Admission
 

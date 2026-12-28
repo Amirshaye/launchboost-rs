@@ -4,6 +4,15 @@ use crate::{adaptive::{self,Decision,Pair},engine::{LaunchReport,LaunchStatus},g
 use std::{fs::OpenOptions,io::{self,Write},path::Path};
 
 pub const DEFAULT_PAIRS:usize=8;
+pub const MAX_PRELAUNCH_SPREAD_PP:f64=15.0;
+/// Whole-system activity from independent cumulative idle/total counters.
+#[cfg(any(windows,test))]
+pub(crate) fn cpu_percentage(before:(u64,u64),after:(u64,u64))->Option<f64>{
+    let idle=after.0.checked_sub(before.0)?;
+    let total=after.1.checked_sub(before.1)?;
+    if total==0||idle>total{return None;}
+    Some(100.0*(total-idle) as f64/total as f64)
+}
 #[derive(Debug)]
 pub struct GuidedCalibration {
     target_pairs:usize,
@@ -12,6 +21,7 @@ pub struct GuidedCalibration {
     identity:u64,
     pairs:Vec<Pair>,
     pending:Option<(f64,f64)>,
+    pending_load:Option<f64>,
     trial:usize,
     cancelled:bool,
 }
@@ -22,7 +32,7 @@ impl GuidedCalibration {
     pub fn new_with_readiness(target_pairs:usize,window_mode:bool,responsive_window:bool,identity:u64)->Result<Self,&'static str>{
         if !(8..=40).contains(&target_pairs){return Err("Choose 8 to 40 pairs.")}
         if responsive_window&&!window_mode{return Err("Responsive readiness requires window mode.")}
-        Ok(Self{target_pairs,window_mode,responsive_window,identity,pairs:Vec::with_capacity(target_pairs),pending:None,trial:0,cancelled:false})
+        Ok(Self{target_pairs,window_mode,responsive_window,identity,pairs:Vec::with_capacity(target_pairs),pending:None,pending_load:None,trial:0,cancelled:false})
     }
     /// The user must close the target themselves and explicitly invoke every trial.
     /// Alternate pair order to balance first/second effects; no system cache flush.
@@ -45,7 +55,24 @@ impl GuidedCalibration {
         }
         Ok(())
     }
-    pub fn cancel(&mut self){self.cancelled=true;self.pending=None;}
+    pub fn cancel(&mut self){self.cancelled=true;self.pending=None;self.pending_load=None;}
+    /// UI calibration uses independent prelaunch system activity. The sample
+    /// is outside the measured region. A mismatched second arm invalidates
+    /// only that unfinished pair; no favorable subset can train a policy.
+    pub fn record_observed(&mut self,report:&LaunchReport,current:Option<u64>,load:Option<f64>)->Result<(),&'static str>{
+        self.verify_identity(current)?;
+        if self.next_action().is_none(){return Err("No active trial.");}
+        let load=load.filter(|v|v.is_finite()&&(0.0..=100.0).contains(v))
+            .ok_or("Pre-launch CPU sample unavailable; repeat this trial.")?;
+        let second=self.trial%2==1;
+        if second&&self.pending_load.map_or(true,|previous|(previous-load).abs()>MAX_PRELAUNCH_SPREAD_PP){
+            self.pending=None;self.pending_load=None;self.trial-=1;
+            return Err("Pre-launch CPU spread exceeded 15 percentage points or was unknown. Pair discarded; close the target and repeat both arms.");
+        }
+        self.record(report,current)?;
+        self.pending_load=if second{None}else{Some(load)};
+        Ok(())
+    }
     /// Check the observed report, rather than trusting elapsed values from the UI.
     /// Failure does not advance a trial: ask the user to retry after closing the target.
     pub fn record(&mut self,report:&LaunchReport,current:Option<u64>)->Result<(),&'static str>{
@@ -119,6 +146,33 @@ mod tests{
         LaunchReport{warm_requested:warm,warm_enabled:warm,adaptive:false,
             warm:WarmReport{bytes:if warm{4096}else{0},..WarmReport::default()},
             launch_elapsed:Some(Duration::from_millis(total-1)),total_elapsed:Duration::from_millis(total),status,metrics:None}
+    }
+    #[test] fn prelaunch_cpu_gate_resets_only_unbalanced_pending_pair(){
+        assert_eq!(cpu_percentage((100,200),(150,300)),Some(50.0));
+        assert_eq!(cpu_percentage((100,200),(201,300)),None);
+        assert_eq!(cpu_percentage((100,200),(99,300)),None);
+        assert_eq!(cpu_percentage((100,200),(101,200)),None);
+        let mut cal=GuidedCalibration::new(8,false,123).unwrap();
+        let normal=report(false,500,LaunchStatus::ExitedOk);
+        let warm=report(true,400,LaunchStatus::ExitedOk);
+        assert!(cal.record_observed(&normal,Some(123),None).is_err());
+        assert_eq!(cal.trial_count(),0);
+        cal.record_observed(&normal,Some(123),Some(10.0)).unwrap();
+        cal.record_observed(&warm,Some(123),Some(25.0)).unwrap(); // boundary
+        assert_eq!(cal.completed_pairs(),1);
+        // Second pair runs in reverse order. A mismatch must discard both
+        // arms and keep the first complete result rather than cherry-pick.
+        cal.record_observed(&warm,Some(123),Some(80.0)).unwrap();
+        assert!(cal.record_observed(&normal,Some(123),Some(10.0)).is_err());
+        assert_eq!(cal.trial_count(),2);
+        assert_eq!(cal.completed_pairs(),1);
+        assert_eq!(cal.next_action(),Some(Action::PrepareAndLaunch));
+        assert!(cal.decision().is_none());
+        cal.record_observed(&warm,Some(123),Some(65.0)).unwrap();
+        assert!(cal.record_observed(&normal,Some(123),Some(f64::NAN)).is_err());
+        assert_eq!(cal.trial_count(),3);
+        cal.record_observed(&normal,Some(123),Some(66.0)).unwrap();
+        assert_eq!(cal.completed_pairs(),2);
     }
     #[test] fn partial_read_does_not_consume_pending_baseline(){
         let mut cal=GuidedCalibration::new(8,false,123).unwrap();

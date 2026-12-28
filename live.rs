@@ -101,6 +101,17 @@ fn usage() -> Option<(u64,u64)> {
     if unsafe { GetSystemTimes(&mut i,&mut k,&mut u) } == 0 {return None;}
     Some((i.ticks(),k.ticks().checked_add(u.ticks())?))
 }
+/// Take an independent read-only whole-system CPU sample before a guided
+/// trial. Do not count this observation as launch or preparation time.
+pub fn guided_prelaunch_cpu()->Option<f64>{
+    if unsafe{GetActiveProcessorGroupCount()}!=1{return None;}
+    let started=Instant::now();
+    let before=usage()?;
+    thread::sleep(Duration::from_millis(750));
+    let after=usage()?;
+    if started.elapsed()>Duration::from_millis(1500){return None;}
+    crate::guided::cpu_percentage(before,after)
+}
 #[cfg(test)]
 fn busy(previous:(u64,u64), current:(u64,u64)) -> bool {
     // GetSystemTimes includes idle time in kernel time.

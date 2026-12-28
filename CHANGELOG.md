@@ -49,6 +49,9 @@ No stable release is claimed.
 - Glass dashboard: direct Standby/Smart Cache menus, local live session and
   paired-history telemetry, background state, conditional native result
   scrollbar, dark rendering fallback and calibration locking.
+- Guided desktop calibration observes 750ms of pre-launch CPU activity outside
+  timing; missing samples refuse the start and unmatched pair load (>15 percentage
+  points) discards both unfinished arms, preserving prior complete pairs.
 - Benchmark quality: exact-target closed preflight, symmetric Adobe
   pressure setup, exact-process sparse counters, closed matched triples,
   and an explicit observed pre-launch CPU comparability gate (15 percentage

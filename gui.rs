@@ -181,7 +181,7 @@ mod win {
         Stopped(String),
     }
     struct State {
-        controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<engine::LaunchReport,String>>>,
+        controls:Controls,selected:Option<PathBuf>,profile:Option<PathBuf>,worker:Option<Receiver<Result<(engine::LaunchReport,Option<f64>),String>>>,
         calibration:Option<GuidedCalibration>,calibration_window:bool,learning:bool,worker_learning:Option<String>,
         standby:Arc<Mutex<launchboost::standby::Standby>>,standby_worker:Option<Receiver<Result<String,String>>>,standby_estimate:u64,standby_armed:bool,standby_cancel:Option<Arc<AtomicBool>>,
         smart_profile:Option<(PathBuf,PathBuf,launchboost::smart_cache::Profile)>,cache_worker:Option<Receiver<Result<CacheWork,String>>>,cache_cancel:Option<Arc<AtomicBool>>,guided_test_marker:Option<PathBuf>,guided_preview:bool,
@@ -939,8 +939,21 @@ mod win {
         STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=Some(rx);st.worker_learning=learning_note;}});
         refresh_controls();
         text(c.result,match action{Action::Measure=>"Measuring normal launch…",Action::PrepareAndLaunch=>"Preparing cache and measuring launch…",Action::PrepareOnly=>"Preparing selected file without launching…",Action::Adaptive=>"Checking profile and measuring launch…"});
+        // Only the guided path samples CPU before the timed region. The
+        // explicit synthetic GUI fixture supplies a fixed activity sample
+        // to test the UI state machine deterministically, not performance.
+        let fixture=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.guided_test_marker.is_some()));
+        if guided{text(c.result,"Observing pre-launch CPU load, then measuring the selected trial…");}
         // The UI never waits on target processes; the engine never terminates them.
-        match thread::Builder::new().name("launchboost-worker".into()).spawn(move||{let _=tx.send(engine::execute(config));}){
+        match thread::Builder::new().name("launchboost-worker".into()).spawn(move||{
+            let load=if guided {
+                let Some(v)=(if fixture{Some(0.0)}else{launchboost::live::guided_prelaunch_cpu()})else{
+                    let _=tx.send(Err("Could not verify pre-launch system CPU activity. No app was started; retry the trial.".into()));return;
+                };
+                Some(v)
+            }else{None};
+            let _=tx.send(engine::execute(config).map(|report|(report,load)));
+        }){
             Ok(_)=>{},
             Err(e)=>{
                 STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.worker=None;st.worker_learning=None;}});
@@ -960,6 +973,7 @@ mod win {
             Some((st.controls,st.self_test,st.asset_test,result,st.worker_learning.take()))
         });
         if let Some((c,self_test,asset_test,result,learning_note))=completed {
+            let (result,prelaunch_load)=match result{Ok((report,load))=>(Ok(report),load),Err(e)=>(Err(e),None)};
             let responsive_test=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.responsive_mode));
             let test_pass=result.as_ref().map(|r|match self_test {
                 Some(Action::PrepareOnly)=>r.launch_elapsed.is_none()&&r.warm_requested&&matches!(r.status,engine::LaunchStatus::Prepared|engine::LaunchStatus::NoFilesPrepared)&&(!asset_test||(r.warm.files>=2&&r.warm.bytes>=1024*1024)),
@@ -970,12 +984,13 @@ mod win {
             }).unwrap_or(false);
             let mut message=result.as_ref().map(gui_model::summary).unwrap_or_else(|e|e.clone());
             if let Some(note)=learning_note {message.push_str(&format!("\r\n{note}"));}
+            if let Some(load)=prelaunch_load{message.push_str(&format!("\r\nPre-launch CPU: {load:.1}% (outside measured time)."));}
             let current_identity=current_calibration_identity();
             let calibrated=STATE.with(|s|{
                 let mut guard=s.borrow_mut();let st=guard.as_mut()?;
                 let cal=st.calibration.as_mut()?;
                 let feedback=match &result {
-                    Ok(r)=>cal.record(r,current_identity).err().map(str::to_owned),
+                    Ok(r)=>cal.record_observed(r,current_identity,prelaunch_load).err().map(str::to_owned),
                     Err(e)=>Some(e.clone()),
                 };
                 st.series=cal.measured_pairs().to_vec();
