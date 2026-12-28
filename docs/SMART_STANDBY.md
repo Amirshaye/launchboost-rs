@@ -139,3 +139,13 @@ prunes only handles of confirmed exited apps. Native synthetic fixture
 tests verify additional admission, distinct PIDs, duplicate refusal,
 switching and natural exits; memory admission may safely decline on small
 test hosts. Adobe use and resource cost still require real-PC measurement.
+
+### Final admission recheck
+
+Before a new standby process is spawned, LaunchBoost now re-evaluates the
+remaining growth in all tracked standby apps and available physical RAM and
+commit, after the second exact-process duplicate check. If the refreshed
+resources no longer satisfy admission or cannot be queried, no process is
+started. The check is not an atomic reservation: Windows and other processes
+can still allocate memory immediately afterwards. Existing tracked instances
+remain untouched.

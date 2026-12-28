@@ -227,10 +227,10 @@ impl Standby {
                 }
             }
             if self.parked.len()+usize::from(self.tracked.is_some())>=MAX_TRACKED_STANDBY{return Err(StandbyError::Capacity);}
-            let reserved=self.tracked.iter_mut().chain(self.parked.iter_mut())
-                .map(native::Tracked::remaining_growth).sum();
             let mut next=None;
-            let result=native::start(&mut next,executable,policy,reserved,cancelled);
+            let result=native::start(&mut next,executable,policy,||
+                self.tracked.iter_mut().chain(self.parked.iter_mut())
+                    .map(native::Tracked::remaining_growth).sum(),cancelled);
             // Even if a status query fails after an authorized start,
             // retain the new exact process handle rather than forget it.
             if let Some(new)=next{
@@ -639,9 +639,26 @@ mod native {
         }
     }
 
-    pub(super) fn start(tracked: &mut Option<Tracked>, executable: &Path, policy: MemoryPolicy,reserved_growth:u64, mut cancelled:impl FnMut()->bool)
+    pub(super) fn start(tracked: &mut Option<Tracked>, executable: &Path, policy: MemoryPolicy,
+                        reserved_growth:impl FnMut()->u64, cancelled:impl FnMut()->bool)
         -> Result<StandbyStatus, StandbyError>
     {
+        start_with_memory(tracked,executable,policy,reserved_growth,cancelled,snapshot_memory)
+    }
+
+    fn check_admission(policy:MemoryPolicy,reserved_growth:&mut impl FnMut()->u64,
+                       memory:&mut impl FnMut()->io::Result<MemorySnapshot>)->Result<(),StandbyError>{
+        // Observe remaining growth before the system-wide snapshot, rather
+        // than combine a fresh estimate with an older available-memory value.
+        let growth=reserved_growth();
+        let decision=admit_reserved(memory().map_err(StandbyError::Probe)?,policy,growth);
+        if matches!(decision,Admission::Allowed{..}){Ok(())}
+        else{Err(StandbyError::Admission(decision))}
+    }
+
+    fn start_with_memory(tracked: &mut Option<Tracked>, executable: &Path, policy: MemoryPolicy,
+                         mut reserved_growth:impl FnMut()->u64, mut cancelled:impl FnMut()->bool,
+                         mut memory:impl FnMut()->io::Result<MemorySnapshot>)->Result<StandbyStatus,StandbyError>{
         let exe = selected_exe(executable)?;
         if let Some(t) = tracked.as_mut() {
             let state = t.status().map_err(StandbyError::Probe)?;
@@ -668,11 +685,7 @@ mod native {
             return Ok(state); // an existing instance is never started again here
         }
 
-        let memory = snapshot_memory().map_err(StandbyError::Probe)?;
-        let decision = admit_reserved(memory, policy,reserved_growth);
-        if !matches!(decision, Admission::Allowed { .. }) {
-            return Err(StandbyError::Admission(decision));
-        }
+        check_admission(policy,&mut reserved_growth,&mut memory)?;
         // Ordinary launch; no shell, injection, arguments, or hide/minimize
         // flags. Application starts visibly according to its own behavior.
         if cancelled(){return Err(StandbyError::Cancelled);}
@@ -685,6 +698,11 @@ mod native {
             *tracked=Some(t);
             return Ok(state);
         }
+        if cancelled(){return Err(StandbyError::Cancelled);}
+        // Exact process enumeration and user-idle checks can take time.
+        // Re-evaluate current physical RAM, commit and all tracked growth
+        // after that preflight. There is still no atomic OS memory reservation.
+        check_admission(policy,&mut reserved_growth,&mut memory)?;
         if cancelled(){return Err(StandbyError::Cancelled);}
         let child = Command::new(&exe)
             .current_dir(exe.parent().expect("validated executable parent"))
@@ -716,6 +734,42 @@ mod native {
             assert!(!existing.other_session);
             assert!(existing.process.alive().unwrap());
             assert!(!verify_closed(&exe).unwrap());
+        }
+        #[test]
+        fn late_pressure_or_missing_memory_refuses_spawn(){
+            // A unique, non-executable test file guarantees even a regression
+            // cannot run arbitrary code. It is not a real user application.
+            if session(std::process::id()).unwrap()==0{return;}
+            let unique=format!("launchboost-memory-gate-{}-{}.exe",std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+            let path=std::env::temp_dir().join(unique);
+            fs::OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {fn drop(&mut self){let _=fs::remove_file(&self.0);}}
+            let _clean=Cleanup(path.clone());
+            let safe=MemorySnapshot{total_physical_bytes:64*GIB,available_physical_bytes:48*GIB,available_commit_bytes:48*GIB};
+            let policy=MemoryPolicy::default();
+            for late in [Ok(MemorySnapshot{available_physical_bytes:4*GIB,..safe}),
+                         Ok(MemorySnapshot{available_commit_bytes:4*GIB,..safe}),
+                         Err(io::Error::new(io::ErrorKind::Other,"synthetic missing counters"))]{
+                let mut samples=vec![Ok(safe),late].into_iter();
+                let mut tracked=None;
+                let mut growth_calls=0;
+                let result=start_with_memory(&mut tracked,&path,policy,||{growth_calls+=1;0},||false,
+                    ||samples.next().expect("two admission snapshots"));
+                assert!(matches!(result,Err(StandbyError::Admission(_)|StandbyError::Probe(_))));
+                assert_eq!(growth_calls,2);
+                assert!(samples.next().is_none());
+                assert!(tracked.is_none());
+            }
+            // Fresh growth estimate may itself prevent otherwise valid RAM.
+            let mut tracked=None;
+            let mut count=0;
+            let tight=MemorySnapshot{available_physical_bytes:20*GIB,available_commit_bytes:20*GIB,..safe};
+            let result=start_with_memory(&mut tracked,&path,policy,||{count+=1;if count==1{0}else{8*GIB}},||false,||Ok(tight));
+            assert!(matches!(result,Err(StandbyError::Admission(Admission::InsufficientPhysical{..}))));
+            assert_eq!(count,2);
+            assert!(tracked.is_none());
         }
         #[test]
         fn memory_snapshot_is_sane_without_launch() {

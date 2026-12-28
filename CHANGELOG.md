@@ -6,7 +6,8 @@ See the [draft release notes](docs/release-notes/v0.3.1-draft.md).
 No stable release is claimed.
 
 - Smart Standby: up to three explicitly approved apps, growth-reserved
-  physical and commit admission, exact tracked selection, promotion after
+  physical and commit admission, refresh all tracked growth and system memory
+  after the final duplicate-start preflight, exact tracked selection, promotion after
   detach/exit, bounded responsive-window observation and explicit existing
   window switch. No automatic closure or restart.
 - Smart Cache: exact private executable profile, early same-handle module
