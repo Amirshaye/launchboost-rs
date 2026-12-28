@@ -83,9 +83,15 @@ that all users or other Windows sessions are inactive. No key content,
 mouse coordinates, input timestamps or activity history are saved.
 [Microsoft GetLastInputInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo).
 
-Adobe Boost measures readiness while pressure workers and the dashboard
-remain active, then stops the test-owned workers and dashboard before
-attempting a verified ordinary close. A failed close still leaves an
+Adobe Boost starts synthetic pressure workers before opening the dashboard
+so the monitor sees them as existing processes. All arms match a bounded
+five-second settling window, with independently observed pre-launch CPU
+load and Normal-class worker priority at launch and readiness. A late
+controller or changed worker class invalidates the experiment. Readiness
+is measured while workers and the dashboard remain active, then test-owned
+workers and dashboard stop before ordinary close. A transient busy window
+may be re-observed for up to three seconds, still requiring a responsive
+unique identity and no observed session input before closing. A failed close still leaves an
 incomplete comparison. Standby retains a separate diagnostic observation
 when the second invocation is unsuccessful; a nonzero exit is not treated
 as verified reuse or a comparative result.

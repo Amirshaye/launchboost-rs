@@ -163,7 +163,8 @@ class ComparisonTest(unittest.TestCase):
             def ready(p,marker,deadline,observe):
                 events.append("ready");observe(p);return 42
             probe.ready.side_effect=ready
-            def close(p,marker):
+            def close(p,marker,observe):
+                observe(p)
                 self.assertEqual(events.count("pressure_start"),events.count("pressure_end"))
                 self.assertEqual(events.count("dashboard_start"),events.count("dashboard_end"))
                 events.append("closed")
@@ -178,6 +179,7 @@ class ComparisonTest(unittest.TestCase):
                  patch.object(bench,"require_no_creative_apps"), \
                  patch.object(bench,"pressure",side_effect=controlled_pressure), \
                  patch.object(bench,"dashboard",side_effect=dashboard), \
+                 patch.object(bench,"settle_existing_pressure",return_value=5.0), \
                  patch.object(bench.subprocess,"Popen",side_effect=spawn), \
                  patch.object(bench.time,"sleep"),patch("builtins.print"):
                 bench.main()
@@ -185,6 +187,25 @@ class ComparisonTest(unittest.TestCase):
             self.assertEqual(report["status"],"pilot")
             self.assertEqual(events.count("closed"),3)
             self.assertTrue(all(r["closed_normally"] and r["pressure_released_before_close"] for r in report["rows"]))
+            self.assertTrue(all(r["worker_priority_normal_before"] and r["worker_priority_normal_after"] for r in report["rows"]))
+            self.assertLess(events.index("pressure_start",events.index("closed")+1),events.index("dashboard_start"))
+
+    def test_pressure_settling_uses_same_bounded_window_and_normal_workers(self):
+        for elapsed,after,ok in ((0,5,True),(4.5,5.25,True),(5.1,5.2,False),
+                                 (2,5.76,False),(2,4.9,False)):
+            clock=iter((elapsed,after))
+            if ok:
+                self.assertEqual(bench.settle_existing_pressure(0,lambda:next(clock),lambda _:None),after)
+            else:
+                with self.assertRaises(RuntimeError):
+                    bench.settle_existing_pressure(0,lambda:next(clock),lambda _:None)
+        w=MagicMock();w.poll.return_value=None
+        probe=MagicMock();probe.priority.return_value=bench.NORMAL
+        self.assertTrue(bench.normal_workers(probe,[w]))
+        probe.priority.return_value=bench.ABOVE
+        self.assertFalse(bench.normal_workers(probe,[w]))
+        probe.priority.return_value=bench.NORMAL;w.poll.return_value=0
+        self.assertFalse(bench.normal_workers(probe,[w]))
 
     def test_application_mode_is_explicit_and_limited(self):
         self.assertEqual(bench.app_readiness(Path("AfterFX.exe"),"application-window"),"after effects")
@@ -208,7 +229,10 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(report[1]["net_saving_ms"],400)
         for replacement in [dict(closed_normally=False),dict(workers=0),
                             dict(ready_ms=float("nan")),dict(mode="off"),
-                            dict(readiness_event="application-window")]:
+                            dict(readiness_event="application-window"),
+                            dict(worker_priority_normal_before=False),
+                            dict(worker_priority_normal_after=None),
+                            dict(pressure_settle_age_s=6)]:
             altered=[*rows[:-1],{**rows[-1],**replacement}]
             with self.assertRaises(ValueError):bench.comparison_summary(altered,2)
         with self.assertRaises(ValueError):bench.comparison_summary(rows[:-1],2)

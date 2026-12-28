@@ -107,6 +107,34 @@ class AdobeBenchmark(unittest.TestCase):
             def poll(self):return 0
         with self.assertRaises(RuntimeError):Probe().close_owned(Target(),"synthetic")
 
+    def test_close_waits_for_stable_exact_window_and_rechecks_input(self):
+        from unittest.mock import MagicMock
+        class Target:
+            pid=42
+            def poll(self):return None
+            def wait(self,timeout):return 0
+        class Probe(adobe.Windows):
+            def __init__(self):
+                self.u=MagicMock()
+                def owner(hwnd,pid):pid._obj.value=42;return 1
+                self.u.GetWindowThreadProcessId.side_effect=owner
+                self.u.PostMessageW.return_value=1
+                self.calls=0
+            def document_ready_window(self,*args):
+                self.calls+=1
+                return None if self.calls<4 else 7
+        probe=Probe()
+        probe.close_owned(Target(),"synthetic",lambda _:None)
+        self.assertGreaterEqual(probe.calls,4)
+        probe.u.PostMessageW.assert_called_once_with(7,0x10,0,0)
+        interrupted=Probe()
+        def stop_after_confirmation(_):
+            if interrupted.u.GetWindowThreadProcessId.called:
+                raise adobe.InputInterrupted("active")
+        with self.assertRaises(adobe.InputInterrupted):
+            interrupted.close_owned(Target(),"synthetic",stop_after_confirmation)
+        interrupted.u.PostMessageW.assert_not_called()
+
     def test_close_rejects_nonzero_exit_status(self):
         class User32:
             def GetWindowThreadProcessId(self,hwnd,owner):

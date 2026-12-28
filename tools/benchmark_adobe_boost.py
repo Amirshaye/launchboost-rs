@@ -7,7 +7,7 @@ No cache flush, process killing, licensing/preferences changes or publication.
 import argparse
 import ctypes as C
 from ctypes import wintypes as W
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, ExitStack, nullcontext
 import itertools
 import math
 import statistics
@@ -84,6 +84,27 @@ def valid_prelaunch_arm(prior,load):
     return (all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=100 for v in values)
             and max(values)-min(values)<=MAX_PRELAUNCH_SPREAD_PP)
 
+def settle_existing_pressure(started, clock=time.monotonic, sleep=time.sleep, delay=5.0):
+    """Match the age of already-running pressure workers across all arms.
+
+    The dashboard must be started AFTER these worker processes exist. Its
+    monitor can otherwise treat fresh sibling workers as eligible launches.
+    Refuse a late controller instead of giving one arm more settling time.
+    """
+    elapsed=clock()-started
+    if not 0<=elapsed<=delay:
+        raise RuntimeError("Dashboard did not settle within the matched pressure window")
+    sleep(delay-elapsed)
+    elapsed=clock()-started
+    if not delay<=elapsed<=delay+.75:
+        raise RuntimeError("Matched pressure-settling window was missed")
+    return elapsed
+
+
+def normal_workers(probe, workers):
+    return all(w.poll() is None and probe.priority(w)==NORMAL for w in workers)
+
+
 class Timeline:
     """Sparse observational samples; no paths or document titles."""
     def __init__(self,started,interval=.25,limit=480):
@@ -139,6 +160,13 @@ def comparison_summary(rows,expected_pairs):
         if context is None:context=key
         if key!=context or type(pair) is not int or not 0<=pair<expected_pairs or mode not in MODES             or type(ms) not in (int,float) or not math.isfinite(ms) or ms<=0 or row.get("closed_normally") is not True:
             raise ValueError("Invalid or unclosed trial")
+        if any(field in row and row[field] is not True for field in
+               ("worker_priority_normal_before","worker_priority_normal_after")):
+            raise ValueError("Invalid competing worker priority evidence")
+        if "pressure_settle_age_s" in row and row.get("workers",0)>0:
+            settling=row["pressure_settle_age_s"]
+            if type(settling) not in (int,float) or not 5<=settling<=5.75:
+                raise ValueError("Missing or unequal pressure settling")
         trial=grouped.setdefault(pair,{})
         if mode in trial:raise ValueError("Duplicate arm")
         trial[mode]=ms
@@ -236,13 +264,17 @@ class Probe(Windows):
             return windows[0] if len(windows)==1 else None
         return self.wait_stable_window(p,deadline,unique_proxy,observe)
 
-    def close_proxy(self,p,hwnd,expected):
+    def close_proxy(self,p,hwnd,expected,observe=None):
         if p.poll() is not None:raise RuntimeError("Adobe exited before ordinary close; trial not complete.")
         # Do not send close to an ambiguous, modal, changed, or old window.
-        if self.proxy_windows(p,expected)!=[hwnd]:raise RuntimeError("Owned proxy window changed; leaving app open for inspection.")
+        try:confirmed=self.ready_proxy(p,expected,time.monotonic()+3,observe)
+        except TimeoutError as e:raise RuntimeError("Owned proxy window changed; leaving app open for inspection.") from e
+        if confirmed!=hwnd:raise RuntimeError("Owned proxy window changed; leaving app open for inspection.")
         owner=W.DWORD()
-        if p.poll() is not None or not self.u.GetWindowThreadProcessId(hwnd,C.byref(owner)) or owner.value!=p.pid or not self.u.PostMessageW(hwnd,0x10,0,0):
+        if p.poll() is not None or not self.u.GetWindowThreadProcessId(hwnd,C.byref(owner)) or owner.value!=p.pid:
             raise RuntimeError("Unable to request ordinary Adobe window close.")
+        if observe is not None:observe(p)
+        if not self.u.PostMessageW(hwnd,0x10,0,0):raise RuntimeError("Unable to request ordinary Adobe window close.")
         try:
             if p.wait(timeout=45)!=0:
                 raise RuntimeError("Adobe exited with a nonzero status; trial not complete.")
@@ -367,7 +399,7 @@ def main():
                 exe_sha256=sha256_file(exe),gui_sha256=hashes,workers=args.workers,pairs=len(orders),
                 status="in_progress",pilot=args.pilot,rows=[],comparison_arms=MODES,
                 session_idle_guard_seconds=args.require_idle,
-                pressure_protocol="dashboard settled before pressure begins in every arm; fresh workers each trial; 750 ms observed pre-launch load",
+                pressure_protocol="existing pressure workers before dashboard; matched five-second settling window; normal worker priority before/after launch; 750 ms observed pre-launch load",
                 timeline_scope="sparse counters on exact original process; not whole-app CPU or physical SSD traffic")
     try:
         for pair,order in enumerate(orders):
@@ -379,17 +411,24 @@ def main():
                 root=args.output/f"trial-{pair}-{mode}";root.mkdir()
                 image=root/f"LB_Photoshop_{pair}_{mode}.png"
                 if document:png(image,(20,40,60))
-                # Establish each controller first, THEN create competing
-                # workers. The old order gave ON arms more pressure settling
-                # time than OFF and could bias comparisons.
-                with (nullcontext(None) if mode=="off" else dashboard(probe,paths[mode])) as gui, pressure(args.workers,root) as workers:
+                # Start the competing workers before the controller so
+                # they are pre-existing, not fresh siblings eligible for
+                # the monitor's launch boost. Match pressure age on OFF/on
+                # before the independent pre-launch CPU observation.
+                with ExitStack() as stack:
+                    workers=stack.enter_context(pressure(args.workers,root))
+                    settled_from=time.monotonic()
+                    gui=stack.enter_context(nullcontext(None) if mode=="off" else dashboard(probe,paths[mode]))
+                    pressure_age=settle_existing_pressure(settled_from) if workers else None
+                    if not normal_workers(probe,workers):
+                        raise RuntimeError("Pressure workers exited or were not Normal priority before launch")
                     prelaunch_cpu,system_before=probe.prelaunch()
                     if not valid_prelaunch_arm(loads,prelaunch_cpu):
                         report["prelaunch_rejection"]=dict(pair=pair,mode=mode,cpu_pct=prelaunch_cpu)
                         raise RuntimeError("Missing or unequal pre-launch CPU sample; no further trial started.")
                     loads.append(prelaunch_cpu)
-                    if any(w.poll() is not None for w in workers):
-                        raise RuntimeError("Pressure ended before launch.")
+                    if not normal_workers(probe,workers):
+                        raise RuntimeError("Pressure worker state changed before launch.")
                     before_bg=sum(probe.counters(w)["cpu_ms"] for w in workers)
                     before_gui=probe.counters(gui)["cpu_ms"] if gui else None
                     # Recheck after slow dashboard/worker setup, immediately
@@ -397,7 +436,8 @@ def main():
                     require_no_creative_apps(exclude_pid=gui.pid if gui is not None else None)
                     check_idle()
                     row=dict(pair=pair,mode=mode,workers=args.workers,readiness_event=args.readiness,
-                             prelaunch_system_cpu_pct=prelaunch_cpu,closed_normally=False)
+                             prelaunch_system_cpu_pct=prelaunch_cpu,closed_normally=False,
+                             worker_priority_normal_before=True,pressure_settle_age_s=pressure_age)
                     report["rows"].append(row)
                     start=time.perf_counter()
                     timeline=Timeline(start);priority=[]
@@ -424,8 +464,9 @@ def main():
                         check_idle()
                         row["ready_ms"]=ready
                         system_after=probe.system()
-                        if any(w.poll() is not None for w in workers):
-                            raise RuntimeError("Pressure ended before readiness.")
+                        row["worker_priority_normal_after"]=normal_workers(probe,workers)
+                        if not row["worker_priority_normal_after"]:
+                            raise RuntimeError("Pressure worker state changed before readiness.")
                         after_bg=sum(probe.counters(w)["cpu_ms"] for w in workers)
                         after_gui=probe.counters(gui)["cpu_ms"] if gui else None
                         try:cpu=probe.counters(p)
@@ -456,8 +497,8 @@ def main():
                 try:
                     if p.poll() is not None:raise RuntimeError("Adobe exited before ordinary close; trial not complete.")
                     check_idle()
-                    if document:probe.close_owned(p,image.stem)
-                    else:probe.close_proxy(p,hwnd,expected)
+                    if document:probe.close_owned(p,image.stem,lambda _:check_idle())
+                    else:probe.close_proxy(p,hwnd,expected,lambda _:check_idle())
                     if p.poll() is None:raise RuntimeError("Owned Adobe application remains open.")
                     row["closed_normally"]=True
                 except InputInterrupted:

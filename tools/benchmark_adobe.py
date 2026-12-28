@@ -254,16 +254,21 @@ class Windows:
             raise OSError("Unable to read memory counters")
         return m.private/1048576,m.working/1048576
 
-    def close_owned(self,p,marker):
+    def close_owned(self,p,marker,observe=None):
         if p.poll() is not None:
             raise RuntimeError("Owned Photoshop exited before close; trial not complete.")
-        hwnd=self.document_ready_window(p,marker)
-        if not hwnd:
-            raise RuntimeError("No unique responsive synthetic test document; leaving Photoshop open for inspection.")
+        # The timed launch already ended. A transient busy document after
+        # pressure relief is not permission to force-close, but neither
+        # should a single failed poll prevent a normal, verified cleanup.
+        try:
+            hwnd=self.ready(p,marker,time.monotonic()+3,observe)
+        except TimeoutError as e:
+            raise RuntimeError("No unique responsive synthetic test document; leaving Photoshop open for inspection.") from e
         owner=W.DWORD()
         if p.poll() is not None:raise RuntimeError("Owned Photoshop exited before close; trial not complete.")
         if not self.u.GetWindowThreadProcessId(hwnd,C.byref(owner)) or owner.value!=p.pid:
             raise RuntimeError("Synthetic window identity changed; no close was requested.")
+        if observe is not None:observe(p)
         if not self.u.PostMessageW(hwnd,0x10,0,0):
             raise OSError("Unable to request ordinary window close")
         try:
@@ -417,7 +422,7 @@ def main():
                 ready_private,ready_working=win.memory(p)
                 counters=win.counters(p)
                 check_idle()
-                win.close_owned(p,marker)
+                win.close_owned(p,marker,check_idle)
                 row=dict(pair=pair,mode=mode,ready_ms=ready,prepare_ms=prep,
                          private_mib=private,working_set_mib=working,request_private_mib=ready_private,
                          request_working_set_mib=ready_working,first=mode==first,

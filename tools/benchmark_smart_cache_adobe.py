@@ -168,7 +168,7 @@ def main():
                 report["learning_run"]="settled_module_series_completed"
             win.ready(child,image.stem,time.monotonic()+120,check_idle)
             check_idle()
-            win.close_owned(child,image.stem)
+            win.close_owned(child,image.stem,check_idle)
             if not profile.is_file():raise RuntimeError("No learned profile file")
             file.write_text(json.dumps(report,indent=2),encoding="utf-8")
             time.sleep(1)
@@ -227,7 +227,7 @@ def main():
                 file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 if child.poll() is not None:raise RuntimeError("Adobe exited before ordinary close.")
                 check_idle()
-                win.close_owned(child,image.stem)
+                win.close_owned(child,image.stem,check_idle)
                 if child.poll() is None:raise RuntimeError("Owned Adobe application remains open.")
                 row["closed_normally"]=True
                 file.write_text(json.dumps(report,indent=2),encoding="utf-8")

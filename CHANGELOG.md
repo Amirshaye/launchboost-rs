@@ -5,6 +5,14 @@
 See the [draft release notes](docs/release-notes/v0.3.1-draft.md).
 No stable release is claimed.
 
+- Local Adobe Boost: create competing workers before opening the dashboard,
+  then match their settling age across OFF/released/candidate arms. Workers
+  must remain Normal-class at the pre-launch and readiness observations;
+  existing synthetic pressure is not an intended fresh launch to boost.
+  A late controller or changed worker class invalidates the run.
+- Local Adobe ordinary close: bound the post-timing re-observation of
+  the same responsive document/proxy to three seconds, including the
+  session-input check immediately before a close request.
 - Local Adobe Boost: finish timing and capture counters under pressure,
   release the test-owned workers and dashboard, then verify exact ordinary
   editor close. No successful row on a failed close.
