@@ -5,6 +5,10 @@ on:
       - experiment/v031-adobe-proxy-telemetry
     paths:
       - tools/benchmark_synthetic_compare.py
+      - live.rs
+      - live_policy.rs
+      - render_policy.rs
+      - gui.rs
       - .github/workflows/compare-released.yml
   workflow_dispatch:
 permissions:
@@ -34,7 +38,7 @@ jobs:
           $guiSha = 'c329c5b0324d62ee6c4154450d483a71680e7f44b42efff57b18096d321286b4'
           if ((Get-FileHash original/launchboost-gui.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $guiSha) { throw 'Original GUI hash mismatch' }
       - name: Balanced external synthetic comparison only (not Adobe readiness)
-        run: python tools/benchmark_synthetic_compare.py --original original/launchboost-gui.exe --candidate target/release/launchboost-gui.exe --original-sha256 c329c5b0324d62ee6c4154450d483a71680e7f44b42efff57b18096d321286b4 --output comparison --blocks 1
+        run: python tools/benchmark_synthetic_compare.py --original original/launchboost-gui.exe --candidate target/release/launchboost-gui.exe --original-sha256 c329c5b0324d62ee6c4154450d483a71680e7f44b42efff57b18096d321286b4 --output comparison --blocks 1 --overhead-seconds 5
       - uses: actions/upload-artifact@v4
         if: always()
         with:

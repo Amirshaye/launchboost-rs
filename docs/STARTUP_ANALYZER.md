@@ -237,3 +237,12 @@ comparison. Pilots never produce a savings summary. Full comparisons retain
 all matched triples, worst paired savings, maximum times and signed net
 savings, as well as median and wins. The target and both dashboard binaries
 are fingerprinted again at the end.
+
+
+The same released-versus-candidate synthetic comparison can optionally include
+`--overhead-seconds 5` (or 10). These are separate counterbalanced intervals
+with each dashboard minimized, no new target launches, and the same
+competing CPU load per condition. Report the exact dashboard CPU milliseconds
+per wall-second and observed memory, not application speedup. They are useful
+for detecting unnecessary monitoring work while retaining the same launch
+discovery policy.

@@ -131,7 +131,7 @@ fn logon(h: Handle) -> Option<(u64,u32,u32)> {
 
 #[derive(Clone,Copy)]
 struct ProcessEntry { pid: u32, parent: u32, render_hint: bool }
-fn processes_into(out:&mut Vec<ProcessEntry>) -> bool {
+fn processes_into(out:&mut Vec<ProcessEntry>,classify_render:bool) -> bool {
     out.clear();
     let raw = unsafe { CreateToolhelp32Snapshot(2,0) }; // TH32CS_SNAPPROCESS
     if raw == -1 { return false; }
@@ -141,7 +141,7 @@ fn processes_into(out:&mut Vec<ProcessEntry>) -> bool {
     e.size = size_of::<Entry>() as u32;
     if unsafe { Process32FirstW(snapshot.0,&mut e) } == 0 { return false; }
     loop {
-        out.push(ProcessEntry{pid:e.pid,parent:e.parent,render_hint:render_policy::render_hint(&e.name)});
+        out.push(ProcessEntry{pid:e.pid,parent:e.parent,render_hint:classify_render&&render_policy::render_hint(&e.name)});
         if unsafe { Process32NextW(snapshot.0,&mut e) } == 0 {
             if std::io::Error::last_os_error().raw_os_error()!=Some(18){out.clear();return false;}
             break;
@@ -151,7 +151,7 @@ fn processes_into(out:&mut Vec<ProcessEntry>) -> bool {
 }
 fn processes() -> Option<Vec<ProcessEntry>> {
     let mut out=Vec::with_capacity(256);
-    processes_into(&mut out).then_some(out)
+    processes_into(&mut out,false).then_some(out)
 }
 
 /// Samples only exact-image-name, established, same-logon render candidates.
@@ -168,8 +168,11 @@ impl RenderGuard {
     fn active(&self, now: Instant) -> bool {
         self.protect_until.is_some_and(|until|now<until)
     }
+    fn due(&self,now:Instant)->bool{
+        self.last_sample.map_or(true,|last|now.saturating_duration_since(last)>=render_policy::SAMPLE)
+    }
     fn observe(&mut self, list: &[ProcessEntry], account: (u64,u32,u32), now: Instant, current: u64) {
-        if self.last_sample.is_some_and(|last|now.saturating_duration_since(last)<render_policy::SAMPLE) {return;}
+        if !self.due(now){return;}
         self.last_sample=Some(now);
         // Keep only live candidate handles. Bound the guard's handle and CPU
         // cost even on machines that have many renderer processes.
@@ -259,13 +262,14 @@ pub struct Stats {
     pub busy: bool, pub running: bool, pub render_guard: bool,
     pub foreground_boosted:u64, pub ticks: u64, pub busy_ticks: u64, pub guarded_ticks: u64,
     pub delayed_samples: u64, pub max_sample_gap_ms: u64, pub max_scan_ms: u64,
+    pub render_samples:u64,
     pub uptime_ms: u64,
 }
 impl Stats {
     pub fn session_summary(self)->String{
-        format!("Live monitor: {} | {:.1}s observed | {} active / {} total leases ({} foreground) | {} scans | {} errors\r\n{} CPU samples, {} busy, {} render-guarded; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms — not a measured launch speedup.",
+        format!("Live monitor: {} | {:.1}s observed | {} active / {} total leases ({} foreground) | {} scans | {} errors\r\n{} CPU samples, {} busy, {} render-guarded; {} renderer checks; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms — not a measured launch speedup.",
             if self.running{"running"}else{"stopped"},self.uptime_ms as f64/1000.,
-            self.active,self.boosted,self.foreground_boosted,self.scans,self.errors,self.ticks,self.busy_ticks,self.guarded_ticks,
+            self.active,self.boosted,self.foreground_boosted,self.scans,self.errors,self.ticks,self.busy_ticks,self.guarded_ticks,self.render_samples,
             self.delayed_samples,self.max_sample_gap_ms,self.max_scan_ms)
     }
 }
@@ -370,16 +374,23 @@ impl Watch {
         // Reuse two buffers rather than allocate a new process vector and
         // hash table on every 50ms contention scan.
         let mut buffer=std::mem::take(&mut self.scan_buffer);
+        // The guard samples at 500 ms, while launch discovery must still
+        // scan every 50 ms during contention. Do not compare every image
+        // name against renderer hints on the nine intervening scans.
+        let render_due=loaded&&self.render_guard.due(now);
         let snapshot=if loaded {
             let start=Instant::now();
-            let complete=processes_into(&mut buffer);
+            let complete=processes_into(&mut buffer,render_due);
             self.stats.max_scan_ms=self.stats.max_scan_ms.max(start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
             complete.then_some(buffer.as_slice())
         } else {None};
         if loaded {
             if let Some(list)=snapshot {
                 self.stats.scans+=1;
-                self.render_guard.observe(list,self.account,now,clock());
+                if render_due{
+                    self.stats.render_samples=self.stats.render_samples.saturating_add(1);
+                    self.render_guard.observe(list,self.account,now,clock());
+                }
             } else {
                 self.stats.errors+=1;
             }
@@ -431,11 +442,13 @@ impl Watch {
                         }
                     }
                 }
-                let candidates = list.iter().filter(|e|
-                    Some(e.pid)!=direct&&!self.known.contains(&e.pid) && e.parent!=0 && e.parent!=self.me).map(|e|(e.pid,e.parent)).collect();
-                // Snapshot order is unspecified; resolve descendants even if
-                // the child is listed first, with a fixed generation limit.
+                // No candidate collection when Render Guard or a stale scan
+                // disallows admissions. Keep the known set current either way.
                 if safe_to_boost && now.elapsed()<=Duration::from_millis(250) {
+                    let candidates=list.iter().filter(|e|
+                        Some(e.pid)!=direct&&!self.known.contains(&e.pid)&&e.parent!=0&&e.parent!=self.me).map(|e|(e.pid,e.parent)).collect();
+                    // Snapshot order is unspecified; resolve descendants with
+                    // a fixed generation limit.
                     live_policy::visit_launch_tree(candidates, |pid,parent| {
                         if now.elapsed()>Duration::from_millis(250){return true;}
                         if let Some(created)=self.root_birth(parent) {
@@ -541,12 +554,20 @@ mod tests {
         assert!(!busy((100,200),(100,200)));
     }
     #[test]
+    fn render_classification_due_only_on_guard_cadence(){
+        let now=Instant::now();let mut guard=RenderGuard::default();
+        assert!(guard.due(now));guard.last_sample=Some(now);
+        assert!(!guard.due(now+Duration::from_millis(499)));
+        assert!(guard.due(now+Duration::from_millis(500)));
+        guard.clear();assert!(guard.due(now));
+    }
+    #[test]
     fn native_snapshot_reuses_the_caller_buffer() {
         let mut buffer=Vec::with_capacity(16384);
-        assert!(processes_into(&mut buffer));
+        assert!(processes_into(&mut buffer,false));
         assert!(buffer.iter().any(|entry|entry.pid==std::process::id()));
         let capacity=buffer.capacity();
-        assert!(processes_into(&mut buffer));
+        assert!(processes_into(&mut buffer,false));
         assert!(buffer.iter().any(|entry|entry.pid==std::process::id()));
         assert_eq!(buffer.capacity(),capacity);
     }

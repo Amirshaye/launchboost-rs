@@ -2,6 +2,8 @@
 
 ## 0.3.1-rc.1 (development candidate)
 
+- Avoid renderer-name classification on the intervening 50 ms launch scans; keep classification only on the existing 500 ms guard cadence and expose the count. Skip new candidate collection when admissions are disallowed, while preserving the launch scan frequency and fail-closed behavior.
+
 - Add user-click-only switching to an already-open, exact owned standby window, including ordinary minimized-window restoration, unique window and foreground checks. No process start or speed claim; Windows can deny the request.
 
 - Inline user-requested preparation now requires available physical RAM and commit, refuses unavailable counters, and rechecks headroom during reads. Resource-stopped preparation is surfaced and cannot train a policy.
