@@ -59,14 +59,14 @@ impl PressureGate {
 }
 
 /// During sustained contention without a new launch or active lease,
-/// tolerate at most 100 ms between scans instead of 50 ms. Return to the
+/// tolerate at most 75 ms between scans instead of 50 ms. Return to the
 /// faster cadence immediately on evidence of a launch, and leave the
 /// idle-system cadence unchanged. This is a bounded experimental tradeoff,
 /// not an assertion that any application will launch faster.
 pub(crate) fn scan_interval_ms(busy:bool,active:usize,quiet_for:Duration)->u64{
     if !busy{160}
     else if active!=0||quiet_for<Duration::from_secs(1){50}
-    else{100}
+    else{75}
 }
 
 /// A direct foreground observation may cover a brokered app whose parent
@@ -95,7 +95,7 @@ mod tests {
         let ms=Duration::from_millis;
         assert_eq!(scan_interval_ms(false,0,ms(99999)),160);
         assert_eq!(scan_interval_ms(true,0,ms(999)),50);
-        assert_eq!(scan_interval_ms(true,0,ms(1000)),100);
+        assert_eq!(scan_interval_ms(true,0,ms(1000)),75);
         assert_eq!(scan_interval_ms(true,4,ms(99999)),50);
         assert_eq!(scan_interval_ms(true,0,ms(0)),50);
     }

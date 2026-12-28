@@ -256,3 +256,15 @@ observation for each mode and order. The predecessor is pinned to source
 commit 67f1cdce386a6fcf48d2e470701f9b3a346b081f. Consider this an experiment;
 a scan interval increase trades detection latency for reduced monitoring
 cost. Reject it if paired launch latency regresses meaningfully.
+
+
+The first 100 ms quiet-cadence experiment, exact commit
+b6ee6694d462839a90391c609b9137cd88c87854, reduced the loaded resident
+dashboard CPU reading from 28.10 to 21.85 ms per wall-second on the same
+host, but regressed paired synthetic launch median by 2.60% (2/6 wins,
+60.01 ms net loss; worst 3.77% slower). It is not acceptable as the
+speed-first default. A 75 ms intermediate cadence is a separate candidate.
+Adoption requires no meaningful paired slowdown (no more than 1% median or aggregate net loss and
+no paired tail worse than 5%) and at least 10% lower loaded resident CPU
+per wall-second; repeat a passing observation before adoption;
+otherwise retain 50 ms. None of these trials measured Adobe readiness.

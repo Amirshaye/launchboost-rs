@@ -503,7 +503,7 @@ impl Monitor {
                 let gap=now.saturating_sub(last_sample);
                 last_sample=now;
                 watch.stats.ticks=watch.stats.ticks.saturating_add(1);
-                if wait==100{watch.stats.quiet_scan_ticks=watch.stats.quiet_scan_ticks.saturating_add(1);}
+                if wait==75{watch.stats.quiet_scan_ticks=watch.stats.quiet_scan_ticks.saturating_add(1);}
                 watch.stats.uptime_ms=now.as_millis().min(u128::from(u64::MAX)) as u64;
                 watch.stats.max_sample_gap_ms=watch.stats.max_sample_gap_ms.max(gap.as_millis().min(u128::from(u64::MAX)) as u64);
                 if gap>Duration::from_millis(500){watch.stats.delayed_samples=watch.stats.delayed_samples.saturating_add(1);}
