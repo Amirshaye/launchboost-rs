@@ -1,0 +1,57 @@
+name: Real Krita graphics application comparison (experimental)
+on:
+  push:
+    branches:
+      - experiment/v031-adobe-proxy-telemetry
+    paths:
+      - tools/benchmark_krita_hosted.py
+      - .github/workflows/compare-krita.yml
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        workers: [0, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo build --release --locked
+      - name: Fetch and verify published LaunchBoost binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL --retry 2 --max-time 120 'https://github.com/Amirshaye/launchboost-rs/releases/download/v0.2.9/LaunchBoost-Windows-x64.zip' -o original.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Original download failed' }
+          if ((Get-FileHash original.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f5fa81d385e9d17595c606ff3306f10db3e771bc6e3c2ac3a37b655b5ca0e4ac') { throw 'Original archive mismatch' }
+          Expand-Archive -Path original.zip -DestinationPath original
+      - name: Fetch pinned official portable Krita, verify publisher checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL --retry 2 --max-time 240 'https://download.kde.org/stable/krita/5.3.4.1/krita-x64-5.3.4.1.zip' -o krita.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Krita download failed' }
+          if ((Get-FileHash krita.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'eda810059a120171d30d4661c7684c73a8feb72b01ad5709531cbeb6e6b84d032') { throw 'Official portable archive mismatch' }
+          Expand-Archive -Path krita.zip -DestinationPath krita
+      - name: Synthetic PNG readiness in the real open-source editor
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $apps = @(Get-ChildItem -LiteralPath krita -Recurse -File -Filter 'krita.exe')
+          if ($apps.Count -ne 1) { throw 'Krita executable not unique' }
+          python tools/benchmark_krita_hosted.py --exe $apps[0].FullName --original original/launchboost-gui.exe --candidate target/release/launchboost-gui.exe --original-sha256 c329c5b0324d62ee6c4154450d483a71680e7f44b42efff57b18096d321286b4 --workers ${{ matrix.workers }} --output krita-comparison
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: krita-comparison-${{ matrix.workers }}
+          path: krita-comparison/krita-three-arm.json
+          if-no-files-found: warn

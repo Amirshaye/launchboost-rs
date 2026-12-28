@@ -287,3 +287,22 @@ from 32.79 to 27.32 ms/wall-second (16.7%). Both slower cadences were
 rejected and the original 50 ms contention interval was restored. The
 500 ms renderer classification cadence and other independent reductions
 remain. This is measured rejection, not an Adobe benchmark.
+
+### Real open-source graphics editor comparison (hosted experiment)
+
+The separate read-only `compare-krita.yml` workflow uses the official portable
+64-bit Krita 5.3.4.1 ZIP, verifies the publisher's SHA-256
+`eda810059a120171d30d4661c7684c73a8feb72b01ad5709531cbebe6e6b84d032`,
+and extracts it only into the disposable Windows runner. This is a real
+graphics-editor startup, with a unique synthetic PNG title and a responsive
+window confirmed for 200 ms. It is not Photoshop, Premiere, After Effects,
+or a claim about their readiness. First-run initialization is separately
+recorded before balanced OFF / released / candidate comparisons; actual CPU
+pressure, exact binary identity, readiness, ordinary close, and incomplete
+trials are retained. The idle and bounded synthetic-CPU-load conditions are
+separate. No user system install or app settings are touched, and no
+third-party binaries or traces are uploaded as artifacts. The workflow
+uploads only its own raw JSON timing report. The initial result is pending.
+
+Official [Krita download](https://krita.org/en/download/) and
+[publisher checksum](https://download.kde.org/stable/krita/5.3.4.1/krita-x64-5.3.4.1.zip.sha256).
