@@ -500,7 +500,7 @@ mod win {
             let path=suggestion.executable.clone();
             if cancel_standby_arm(){text(c.result,"Pending standby cancelled; select the app again after cancellation is acknowledged.");return}
             if !path.is_file(){text(c.result,"The observed executable is no longer available.");return}
-            cancel_smart_cache();
+            if cancel_smart_cache(){text(c.result,"Pending Smart Cache cancelled; select the app again after cancellation is acknowledged.");return}
             selected_text(c.path,&path);
             STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);st.profile=None;st.preparation=PreparationOptions::default();st.smart_profile=None;});
             text(c.cwd,"");text(c.arguments,"");refresh_controls();
@@ -1355,7 +1355,13 @@ mod win {
         let stats=LIVE.with(|slot|slot.borrow().as_ref().map(|m|m.status()));
         let Some(stats)=stats else{return};
         let summary=(stats.running,stats.active,stats.boosted,stats.errors as usize,stats.render_guard);
-        if LAST_LIVE.with(|v|v.replace(Some(summary)))==Some(summary) {return;}
+        let previous=LAST_LIVE.with(|v|v.replace(Some(summary)));
+        if previous==Some(summary) {return;}
+        if previous.is_some_and(|v|v.0)&&!stats.running&&invalidate_calibration_for_live_change(){
+            if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){
+                text(c.result,"Calibration cancelled because the Live Boost monitor stopped. Finish and restart; no policy was created.");
+            }
+        }
         if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)) {
             let label=if !stats.running {"Live Boost stopped · Retry".to_string()}
                 else if stats.errors!=0 {format!("Live Boost ON · {} errors",stats.errors)}
@@ -1365,8 +1371,23 @@ mod win {
             unsafe{InvalidateRect(c.live,null(),0);}
         }
     }
+    fn invalidate_calibration_for_live_change()->bool {
+        // Live Boost changes the CPU scheduling conditions during paired
+        // measurements. Preserve the partial observations but never train
+        // or save from a session whose monitoring state changed.
+        let changed=STATE.with(|s|{
+            let mut guard=s.borrow_mut();let Some(st)=guard.as_mut()else{return false};
+            let Some(cal)=st.calibration.as_mut()else{return false};
+            if cal.cancelled()||cal.decision().is_some(){return false;}
+            cal.cancel();true
+        });
+        if changed{refresh_controls();}
+        changed
+    }
     fn switch_live() {
         let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)) else{return};
+        let interrupted=invalidate_calibration_for_live_change();
+        let notice="Calibration cancelled because Live Boost changed. Finish and restart the paired trials; no policy was created.";
         LAST_LIVE.with(|v|v.replace(None));
         let previous=LIVE.with(|slot|slot.borrow_mut().take());
         if let Some(mut monitor)=previous {
@@ -1374,14 +1395,15 @@ mod win {
             let report=monitor.stop();
             if was_running {
                 text(c.live,if report.errors==0 {"Live Boost OFF   •   Enable"}else{"Live Boost OFF   •   Check errors"});
-                if report.errors!=0 {text(c.result,"Live Boost encountered a Windows error. Check the priority of running apps.");}
+                if report.errors!=0 {text(c.result,if interrupted{"Calibration cancelled; Live Boost encountered a Windows error. Check running app priorities."}else{"Live Boost encountered a Windows error. Check the priority of running apps."});}
+                else if interrupted{text(c.result,notice);}
                 unsafe{InvalidateRect(c.live,null(),0);}
                 return;
             }
         }
         match launchboost::live::Monitor::start() {
-            Ok(m)=>{m.set_learning(STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.learning)));LIVE.with(|slot|slot.replace(Some(m)));live_status();}
-            Err(e)=>{text(c.live,"Live Boost unavailable · Retry");text(c.result,e);}
+            Ok(m)=>{m.set_learning(STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.learning)));LIVE.with(|slot|slot.replace(Some(m)));live_status();if interrupted{text(c.result,notice);}}
+            Err(e)=>{text(c.live,"Live Boost unavailable · Retry");text(c.result,&if interrupted{format!("{notice} {e}")}else{e.to_owned()});}
         }
     }
     fn dispatch(hwnd:Handle,msg:u32,wparam:usize,lparam:isize)->isize{
@@ -1496,11 +1518,11 @@ mod win {
                     }
                     ID_BROWSE=>{
                         if cancel_standby_arm(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending standby cancelled; browse again after cancellation is acknowledged.");}return 0}
+                        if cancel_smart_cache(){if let Some(c)=STATE.with(|s|s.borrow().as_ref().map(|st|st.controls)){text(c.result,"Pending Smart Cache cancelled; browse again after cancellation is acknowledged.");}return 0}
                         let c=STATE.with(|s|s.borrow().as_ref().filter(|st|st.worker.is_none()&&st.calibration.is_none()).map(|st|st.controls));
                         if let Some(c)=c {
                             match pick(hwnd,false,false) {
                                 Ok(Some(path))=>{
-                                    cancel_smart_cache();
                                     selected_text(c.path,&path);
                                     STATE.with(|s|{if let Some(st)=s.borrow_mut().as_mut(){st.selected=Some(path);st.profile=None;st.preparation=PreparationOptions::default();st.smart_profile=None;}});
                                     text(c.cwd,"");text(c.arguments,"");refresh_controls();text(c.result,"Ready. Choose an action; only Measure runs without cache preparation.");
@@ -1786,10 +1808,25 @@ mod win {
                 unsafe{SendMessageW(c.calibrate,BM_CLICK,0,0);}
                 let active_ok=invalid_ok&&[c.cwd,c.arguments,c.timeout,c.cache_options,c.standby_nav,c.smart_cache_nav].iter().all(|h|unsafe{IsWindowEnabled(*h)}==0)&&unsafe{IsWindowEnabled(c.next)}!=0&&unsafe{IsWindowEnabled(c.browse)}==0
                     &&get_text(c.progress).contains("0 / 8");
+                let live_change_ok=invalidate_calibration_for_live_change()
+                    &&STATE.with(|s|s.borrow().as_ref().and_then(|st|st.calibration.as_ref()).is_some_and(|cal|cal.cancelled()&&cal.decision().is_none()))
+                    &&unsafe{IsWindowEnabled(c.next)}==0&&unsafe{IsWindowEnabled(c.save)}==0;
                 unsafe{SendMessageW(c.finish,BM_CLICK,0,0);}
                 let cancelled_ok=[c.cwd,c.arguments,c.timeout,c.cache_options,c.standby_nav,c.smart_cache_nav].iter().all(|h|unsafe{IsWindowEnabled(*h)}!=0)&&unsafe{IsWindowEnabled(c.next)}==0&&unsafe{IsWindowEnabled(c.browse)}!=0
                     &&get_text(c.result).contains("No policy was created");
-                unsafe{PostQuitMessage(if active_ok&&cancelled_ok{0}else{1});}
+                // Simulate an armed worker without touching files or opening
+                // a native picker. Browse must cancel and wait for its ack.
+                let (tx,rx)=mpsc::channel();
+                let flag=Arc::new(AtomicBool::new(false));
+                STATE.with(|s|if let Some(st)=s.borrow_mut().as_mut(){st.cache_worker=Some(rx);st.cache_cancel=Some(Arc::clone(&flag));});
+                refresh_controls();
+                unsafe{SendMessageW(c.browse,BM_CLICK,0,0);}
+                let browse_waits=flag.load(Ordering::Relaxed)&&STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.cache_worker.is_some()&&st.selected==test_path))
+                    &&get_text(c.result).contains("after cancellation is acknowledged");
+                let _=tx.send(Ok(CacheWork::Stopped("Test cache cancelled.".into())));
+                poll_smart_cache();
+                let acknowledged=STATE.with(|s|s.borrow().as_ref().is_some_and(|st|st.cache_worker.is_none()&&st.selected==test_path));
+                unsafe{PostQuitMessage(if active_ok&&live_change_ok&&cancelled_ok&&browse_waits&&acknowledged{0}else{1});}
             }else{unsafe{PostQuitMessage(1);}}
         }
         if let Some(action)=self_test {
