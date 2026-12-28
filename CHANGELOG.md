@@ -5,6 +5,9 @@
 See the [draft release notes](docs/release-notes/v0.3.1-draft.md).
 No stable release is claimed.
 
+- Startup Analyzer: preserve an empty case or malformed declared pair count
+  as incomplete evidence; reject invalid transition wall timing and suppress
+  surviving percentages without losing diagnostic phase timings.
 - Adaptive policies: publish only after a fully synced staging write; refuse
   existing destinations and malformed decision flags.
 - Portable validation: retain sanitized calibration failure reason and CPU

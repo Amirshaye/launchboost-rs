@@ -139,6 +139,32 @@ class StartupAnalyzer(unittest.TestCase):
         pilot = analyzer.analyze(dict(status="pilot",rows=rows+[None]))
         self.assertEqual(pilot["groups"][0]["comparisons"]["off_vs_on"],{"status":"diagnostic_pilot_only"})
 
+    def test_empty_cases_and_invalid_declared_counts_are_not_full_evidence(self):
+        rows = [sample(0, "off", 100), sample(0, "on", 50)]
+        valid = dict(status="complete",pairs=1,rows=rows)
+        for report in (
+            dict(status="complete",results=[valid,dict(status="complete",pairs=1,rows=[])]),
+            dict(status="complete",cases=[valid,dict(status="incomplete",samples=[])]),
+            dict(status="complete",conditions=[valid,dict(trials=[])]),
+            dict(status="complete",pairs="1",results=[valid]),
+            *[dict(status="complete",pairs=n,rows=rows) for n in (0,-1,None,"1",True,10000)],
+            dict(status="complete",pairs=1,rows=rows,transition_probes=[
+                dict(kind="first-loaded-transition",enabled=False,wall_ms=-5)]),
+        ):
+            result=analyzer.analyze(report)
+            self.assertEqual(result["evidence_status"],"partial_or_invalid_measurements")
+            group=result["groups"][0]
+            self.assertEqual(group["comparisons"]["off_vs_on"],
+                             {"status":"unknown_incomplete_or_unclassified_source"})
+            self.assertEqual(group["phases"]["off"]["elapsed_ms"]["samples"],1)
+        empty=analyzer.analyze(dict(status="complete",pairs=1,rows=[]))
+        self.assertEqual(empty["evidence_status"],"unknown_no_raw_measurements")
+        self.assertEqual(empty["discarded_records_or_blocks"],1)
+        two=analyzer.analyze(dict(status="complete",results=[valid,valid]))
+        self.assertEqual(two["discarded_records_or_blocks"],0)
+        self.assertEqual(len(two["groups"]),2)
+        self.assertTrue(all(g["comparisons"]["off_vs_on"]["median_paired_saving_pct"]==50 for g in two["groups"]))
+
     def test_pilot_never_claims_paired_savings(self):
         r=analyzer.analyze(dict(status="pilot",rows=[sample(0,"off"),sample(0,"candidate",50)]))
         self.assertEqual(r["evidence_status"],"diagnostic_pilot_only")

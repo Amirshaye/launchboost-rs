@@ -73,8 +73,10 @@ proof of editing-ready state. See the [Win32 timeout documentation](https://lear
   minimum, and maximum of wall timing and observed process activity.
 - `comparisons` contains descriptive paired timings only when both compared
   arms have complete, unique matching pair IDs and positive finite timing
-  values. A declared pair count must match. Incomplete source runs and
-  unclassified/conflicting arm records suppress comparisons. A comparison's
+  values. A declared pair count must match. Empty raw case blocks,
+  malformed explicit pair counts and invalid transition wall timings
+  suppress surviving comparative claims; raw phase diagnostics remain.
+  Incomplete source runs and unclassified/conflicting arm records suppress comparisons. A comparison's
   reported percentage includes all valid matched pairs, not only winners.
 - For standby, click-to-ready, prior preparation and their sum are shown
   separately. A short click-to-ready time from a resident process is not

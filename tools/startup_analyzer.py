@@ -195,6 +195,8 @@ def raw_groups(report):
     source_kind, blocks = containers(report)
     groups = []
     discarded = 0
+    if source_kind != "flat" and "pairs" in report and not pair_id(report["pairs"]):
+        discarded += 1
     count = 0
     if len(blocks) > MAX_GROUPS:
         raise ValueError("Too many result groups.")
@@ -204,9 +206,16 @@ def raw_groups(report):
             continue
         rows = next((block[key] for key in ("rows", "samples", "trials")
                      if isinstance(block.get(key), list)), None)
-        if rows is None:
+        if not rows:
+            # Empty nested cases used to disappear entirely and allow a
+            # surviving fast case to look like the complete experiment.
             discarded += 1
             continue
+        declared_pairs = pair_id(block.get("pairs"))
+        if "pairs" in block and (declared_pairs is None or declared_pairs == 0):
+            # A malformed explicit count is not a legacy missing count.
+            # Keep raw phase timings as diagnostics, not paired savings.
+            discarded += 1
         count += len(rows)
         if count > MAX_ROWS:
             raise ValueError("Too many raw measurements.")
@@ -222,7 +231,6 @@ def raw_groups(report):
             if len(groups) + len(partitions) > MAX_GROUPS:
                 raise ValueError("Too many measurement groups.")
         for (clock, _), partition in partitions.items():
-            declared_pairs = pair_id(block.get("pairs"))
             groups.append((clock, partition, declared_pairs, declared_status(block),
                            pressure_label(partition[0], block, report), group_roster(block, report),
                            block.get("requested_budget_mib",report.get("requested_budget_mib")),
@@ -609,7 +617,8 @@ def transition_summary(report):
     rows=report.get("transition_probes",[])
     if not isinstance(rows,list):return {"rows":0,"invalid":1,"wall_ms":metric([],0)}
     if len(rows)>MAX_ROWS:raise ValueError("Too many transition probes.")
-    valid=[r for r in rows if isinstance(r,dict) and r.get("kind")=="first-loaded-transition" and row_arm(r)=="off"]
+    valid=[r for r in rows if isinstance(r,dict) and r.get("kind")=="first-loaded-transition"
+           and row_arm(r)=="off" and number(r.get("wall_ms"),.001,MAX_MS) is not None]
     return {
         "rows":len(rows),"invalid":len(rows)-len(valid),
         "wall_ms":metric([number(r.get("wall_ms"),.001,MAX_MS) for r in valid],len(rows)),
