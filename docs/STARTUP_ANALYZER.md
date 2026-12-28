@@ -83,6 +83,13 @@ that all users or other Windows sessions are inactive. No key content,
 mouse coordinates, input timestamps or activity history are saved.
 [Microsoft GetLastInputInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo).
 
+Adobe Boost measures readiness while pressure workers and the dashboard
+remain active, then stops the test-owned workers and dashboard before
+attempting a verified ordinary close. A failed close still leaves an
+incomplete comparison. Standby retains a separate diagnostic observation
+when the second invocation is unsuccessful; a nonzero exit is not treated
+as verified reuse or a comparative result.
+
 ## Read the result
 
 - `phases` shows sample count, valid/missing-or-invalid count, median,

@@ -127,6 +127,65 @@ class ComparisonTest(unittest.TestCase):
                         self.assertTrue(report["rows"][0]["session_input_interrupted"])
                         self.assertFalse(report["rows"][0]["closed_normally"])
 
+    def test_timed_pressure_is_released_before_ordinary_close(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from contextlib import contextmanager
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);exe=root/"Photoshop.exe";exe.write_bytes(b"fixture")
+            paths={}
+            for name in ("original","candidate"):
+                d=root/name;d.mkdir();paths[name]=d/"launchboost-gui.exe"
+                paths[name].write_bytes(name.encode())
+            output=root/"result"
+            argv=["test","--exe",str(exe),"--original",str(paths["original"]),
+                  "--candidate",str(paths["candidate"]),"--output",str(output),
+                  "--pilot","--workers","2"]
+            probe=MagicMock()
+            probe.prelaunch.return_value=(80,(100,200))
+            probe.system.return_value=(120,300)
+            probe.counters.return_value=dict(cpu_ms=1,read_mib=0,write_mib=0)
+            probe.memory.return_value=(10,20)
+            probe.priority.return_value=32
+            events=[]
+            worker=MagicMock();worker.poll.return_value=None
+            @contextmanager
+            def controlled_pressure(count,folder):
+                events.append("pressure_start")
+                try:yield [worker,worker]
+                finally:events.append("pressure_end")
+            @contextmanager
+            def dashboard(probe,path):
+                events.append("dashboard_start")
+                try:yield MagicMock()
+                finally:events.append("dashboard_end")
+            def ready(p,marker,deadline,observe):
+                events.append("ready");observe(p);return 42
+            probe.ready.side_effect=ready
+            def close(p,marker):
+                self.assertEqual(events.count("pressure_start"),events.count("pressure_end"))
+                self.assertEqual(events.count("dashboard_start"),events.count("dashboard_end"))
+                events.append("closed")
+                p.poll.return_value=0
+            probe.close_owned.side_effect=close
+            def spawn(*args,**kwargs):
+                p=MagicMock();p.poll.return_value=None;return p
+            with patch.object(bench,"os",SimpleNamespace(name="nt",cpu_count=lambda:8)), \
+                 patch.object(bench.sys,"argv",argv),patch.object(bench,"Probe",return_value=probe), \
+                 patch.object(bench,"other_adobe_running",return_value=False), \
+                 patch.object(bench,"running",return_value=False), \
+                 patch.object(bench,"require_no_creative_apps"), \
+                 patch.object(bench,"pressure",side_effect=controlled_pressure), \
+                 patch.object(bench,"dashboard",side_effect=dashboard), \
+                 patch.object(bench.subprocess,"Popen",side_effect=spawn), \
+                 patch.object(bench.time,"sleep"),patch("builtins.print"):
+                bench.main()
+            report=json.loads((output/"adobe-boost-report.json").read_text())
+            self.assertEqual(report["status"],"pilot")
+            self.assertEqual(events.count("closed"),3)
+            self.assertTrue(all(r["closed_normally"] and r["pressure_released_before_close"] for r in report["rows"]))
+
     def test_application_mode_is_explicit_and_limited(self):
         self.assertEqual(bench.app_readiness(Path("AfterFX.exe"),"application-window"),"after effects")
         self.assertEqual(bench.app_readiness(Path("Adobe Premiere Pro.exe"),"application-window"),"premiere pro")

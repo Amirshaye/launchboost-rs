@@ -53,6 +53,39 @@ class AdobeBenchmark(unittest.TestCase):
                     self.assertEqual(report["status"],"incomplete")
                     self.assertNotIn("summary",report)
 
+    def test_failed_second_invocation_preserves_only_diagnostic(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);exe=root/"Photoshop.exe";exe.write_bytes(b"fixture")
+            output=root/"result"
+            win=MagicMock()
+            win.counters.return_value=dict(cpu_ms=1,read_mib=0)
+            win.memory.return_value=(10,20)
+            child=MagicMock();child.pid=42;child.poll.return_value=None
+            request=MagicMock();request.pid=43;request.poll.return_value=1
+            with patch.object(adobe,"os",SimpleNamespace(name="nt")), \
+                 patch.object(sys,"argv",["test","--exe",str(exe),"--output",str(output),"--pairs","2"]), \
+                 patch.object(adobe,"Windows",return_value=win), \
+                 patch.object(adobe,"other_adobe_running",return_value=False), \
+                 patch.object(adobe,"running",return_value=False), \
+                 patch.object(adobe,"require_no_creative_apps"), \
+                 patch.object(adobe.random.Random,"shuffle"), \
+                 patch.object(adobe.subprocess,"NORMAL_PRIORITY_CLASS",32,create=True), \
+                 patch.object(adobe.subprocess,"Popen",side_effect=[child,request]):
+                with self.assertRaisesRegex(RuntimeError,"did not exit successfully"):
+                    adobe.main()
+            report=json.loads((output/"adobe-standby-report.json").read_text())
+            self.assertEqual(report["status"],"incomplete")
+            self.assertEqual(report["rows"],[])
+            self.assertNotIn("summary",report)
+            d=report["standby_reuse_diagnostics"][0]
+            self.assertEqual(d["request_exit_code"],1)
+            self.assertTrue(d["original_document_observed"])
+            self.assertEqual(d["status"],"ordinary_invocation_not_successful")
+            win.close_owned.assert_not_called()
+
     def test_prepared_click_is_not_all_in(self):
         rows=[dict(pair=0,mode="normal",ready_ms=10000,prepare_ms=0,private_mib=0,working_set_mib=0),
               dict(pair=0,mode="standby",ready_ms=1000,prepare_ms=10000,private_mib=2000,working_set_mib=1000)]

@@ -396,14 +396,24 @@ def main():
                     win.ready(p,marker,time.monotonic()+120,check_idle)
                     check_idle()
                     ready=(time.perf_counter()-start)*1000
+                    # Preserve the successful document observation as
+                    # diagnostic evidence even when the ordinary invocation
+                    # exits nonzero. It cannot authorize comparative savings.
+                    diagnostic=dict(pair=pair,prepare_ms=prep,observed_request_ready_ms=ready,
+                                    original_document_observed=True,
+                                    distinct_request_pid=request.pid!=p.pid)
+                    report.setdefault("standby_reuse_diagnostics",[]).append(diagnostic)
                     if request.pid!=p.pid and request.poll() is None:
-                        # Some versions start a second process rather than reuse.
-                        # Don't claim standby if a second process stays live.
                         try: request.wait(timeout=5)
                         except subprocess.TimeoutExpired:
+                            diagnostic["status"]="second_invocation_still_running"
                             raise RuntimeError("Second invocation has not exited; standby reuse unverified.")
-                    if request.pid==p.pid or request.poll()!=0:
+                    code=request.poll()
+                    diagnostic["request_exit_code"]=code if type(code) is int and -(1<<31)<=code<1<<32 else None
+                    if request.pid==p.pid or code!=0:
+                        diagnostic["status"]="ordinary_invocation_not_successful"
                         raise RuntimeError("Ordinary second invocation did not exit successfully.")
+                    diagnostic["status"]="ordinary_invocation_exited_successfully"
                 ready_private,ready_working=win.memory(p)
                 counters=win.counters(p)
                 check_idle()

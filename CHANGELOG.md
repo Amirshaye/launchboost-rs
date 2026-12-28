@@ -5,6 +5,12 @@
 See the [draft release notes](docs/release-notes/v0.3.1-draft.md).
 No stable release is claimed.
 
+- Local Adobe Boost: finish timing and capture counters under pressure,
+  release the test-owned workers and dashboard, then verify exact ordinary
+  editor close. No successful row on a failed close.
+- Standby benchmark: preserve observed document readiness and bounded
+  second-invocation exit status separately when reuse is not successful;
+  still reject nonzero or unverified invocation and suppress savings.
 - Local Adobe comparisons: shared optional unattended session-input-idle
   gate on Boost, Standby and Smart Cache before launch, during readiness
   and before ordinary editor close. Recheck before a standby reuse

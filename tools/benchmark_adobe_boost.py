@@ -442,19 +442,29 @@ def main():
                         # If close fails, preserve this row without promoting a
                         # failed trial to a complete comparison.
                         report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
-                        if p.poll() is not None:raise RuntimeError("Adobe exited before ordinary close; trial not complete.")
-                        # Retain the synthetic editor if new session input was
-                        # observed, so we never close over potential user work.
-                        check_idle()
-                        if document:probe.close_owned(p,image.stem)
-                        else:probe.close_proxy(p,hwnd,expected)
-                        if p.poll() is None:raise RuntimeError("Owned Adobe application remains open.")
-                        row["closed_normally"]=True
                     except InputInterrupted:
                         row["session_input_interrupted"]=True
                         raise
                     finally:
                         report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+                # The timing and counters were captured under the declared
+                # pressure. Stop and join only our synthetic CPU workers,
+                # and close the owned dashboard, BEFORE the ordinary editor
+                # close. A transient saturated WM_NULL failure is not a
+                # reason to terminate or skip exact document verification.
+                row["pressure_released_before_close"]=True
+                try:
+                    if p.poll() is not None:raise RuntimeError("Adobe exited before ordinary close; trial not complete.")
+                    check_idle()
+                    if document:probe.close_owned(p,image.stem)
+                    else:probe.close_proxy(p,hwnd,expected)
+                    if p.poll() is None:raise RuntimeError("Owned Adobe application remains open.")
+                    row["closed_normally"]=True
+                except InputInterrupted:
+                    row["session_input_interrupted"]=True
+                    raise
+                finally:
+                    report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 print(json.dumps({k:v for k,v in row.items() if k!="startup_timeline"}),flush=True)
                 time.sleep(1)
         if any(sha256_file(paths[k])!=hashes[k] for k in paths) or sha256_file(exe)!=report["exe_sha256"]:
