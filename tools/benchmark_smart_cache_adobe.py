@@ -11,13 +11,15 @@ import math
 import os
 from pathlib import Path
 import random
+import itertools
+import statistics
 import subprocess
 import time
 
 from benchmark_adobe import Windows,png,sha256_file,running
 from benchmark_adobe_boost import other_adobe_running,NORMAL
 
-def preparation(data,expected_strategy="sequential"):
+def preparation(data,expected_strategy="sequential",requested_mib=64):
     """Validate successful observed reads, never treat a skipped gate as warm."""
     if not isinstance(data,dict):raise ValueError("Invalid preparation observation")
     fields=[data.get(k) for k in ("files","bytes_read","effective_budget_bytes")]
@@ -26,10 +28,44 @@ def preparation(data,expected_strategy="sequential"):
     elapsed=data.get("elapsed_ms")
     if (expected_strategy not in ("sequential","coverage") or data.get("strategy")!=expected_strategy
         or data.get("stop") not in ("Complete","Budget","Deadline")
-        or not 1<=files<=64 or not 0<read<=budget<=64*1024*1024
+        or requested_mib not in (16,32,64) or not 1<=files<=64 or not 0<read<=budget<=requested_mib*1024*1024
         or type(elapsed) not in (int,float) or not math.isfinite(elapsed) or not 0<=elapsed<=60000):
         raise ValueError("No valid Smart Cache preparation; stop instead of reporting a false warm trial")
     return dict(stop=data["stop"],files=files,bytes_read=read,effective_budget_bytes=budget,elapsed_ms=elapsed,strategy=expected_strategy)
+
+STRATEGY_ARMS=("baseline","sequential","coverage")
+def strategy_orders():
+    """Each of three arms appears twice in each order position."""
+    rows=list(itertools.permutations(STRATEGY_ARMS))
+    random.Random(39173).shuffle(rows)
+    return rows
+
+def strategy_summary(rows):
+    by_pair={}
+    for row in rows:
+        mode=row.get("variant");pair=row.get("pair")
+        ready=row.get("ready_ms");total=row.get("total_ms")
+        if (mode not in STRATEGY_ARMS or type(pair) is not int or not 0<=pair<6
+            or row.get("closed_normally") is not True
+            or any(type(n) not in (int,float) or not math.isfinite(n) or n<=0 for n in (ready,total))
+            or total<ready):
+            raise ValueError("Invalid or unclosed Smart Cache strategy trial")
+        arm=by_pair.setdefault(pair,{})
+        if mode in arm:raise ValueError("Duplicate arm")
+        arm[mode]=row
+    if set(by_pair)!=set(range(6)) or any(set(p)!=set(STRATEGY_ARMS) for p in by_pair.values()):
+        raise ValueError("Incomplete Smart Cache strategy triples")
+    out=[]
+    for base,test in (("baseline","sequential"),("baseline","coverage"),("sequential","coverage")):
+        for clock in ("ready_ms","total_ms"):
+            a=[by_pair[i][base][clock] for i in range(6)]
+            b=[by_pair[i][test][clock] for i in range(6)]
+            pct=[100*(x-y)/x for x,y in zip(a,b)]
+            out.append(dict(baseline=base,test=test,clock=clock,pairs=6,
+                            median_paired_saving_pct=statistics.median(pct),
+                            wins=sum(v>0 for v in pct),net_saving_ms=sum(a)-sum(b),
+                            worst_paired_saving_pct=min(pct),baseline_max_ms=max(a),test_max_ms=max(b)))
+    return out
 
 def bounded_profile_hash(path):
     if path.suffix.casefold()!=".lb-cache" or path.is_symlink() or not path.is_file():
@@ -49,8 +85,11 @@ def main():
     p.add_argument("--pairs",type=int,choices=(2,4,8),default=8)
     p.add_argument("--pilot",action="store_true")
     p.add_argument("--strategy",choices=("sequential","coverage"),default="sequential")
+    p.add_argument("--budget-mib",type=int,choices=(16,32,64),default=32)
+    p.add_argument("--compare-strategies",action="store_true",help="six counterbalanced baseline / sequential / coverage triples, equal requested budget")
     args=p.parse_args()
     if os.name!="nt" or os.getenv("GITHUB_ACTIONS")=="true":p.error("Explicit local Windows test only")
+    if args.compare_strategies and args.pilot:p.error("The strategy comparison needs all six matched triples")
     exe=args.exe.absolute();cache=args.cache.resolve(strict=True)
     # Pass the original absolute paths to the Rust guard; resolving them here
     # would conceal a linked/junction ancestor from its fail-closed checks.
@@ -66,8 +105,10 @@ def main():
     count=1 if args.pilot else args.pairs
     order=["baseline"] if args.pilot else ["baseline","warm"]*(count//2)
     random.Random(39173).shuffle(order)
+    orders=strategy_orders() if args.compare_strategies else [(first,"warm" if first=="baseline" else "baseline") for first in order]
     report=dict(method="Photoshop synthetic document-ready, independent closed process, mixed OS cache; no cache flush",
-                status="in_progress",strategy=args.strategy,pairs=count,rows=[],**hashes)
+                status="in_progress",strategy="matched strategies" if args.compare_strategies else args.strategy,
+                requested_budget_mib=args.budget_mib,pairs=len(orders),rows=[],**hashes)
     try:
         if args.learn_profile:
             # Separate preparation/learning launch, explicitly excluded from
@@ -102,20 +143,21 @@ def main():
         report["profile_files"]=check["files"]
         profile_hash=bounded_profile_hash(profile)
         report["profile_sha256"]=profile_hash
-        for i,first in enumerate(order):
-            for mode in (first,"warm" if first=="baseline" else "baseline"):
+        for i,arms in enumerate(orders):
+            for mode in arms:
                 if bounded_profile_hash(profile)!=profile_hash:raise RuntimeError("Private profile changed during measurement")
                 if other_adobe_running() or running(Path("launchboost-gui.exe")):raise RuntimeError("Unexpected editor or dashboard; stopping")
                 image=args.output/f"LB_cache_{i}_{mode}.png";png(image,(20,40,60))
                 warm=None;prep_ms=0.
-                if mode=="warm":
+                strategy=mode if args.compare_strategies else args.strategy
+                if mode!="baseline":
                     start=time.perf_counter()
-                    output=subprocess.run([str(cache),"warm-for",str(root),str(exe),str(profile),"32","5",args.strategy],
+                    output=subprocess.run([str(cache),"warm-for",str(root),str(exe),str(profile),str(args.budget_mib),"5",strategy],
                                           check=True,capture_output=True,text=True,timeout=40)
                     prep_ms=(time.perf_counter()-start)*1000
                     raw=json.loads(output.stdout)
                     report["last_preparation_stop"]=raw.get("stop") if isinstance(raw,dict) and raw.get("stop") in ("Complete","Budget","Deadline","Busy","Stale","ReadError","Cancelled","NoBudget","Unsupported") else "unknown"
-                    warm=preparation(raw,args.strategy)
+                    warm=preparation(raw,strategy,args.budget_mib)
                     if other_adobe_running():raise RuntimeError("Unexpected Adobe process after preparation")
                 start=time.perf_counter()
                 child=subprocess.Popen([str(exe),str(image.resolve())],cwd=exe.parent,creationflags=NORMAL)
@@ -123,14 +165,19 @@ def main():
                 ready=(time.perf_counter()-start)*1000
                 row=dict(pair=i,variant=mode,ready_ms=ready,readiness_event="photoshop-document",
                          total_ms=ready+prep_ms,warm_ms=prep_ms,preparation=warm,
-                         process_counters=win.counters(child))
-                win.close_owned(child,image.stem)
+                         process_counters=win.counters(child),closed_normally=False)
                 report["rows"].append(row)
+                file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+                if child.poll() is not None:raise RuntimeError("Adobe exited before ordinary close.")
+                win.close_owned(child,image.stem)
+                if child.poll() is None:raise RuntimeError("Owned Adobe application remains open.")
+                row["closed_normally"]=True
                 file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 print(json.dumps(row),flush=True)
                 time.sleep(1)
         if (sha256_file(exe)!=hashes["executable_sha256"] or sha256_file(cache)!=hashes["cache_sha256"]
             or bounded_profile_hash(profile)!=profile_hash):raise RuntimeError("Test binary or private profile changed")
+        if args.compare_strategies:report["strategy_summary"]=strategy_summary(report["rows"])
         report["status"]="pilot" if args.pilot else "complete"
     except BaseException:
         report["status"]="incomplete";raise

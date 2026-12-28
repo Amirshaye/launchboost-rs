@@ -71,9 +71,13 @@ redistributing smaller module capacity. A 32 MiB budget for 64 sufficiently
 large modules plans 512 KiB per module instead of filling the first eight
 4 MiB caps. The same read-rate, idle/CPU/memory, stale metadata and deadlines
 apply. Actual reads may stop early. Wider file coverage is not evidence that
-more critical pages were loaded. Compare separately with
-`benchmark_smart_cache_adobe.py --strategy coverage` versus the default;
-avoid treating mixed OS cache as cold and never drop skipped trials.
+more critical pages were loaded. The local Photoshop harness supports separate strategy comparisons and
+`--compare-strategies`, which uses all six counterbalanced orders of baseline,
+sequential and coverage with the same requested `--budget-mib 16|32|64`.
+It reports click-to-ready and all-in preparation plus ready separately, keeping
+worst as well as median, net and wins. A skipped warm or failed ordinary close
+leaves the comparison incomplete; no inferred speedup is presented. Avoid
+treating mixed OS cache as cold.
 
 For applications that load modules gradually, the new explicit
 `learn-series` command (or Learn a short module series from standby) captures

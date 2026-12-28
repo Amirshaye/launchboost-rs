@@ -19,7 +19,7 @@ MAX_COUNTER = 1_000_000_000_000
 COUNTERS = ("cpu_ms", "read_mib", "write_mib")
 ARMS = {
     "normal": "normal", "standby": "standby", "baseline": "baseline",
-    "warm": "warm", "off": "off", "on": "on", "candidate": "candidate",
+    "warm": "warm", "sequential":"sequential", "coverage":"coverage", "off": "off", "on": "on", "candidate": "candidate",
     "original": "original", "v029": "original", "v0.2.9": "original",
 }
 CONTEXT_KEYS = ("readiness_event", "case", "app", "workload", "workers", "condition", "load", "pressure", "pressure_level", "load_level", "pressure_workers")
@@ -208,11 +208,11 @@ def phase(row, arm, clock):
             ("standby_all_in", all_in, final),
         ]
     result = [(arm, wall, final)]
-    if arm in ("baseline", "warm"):
+    if arm in ("baseline", "warm", "sequential", "coverage"):
         if "total_ms" in row:
             result.append((arm + "_all_in", total, {key: None for key in COUNTERS}))
-        if arm == "warm" and "warm_ms" in row:
-            result.append(("warm_preparation", number(row.get("warm_ms"), upper=MAX_MS),
+        if arm != "baseline" and "warm_ms" in row:
+            result.append((arm + "_preparation", number(row.get("warm_ms"), upper=MAX_MS),
                            {key: None for key in COUNTERS}))
     return result
 
@@ -309,6 +309,7 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
     arms = {}
     phases = {}
     unknown = 0
+    unclosed=any("closed_normally" in row and row["closed_normally"] is not True for row in rows)
     for row in rows:
         arm = row_arm(row)
         if arm is None:
@@ -319,17 +320,18 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
             phases.setdefault(label, []).append((wall, values))
     comparisons = {}
     for left, right in (("normal", "standby"), ("off", "on"), ("off", "original"), ("off", "candidate"),
-                        ("original", "candidate"), ("baseline", "warm")):
+                        ("original", "candidate"), ("baseline", "warm"), ("baseline", "sequential"),
+                        ("baseline", "coverage"), ("sequential", "coverage")):
         if left in arms and right in arms:
             comparisons[left + "_vs_" + right] = compare(
                 arms[left], arms[right], clock, clock, declared_pairs)
     if "normal" in arms and "standby" in arms and clock == "ready_ms":
         comparisons["normal_vs_standby_all_in"] = compare(
             arms["normal"], arms["standby"], "ready_ms", "standby_all_in", declared_pairs)
-    if "baseline" in arms and "warm" in arms:
-        comparisons["baseline_vs_warm_all_in"] = compare(
-            arms["baseline"], arms["warm"], "total_ms", "total_ms", declared_pairs)
-    if unknown or parent_status in ("in_progress", "incomplete", "failed", "cancelled") or group_status in ("in_progress", "incomplete", "failed", "cancelled"):
+    for left,right in (("baseline","warm"),("baseline","sequential"),("baseline","coverage"),("sequential","coverage")):
+        if left in arms and right in arms:
+            comparisons[left+"_vs_"+right+"_all_in"]=compare(arms[left],arms[right],"total_ms","total_ms",declared_pairs)
+    if unknown or unclosed or parent_status in ("in_progress", "incomplete", "failed", "cancelled") or group_status in ("in_progress", "incomplete", "failed", "cancelled"):
         # Full-run provenance matters: a fully matched subset of an
         # interrupted run is still not a complete comparative experiment.
         comparisons = {key: {"status": "unknown_incomplete_or_unclassified_source"}

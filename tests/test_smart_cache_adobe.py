@@ -1,9 +1,10 @@
+from collections import Counter
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from benchmark_smart_cache_adobe import preparation,bounded_profile_hash
+from benchmark_smart_cache_adobe import preparation,bounded_profile_hash,strategy_orders,strategy_summary
 class PreparationTest(unittest.TestCase):
     def test_explicit_success_and_sanitized_counters(self):
         row=dict(stop="Budget",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="sequential",private_path="secret")
@@ -24,3 +25,20 @@ class PreparationTest(unittest.TestCase):
             self.assertEqual(len(bounded_profile_hash(p)),64)
             p.write_bytes(b"x"*65537)
             with self.assertRaises(ValueError):bounded_profile_hash(p)
+
+    def test_budget_and_matched_strategy_order(self):
+        row=dict(stop="Budget",files=3,bytes_read=512,effective_budget_bytes=32*1024*1024,elapsed_ms=2,strategy="sequential")
+        with self.assertRaises(ValueError):preparation(row,"sequential",16)
+        self.assertEqual(preparation(row,"sequential",32)["bytes_read"],512)
+        orders=strategy_orders()
+        self.assertEqual(len(set(orders)),6)
+        for pos in range(3):self.assertEqual(Counter(order[pos] for order in orders),{"baseline":2,"sequential":2,"coverage":2})
+
+    def test_strategy_compares_click_and_all_in_and_refuses_incomplete(self):
+        rows=[dict(pair=i,variant=k,ready_ms=r,total_ms=t,closed_normally=True) for i in range(6)
+              for k,r,t in (("baseline",1000,1000),("sequential",900,1100),("coverage",800,1200))]
+        summary=strategy_summary(rows)
+        self.assertAlmostEqual(summary[2]["median_paired_saving_pct"],20)
+        self.assertAlmostEqual(summary[3]["median_paired_saving_pct"],-20)
+        with self.assertRaises(ValueError):strategy_summary(rows[:-1])
+        with self.assertRaises(ValueError):strategy_summary([*rows[:-1],{**rows[-1],"closed_normally":False}])

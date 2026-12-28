@@ -157,6 +157,16 @@ class StartupAnalyzer(unittest.TestCase):
         self.assertEqual(comparisons["baseline_vs_warm"]["median_paired_saving_pct"], 10)
         self.assertEqual(comparisons["baseline_vs_warm_all_in"]["median_paired_saving_pct"], -10)
 
+    def test_cache_strategy_arms_and_unclosed_rows(self):
+        rows=[dict(pair=0,variant=k,ready_ms=r,total_ms=t,warm_ms=t-r,closed_normally=True)
+              for k,r,t in (("baseline",100,100),("sequential",90,110),("coverage",80,120))]
+        result=analyzer.analyze(dict(status="complete",rows=rows))["groups"][0]["comparisons"]
+        self.assertEqual(result["baseline_vs_coverage"]["median_paired_saving_pct"],20)
+        self.assertEqual(result["baseline_vs_coverage_all_in"]["median_paired_saving_pct"],-20)
+        rows[-1]["closed_normally"]=False
+        result=analyzer.analyze(dict(status="complete",rows=rows))["groups"][0]["comparisons"]
+        self.assertTrue(all(v["status"]=="unknown_incomplete_or_unclassified_source" for v in result.values()))
+
     def test_invalid_private_labels_never_exported_and_existing_output_untouched(self):
         private = "C:/Users/private-person/client-secret/Photoshop.exe"
         with tempfile.TemporaryDirectory() as temp:
