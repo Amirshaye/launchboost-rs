@@ -12,7 +12,8 @@ No stable release is claimed.
 - Smart Cache: exact private executable profile, early same-handle module
   series, equal-budget sequential/coverage variants, cancellation through
   metadata checks, joint standby memory headroom and preparation/measurement
-  arbitration. Standalone warm-for reports sanitized counters.
+  arbitration. Standalone warm-for reports sanitized counters and offers a
+  CLI-only experimental bounded PE raw-section allocation; no speed claim.
 - Inline adaptive/manual preparation: fail closed on missing RAM/commit
   counters, preserve reserve during bounded reads, and reject
   resource-stopped calibration evidence.

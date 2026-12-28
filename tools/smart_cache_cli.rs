@@ -4,7 +4,7 @@ use launchboost::smart_cache;
 use std::{env,io::{self},path::Path,time::Duration};
 
 fn usage() {
-    eprintln!("LaunchBoost Smart Cache (Windows, opt-in)\n\n  smart-cache learn <install-root> <exe-path> <pid> <new-profile>\n  smart-cache learn-series <install-root> <exe-path> <pid> <new-profile> [samples:2..8]\n  smart-cache check-for <install-root> <exe-path> <profile>\n  smart-cache warm <install-root> <profile> [budget-MiB:1..64] [deadline-seconds:1..5]\n  smart-cache warm-for <install-root> <exe-path> <profile> [budget-MiB:1..64] [deadline-seconds:1..5] [sequential|coverage]\n\nWarm-for requires exact executable/profile match and emits JSON (no paths).\nLearn captures currently mapped modules in the selected process, not its critical path.\nWarm never launches the app; it skips unless idle/CPU/memory guards pass.\nProfile files contain local installation paths. Do not share them publicly.");
+    eprintln!("LaunchBoost Smart Cache (Windows, opt-in)\n\n  smart-cache learn <install-root> <exe-path> <pid> <new-profile>\n  smart-cache learn-series <install-root> <exe-path> <pid> <new-profile> [samples:2..8]\n  smart-cache check-for <install-root> <exe-path> <profile>\n  smart-cache warm <install-root> <profile> [budget-MiB:1..64] [deadline-seconds:1..5]\n  smart-cache warm-for <install-root> <exe-path> <profile> [budget-MiB:1..64] [deadline-seconds:1..5] [sequential|coverage|image-sections]\n\nWarm-for requires exact executable/profile match and emits JSON (no paths).\nLearn captures currently mapped modules in the selected process, not its critical path.\nWarm never launches the app; it skips unless idle/CPU/memory guards pass.\nProfile files contain local installation paths. Do not share them publicly.");
 }
 fn invalid(s:&'static str)->io::Error {io::Error::new(io::ErrorKind::InvalidInput,s)}
 fn run()->io::Result<()> {
@@ -57,7 +57,8 @@ fn run()->io::Result<()> {
                 None=>smart_cache::Strategy::Sequential,
                 Some(v) if v=="sequential"=>smart_cache::Strategy::Sequential,
                 Some(v) if v=="coverage"=>smart_cache::Strategy::Coverage,
-                _=>return Err(invalid("strategy must be sequential or coverage")),
+                Some(v) if v=="image-sections"=>smart_cache::Strategy::ImageSections,
+                _=>return Err(invalid("strategy must be sequential, coverage or image-sections")),
             };
             let report=smart_cache::prepare_with_strategy(&profile,root,budget*smart_cache::MIB,Duration::from_secs(deadline),strategy,||false)?;
             println!("{}",report.to_json());

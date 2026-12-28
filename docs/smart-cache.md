@@ -98,3 +98,24 @@ starting the application. This is profile validation, not a read-access
 guarantee; the actual guarded warm operation rechecks each opened file.
 The independent Photoshop comparison validates the profile explicitly and
 checks its bounded content hash remains unchanged throughout the run.
+
+
+### Experimental image-section allocation (CLI only)
+
+`warm-for ... 32 5 image-sections` is a separate opt-in alternative.
+It retains the same cross-module coverage budget and reads at most the
+same per-file cap. After a counted initial prefix read of an exact
+verified regular module, it parses only the bounded PE header/section
+table as data. Valid, non-overlapping read-only initialized/code raw
+file ranges beyond the prefix get equal shares; eligible gaps fill the
+remaining budget. Invalid or truncated tables fall back to ordinary
+prefix coverage. No image mapping, executable permission, loading code,
+injection or arbitrary paths are involved. All offsets are bounded by
+the actual verified file length, with existing cancellation, idle,
+CPU/commit, pace and deadline controls. JSON records actual
+`section_modules` and `section_bytes`; fallback-only runs do not qualify
+as a strategy measurement. Compare separately with
+`benchmark_smart_cache_adobe.py --strategy image-sections`.
+This heuristic is not a startup trace and no speedup is established.
+Sequential and coverage remain the established choices; the GUI default
+is unchanged.

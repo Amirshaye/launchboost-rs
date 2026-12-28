@@ -42,3 +42,10 @@ class PreparationTest(unittest.TestCase):
         self.assertAlmostEqual(summary[3]["median_paired_saving_pct"],-20)
         with self.assertRaises(ValueError):strategy_summary(rows[:-1])
         with self.assertRaises(ValueError):strategy_summary([*rows[:-1],{**rows[-1],"closed_normally":False}])
+
+    def test_image_sections_requires_actual_section_read_evidence(self):
+        row=dict(stop="Budget",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="image-sections",section_modules=1,section_bytes=128)
+        self.assertEqual(preparation(row,"image-sections")["section_bytes"],128)
+        for changed in (dict(section_bytes=0),dict(section_modules=0),dict(section_bytes=513),dict(section_modules=4)):
+            with self.assertRaises(ValueError):preparation(dict(row,**changed),"image-sections")
+        with self.assertRaises(ValueError):preparation(dict(row,strategy="coverage"),"coverage")

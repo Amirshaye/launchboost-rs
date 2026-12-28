@@ -3,7 +3,7 @@
 use std::{collections::HashSet, fs::{self, Metadata}, io::{self,Read,Write}, path::{Component, Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 #[cfg(any(windows,test))]
-use std::fs::File;
+use std::{fs::File,io::{Seek,SeekFrom},collections::VecDeque};
 
 pub const MIB: u64 = 1024 * 1024;
 pub const MAX_MODULES: usize = 64;
@@ -255,9 +255,9 @@ pub fn load_local(path:&Path,root:&Path)->io::Result<Profile>{
 /// default; coverage gives each observed module a bounded equal share,
 /// redistributing bytes left by smaller modules. Neither implies speedup.
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Default)]
-pub enum Strategy { #[default] Sequential, Coverage }
+pub enum Strategy { #[default] Sequential, Coverage, ImageSections }
 impl Strategy {
-    pub fn label(self)->&'static str { match self {Self::Sequential=>"sequential",Self::Coverage=>"coverage"} }
+    pub fn label(self)->&'static str { match self {Self::Sequential=>"sequential",Self::Coverage=>"coverage",Self::ImageSections=>"image-sections"} }
 }
 #[cfg(any(windows,test))]
 fn coverage_plan(sizes:&[u64],budget:u64)->Vec<u64>{
@@ -279,17 +279,83 @@ fn coverage_plan(sizes:&[u64],budget:u64)->Vec<u64>{
     plan
 }
 
+/// A read-only file offset plan, not mapped executable memory. Prefer
+/// observed module code and read-only initialized sections. No code runs.
+/// Header bytes count against the same budget; malformed/truncated headers
+/// fall back to ordinary prefix coverage. Never seek outside the exact file.
+#[cfg(any(windows,test))]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct ReadRange{start:u64,len:u64,section:bool}
+
+#[cfg(any(windows,test))]
+fn image_section_plan(header:&[u8],file_len:u64,prefix:u64,remaining:u64)->Option<Vec<ReadRange>>{
+    if remaining==0||prefix>file_len||remaining>file_len-prefix||header.get(..2)?!=b"MZ"{return None;}
+    let u16_at=|i:usize|Some(u16::from_le_bytes(header.get(i..i.checked_add(2)?)?.try_into().ok()?));
+    let u32_at=|i:usize|Some(u32::from_le_bytes(header.get(i..i.checked_add(4)?)?.try_into().ok()?));
+    let pe=usize::try_from(u32_at(0x3c)?).ok()?;
+    if pe<64||header.get(pe..pe.checked_add(4)?)?!=b"PE\0\0"{return None;}
+    let sections=usize::from(u16_at(pe.checked_add(6)?)?);
+    if !(1..=96).contains(&sections){return None;}
+    let opt=usize::from(u16_at(pe.checked_add(20)?)?);
+    let opt_start=pe.checked_add(24)?;
+    if opt<2||!matches!(u16_at(opt_start)?,0x10b|0x20b){return None;}
+    let table=opt_start.checked_add(opt)?;
+    if table.checked_add(sections.checked_mul(40)?)?>header.len(){return None;}
+    let mut raw=Vec::new();let mut eligible=Vec::new();
+    for index in 0..sections{
+        let at=table.checked_add(index.checked_mul(40)?)?;
+        let size=u64::from(u32_at(at+16)?);let ptr=u64::from(u32_at(at+20)?);let flags=u32_at(at+36)?;
+        if size==0{continue;}
+        let end=ptr.checked_add(size)?;
+        if ptr==0||end>file_len{return None;}
+        raw.push((ptr,end));
+        // IMAGE_SCN_CNT_CODE / selected typical read-only initialized
+        // sections with MEM_READ. Ignore arbitrary named debug/build
+        // sections as priority hints. This is a heuristic, not a trace.
+        let name=&header[at..at+8];
+        let name=&name[..name.iter().position(|&b|b==0).unwrap_or(name.len())];
+        let known=matches!(name,b".rdata"|b".idata"|b".edata"|b".pdata"|b".xdata"|b".reloc"|b".rsrc"|b".CRT"|b".tls");
+        if flags&0x40000000!=0&&(flags&0x20!=0||(known&&flags&0x40!=0&&flags&0x80000000==0)){
+            let start=ptr.max(prefix);
+            if start<end{eligible.push((start,end));}
+        }
+    }
+    raw.sort_unstable();
+    if raw.windows(2).any(|w|w[0].1>w[1].0)||eligible.is_empty(){return None;}
+    eligible.sort_unstable();
+    let sizes:Vec<_>=eligible.iter().map(|(start,end)|end-start).collect();
+    let shares=coverage_plan(&sizes,remaining);
+    let mut selected:Vec<ReadRange>=eligible.iter().zip(shares).filter_map(|(&(start,_),len)|
+        (len>0).then_some(ReadRange{start,len,section:true})).collect();
+    let mut left=remaining.checked_sub(selected.iter().map(|r|r.len).sum::<u64>())?;
+    if selected.is_empty(){return None;}
+    // If sections are smaller than the allocation, fill the uncovered
+    // file gaps in order so comparisons use the same byte budget.
+    let mut cursor=prefix;
+    let mut filler=Vec::new();
+    for range in &selected{
+        let len=range.start.saturating_sub(cursor).min(left);
+        if len>0{filler.push(ReadRange{start:cursor,len,section:false});left-=len;}
+        cursor=range.start.checked_add(range.len)?;
+    }
+    let len=file_len.checked_sub(cursor)?.min(left);
+    if len>0{filler.push(ReadRange{start:cursor,len,section:false});left-=len;}
+    if left!=0{return None;}
+    selected.extend(filler);
+    Some(selected)
+}
+
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Stop { Complete, Budget, Deadline, Busy, Unsupported, NoBudget, Stale, ReadError, Cancelled }
 #[derive(Debug)]
-pub struct Report { pub files:usize, pub bytes:u64, pub elapsed:Duration, pub budget:u64, pub stop:Stop, pub strategy:Strategy }
+pub struct Report { pub files:usize, pub bytes:u64, pub elapsed:Duration, pub budget:u64, pub stop:Stop, pub strategy:Strategy, pub section_modules:usize, pub section_bytes:u64 }
 impl Report {
-    fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete,strategy:Strategy::Sequential}}
+    fn new()->Self {Self{files:0,bytes:0,elapsed:Duration::ZERO,budget:0,stop:Stop::Complete,strategy:Strategy::Sequential,section_modules:0,section_bytes:0}}
     /// Local machine-readable preparation observation. Deliberately excludes
     /// paths and never substitutes bytes read for cached pages or speedup.
     pub fn to_json(&self)->String {
-        format!("{{\"stop\":\"{:?}\",\"files\":{},\"bytes_read\":{},\"effective_budget_bytes\":{},\"elapsed_ms\":{:.3},\"strategy\":\"{}\"}}",
-            self.stop,self.files,self.bytes,self.budget,self.elapsed.as_secs_f64()*1000.,self.strategy.label())
+        format!("{{\"stop\":\"{:?}\",\"files\":{},\"bytes_read\":{},\"effective_budget_bytes\":{},\"elapsed_ms\":{:.3},\"strategy\":\"{}\",\"section_modules\":{},\"section_bytes\":{}}}",
+            self.stop,self.files,self.bytes,self.budget,self.elapsed.as_secs_f64()*1000.,self.strategy.label(),self.section_modules,self.section_bytes)
     }
 }
 
@@ -356,7 +422,7 @@ fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, lim
     let mut buf=vec![0u8;READ_CHUNK]; let read_start=Instant::now();
     let sizes:Vec<u64>=profile.modules.iter().map(|m|m.stamp.len).collect();
     let total_eligible=sizes.iter().map(|&n|n.min(MAX_FILE_BYTES)).sum::<u64>();
-    let quotas=if strategy==Strategy::Coverage{coverage_plan(&sizes,r.budget)}
+    let quotas=if matches!(strategy,Strategy::Coverage|Strategy::ImageSections){coverage_plan(&sizes,r.budget)}
         else{sizes.iter().map(|&n|n.min(MAX_FILE_BYTES)).collect()};
     'files: for (m,quota) in profile.modules.iter().zip(quotas) {
         if quota==0{continue;}
@@ -366,6 +432,10 @@ fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, lim
         let Ok(path)=module_at(&profile.root,&m.relative) else {r.stop=Stop::Stale;break;};
         let mut f=match checked_open(&profile.root,&path,m.stamp) {Ok(f)=>f,Err(_)=>{r.stop=Stop::Stale;break;}};
         let mut local=0u64;
+        let mut ranges:VecDeque<ReadRange>=VecDeque::new();
+        let image_strategy=strategy==Strategy::ImageSections;
+        let mut range_left=if image_strategy{quota.min(READ_CHUNK as u64)}else{quota};
+        let mut section=false;let mut section_observed=false;
         while local<quota && local<m.stamp.len {
             if !gate() {r.stop=Stop::Busy;break 'files;}
             if start.elapsed()>=limit {r.stop=Stop::Deadline;break 'files;}
@@ -374,10 +444,30 @@ fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, lim
             // in <= 20ms slices so user activity can cancel the next read.
             let entitled=read_start.elapsed().as_nanos().saturating_mul(READ_RATE as u128)/1_000_000_000;
             if (r.bytes as u128)>entitled {std::thread::sleep(Duration::from_millis(5));continue;}
-            let n=(r.budget-r.bytes).min(quota-local).min(m.stamp.len-local).min(buf.len() as u64) as usize;
+            if range_left==0{
+                let Some(range)=ranges.pop_front() else{r.stop=Stop::ReadError;break 'files;};
+                if f.seek(SeekFrom::Start(range.start)).ok()!=Some(range.start){r.stop=Stop::ReadError;break 'files;}
+                range_left=range.len;section=range.section;
+            }
+            let n=(r.budget-r.bytes).min(quota-local).min(m.stamp.len-local).min(buf.len() as u64).min(range_left) as usize;
             match f.read(&mut buf[..n]) {
                 Ok(0)=>{r.stop=Stop::Stale;break 'files;}
-                Ok(n)=>{if local==0 {r.files+=1;}local+=n as u64;r.bytes+=n as u64;}
+                Ok(n)=>{
+                    let first=local==0;
+                    if first{r.files+=1;}
+                    local+=n as u64;r.bytes+=n as u64;range_left-=n as u64;
+                    if section{
+                        if !section_observed{r.section_modules+=1;section_observed=true;}
+                        r.section_bytes+=n as u64;
+                    }
+                    if first&&image_strategy&&local<quota{
+                        let rest=quota-local;
+                        if let Some(plan)=image_section_plan(&buf[..n],m.stamp.len,local,rest){
+                            ranges.extend(plan);
+                        }else{ranges.push_back(ReadRange{start:local,len:rest,section:false});}
+                        range_left=0;
+                    }
+                }
                 Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
                 Err(_)=>{r.stop=Stop::ReadError;break 'files;}
             }
@@ -694,8 +784,8 @@ mod tests {
     }
     impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     #[test] fn preparation_json_is_observed_data_only(){
-        let r=Report{files:2,bytes:512,elapsed:Duration::from_micros(1234),budget:600,stop:Stop::Budget,strategy:Strategy::Sequential};
-        assert_eq!(r.to_json(),r#"{"stop":"Budget","files":2,"bytes_read":512,"effective_budget_bytes":600,"elapsed_ms":1.234,"strategy":"sequential"}"#);
+        let r=Report{files:2,bytes:512,elapsed:Duration::from_micros(1234),budget:600,stop:Stop::Budget,strategy:Strategy::Sequential,section_modules:0,section_bytes:0};
+        assert_eq!(r.to_json(),r#"{"stop":"Budget","files":2,"bytes_read":512,"effective_budget_bytes":600,"elapsed_ms":1.234,"strategy":"sequential","section_modules":0,"section_bytes":0}"#);
     }
     #[test] fn coverage_spreads_bounded_read_budget_and_redistributes_small_files(){
         let plan=coverage_plan(&[4*MIB;64],32*MIB);
@@ -704,6 +794,68 @@ mod tests {
         assert_eq!(coverage_plan(&[1,10,20],12),vec![1,6,5]);
         assert_eq!(coverage_plan(&[u64::MAX,u64::MAX],u64::MAX),vec![MAX_FILE_BYTES;2]);
         assert_eq!(coverage_plan(&[],64),Vec::<u64>::new());
+    }
+    fn pe_header_fixture()->Vec<u8>{
+        let mut h=vec![0u8;512];h[..2].copy_from_slice(b"MZ");
+        h[0x3c..0x40].copy_from_slice(&64u32.to_le_bytes());h[64..68].copy_from_slice(b"PE\0\0");
+        h[70..72].copy_from_slice(&2u16.to_le_bytes());h[84..86].copy_from_slice(&2u16.to_le_bytes());
+        h[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
+        for (i,ptr,flags) in [(0,4096u32,0x60000020u32),(1,8192u32,0x40000040u32)]{
+            let at=90+i*40;let name=if i==0{b".text".as_slice()}else{b".rdata".as_slice()};
+            h[at..at+name.len()].copy_from_slice(name);h[at+16..at+20].copy_from_slice(&1024u32.to_le_bytes());
+            h[at+20..at+24].copy_from_slice(&ptr.to_le_bytes());h[at+36..at+40].copy_from_slice(&flags.to_le_bytes());
+        }
+        h
+    }
+    #[test] fn image_plan_prioritizes_disjoint_sections_and_fills_budget(){
+        let h=pe_header_fixture();
+        let ranges=image_section_plan(&h,16384,512,3000).unwrap();
+        assert_eq!(ranges.iter().map(|r|r.len).sum::<u64>(),3000);
+        assert_eq!(ranges.iter().filter(|r|r.section).map(|r|r.len).sum::<u64>(),2048);
+        let mut ordered=ranges.clone();ordered.sort_by_key(|r|r.start);
+        assert!(ordered.iter().all(|r|r.start>=512&&r.start+r.len<=16384));
+        assert!(ordered.windows(2).all(|w|w[0].start+w[0].len<=w[1].start));
+        assert!(image_section_plan(&h[..100],16384,100,1000).is_none());
+        let mut invalid=h.clone();invalid[90+40+20..90+40+24].copy_from_slice(&4097u32.to_le_bytes());
+        assert!(image_section_plan(&invalid,16384,512,3000).is_none());
+        assert!(image_section_plan(&h,2000,512,1000).is_none());
+    }
+    #[test] fn image_strategy_actual_bounded_read_and_invalid_fallback(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512*1024);
+        let mut bytes=vec![7u8;512*1024];let mut header=pe_header_fixture();
+        // Sections beyond the first 128 KiB read.
+        header[110..114].copy_from_slice(&(256*1024u32).to_le_bytes());
+        header[150..154].copy_from_slice(&(384*1024u32).to_le_bytes());
+        bytes[..header.len()].copy_from_slice(&header);fs::write(&exe,&bytes).unwrap();
+        let profile=learn(&root,&exe,&[]).unwrap();
+        let r=prepare_inner_strategy(&profile,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,||true).unwrap();
+        assert_eq!((r.bytes,r.files,r.section_modules,r.section_bytes),(256*1024,1,1,2048));
+        assert_eq!(fs::read(&exe).unwrap(),bytes);
+        let bad=t.file("app/y.exe",512*1024);let p=learn(&root,&bad,&[]).unwrap();
+        let r=prepare_inner_strategy(&p,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,||true).unwrap();
+        assert_eq!((r.bytes,r.files,r.section_modules,r.section_bytes),(256*1024,1,0,0));
+    }
+    #[test] fn malformed_image_header_fuzz_is_bounded(){
+        let mut state=0x5a92a23du32;
+        for len in 0..1024 {
+            let mut h=vec![0u8;len];
+            for v in &mut h {state^=state<<13;state^=state>>17;state^=state<<5;*v=state as u8;}
+            if len>=2{h[..2].copy_from_slice(b"MZ");}
+            if let Some(plan)=image_section_plan(&h,65536,len as u64,4096){
+                assert_eq!(plan.iter().map(|r|r.len).sum::<u64>(),4096);
+                assert!(plan.iter().all(|r|r.start>=len as u64&&r.start+r.len<=65536));
+            }
+        }
+    }
+    #[cfg(windows)]
+    #[test] fn actual_native_pe_read_only_section_plan(){
+        let t=Temp::new();let root=t.dir("app");let exe=root.join("native-fixture.exe");
+        fs::copy(std::env::current_exe().unwrap(),&exe).unwrap();
+        let p=learn(&root,&exe,&[]).unwrap();
+        let report=prepare_inner_strategy(&p,&root,256*1024,MAX_DURATION,Instant::now(),Strategy::ImageSections,||true).unwrap();
+        assert_eq!(report.bytes,256*1024);
+        assert_eq!(report.section_modules,1);
+        assert!(report.section_bytes>0&&report.section_bytes<report.bytes);
     }
     #[test] fn actual_small_read_coverage_compared_to_sequential(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1024);

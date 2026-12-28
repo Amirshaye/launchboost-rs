@@ -26,12 +26,20 @@ def preparation(data,expected_strategy="sequential",requested_mib=64):
     if any(type(n) is not int for n in fields):raise ValueError("Invalid read counters")
     files,read,budget=fields
     elapsed=data.get("elapsed_ms")
-    if (expected_strategy not in ("sequential","coverage") or data.get("strategy")!=expected_strategy
+    if (expected_strategy not in ("sequential","coverage","image-sections") or data.get("strategy")!=expected_strategy
         or data.get("stop") not in ("Complete","Budget","Deadline")
         or requested_mib not in (16,32,64) or not 1<=files<=64 or not 0<read<=budget<=requested_mib*1024*1024
         or type(elapsed) not in (int,float) or not math.isfinite(elapsed) or not 0<=elapsed<=60000):
         raise ValueError("No valid Smart Cache preparation; stop instead of reporting a false warm trial")
-    return dict(stop=data["stop"],files=files,bytes_read=read,effective_budget_bytes=budget,elapsed_ms=elapsed,strategy=expected_strategy)
+    section_modules=data.get("section_modules",0);section_bytes=data.get("section_bytes",0)
+    if type(section_modules) is not int or type(section_bytes) is not int or not 0<=section_modules<=files or not 0<=section_bytes<=read:
+        raise ValueError("Invalid image-section read observations")
+    if expected_strategy=="image-sections" and (section_modules==0 or section_bytes==0):
+        raise ValueError("Image-section preparation fell back entirely; no valid strategy trial")
+    if expected_strategy!="image-sections" and (section_modules or section_bytes):
+        raise ValueError("Unexpected image-section observation for another strategy")
+    return dict(stop=data["stop"],files=files,bytes_read=read,effective_budget_bytes=budget,elapsed_ms=elapsed,
+                strategy=expected_strategy,section_modules=section_modules,section_bytes=section_bytes)
 
 STRATEGY_ARMS=("baseline","sequential","coverage")
 def strategy_orders():
@@ -84,7 +92,7 @@ def main():
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--pairs",type=int,choices=(2,4,8),default=8)
     p.add_argument("--pilot",action="store_true")
-    p.add_argument("--strategy",choices=("sequential","coverage"),default="sequential")
+    p.add_argument("--strategy",choices=("sequential","coverage","image-sections"),default="sequential")
     p.add_argument("--budget-mib",type=int,choices=(16,32,64),default=32)
     p.add_argument("--compare-strategies",action="store_true",help="six counterbalanced baseline / sequential / coverage triples, equal requested budget")
     args=p.parse_args()
