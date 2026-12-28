@@ -12,13 +12,51 @@ pub struct Suggestion{
     pub observed_launches:u32,
     last:u64,
 }
+/// The low bit is enabled; every transition increments the generation.
+/// A rapid off/on between monitor ticks must still start a new session.
+#[derive(Default)]
+pub(crate) struct LearningSwitch {
+    epoch:std::sync::atomic::AtomicU64,
+    published:std::sync::Mutex<Vec<Suggestion>>,
+}
+impl LearningSwitch {
+    pub(crate) fn snapshot(&self)->u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub(crate) fn set_enabled(&self,enabled:bool) {
+        let mut rows=self.published.lock().unwrap_or_else(|e|e.into_inner());
+        let current=self.snapshot();
+        if (current&1!=0)!=enabled {
+            rows.clear();
+            self.epoch.store(current.wrapping_add(1),std::sync::atomic::Ordering::Release);
+        }
+    }
+    pub(crate) fn publish(&self,epoch:u64,rows:Vec<Suggestion>){
+        let mut current=self.published.lock().unwrap_or_else(|e|e.into_inner());
+        // Lock serializes publication with toggle. A pre-toggle monitor
+        // sample cannot repopulate suggestions after disabling/re-enabling.
+        if epoch&1!=0&&epoch==self.snapshot(){*current=rows;}
+    }
+    pub(crate) fn suggestions(&self)->Vec<Suggestion>{
+        let rows=self.published.lock().unwrap_or_else(|e|e.into_inner());
+        if self.snapshot()&1!=0{rows.clone()}else{Vec::new()}
+    }
+}
 #[derive(Default)]
 pub(crate) struct UsageHistory {
     enabled_since:Option<u64>,
+    epoch:u64,
     seen:HashSet<(u32,u64)>,
     apps:HashMap<PathBuf,Suggestion>,
 }
 impl UsageHistory{
+    pub(crate) fn sync_epoch(&mut self,epoch:u64,now:u64)->bool{
+        if self.epoch==epoch{return false;}
+        self.epoch=epoch;
+        self.enabled_since=None;self.apps.clear();self.seen.clear();
+        self.set_enabled(epoch&1!=0,now);
+        true
+    }
     /// Returns true if the public view has changed.
     pub(crate) fn set_enabled(&mut self,enabled:bool,now:u64)->bool{
         match (enabled,self.enabled_since){
@@ -78,6 +116,30 @@ mod tests{
         assert_eq!(h.summary()[0].observed_launches,2);
         h.set_enabled(false,30);
         assert!(h.summary().is_empty());
+    }
+    #[test] fn rapid_toggle_resets_history_and_refuses_stale_publication(){
+        let control=LearningSwitch::default();
+        let mut h=UsageHistory::default();
+        control.set_enabled(true);
+        let old=control.snapshot();assert!(h.sync_epoch(old,10));
+        assert!(h.record(22,11,12,exe("previous.exe")));
+        control.publish(old,h.summary());
+        assert_eq!(control.suggestions().len(),1);
+        control.set_enabled(false);
+        assert!(control.suggestions().is_empty());
+        control.set_enabled(true);
+        let fresh=control.snapshot();assert_ne!(fresh,old);
+        // Old worker finished after two UI transitions.
+        control.publish(old,h.summary());
+        assert!(control.suggestions().is_empty());
+        assert!(h.sync_epoch(fresh,20));
+        assert!(h.summary().is_empty());
+        assert!(!h.record(22,11,21,exe("previous.exe")));
+        assert!(h.record(23,21,22,exe("new.exe")));
+        control.publish(fresh,h.summary());
+        assert_eq!(control.suggestions()[0].executable,exe("new.exe"));
+        control.set_enabled(true);assert_eq!(control.snapshot(),fresh);
+        assert!(!h.sync_epoch(fresh,23));
     }
     #[test] fn bounded_and_recent_only(){
         let mut h=UsageHistory::default(); h.set_enabled(true,1);

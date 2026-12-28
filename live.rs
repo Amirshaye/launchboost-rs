@@ -2,10 +2,10 @@
 //! Observe new interactive children during contention. Own each priority change
 //! through a process HANDLE, never through a PID that could later be recycled.
 use std::collections::{HashMap, HashSet};
-use crate::{live_policy,render_policy,usage_learning::UsageHistory};
+use crate::{live_policy,render_policy,usage_learning::{UsageHistory,LearningSwitch}};
 pub use crate::usage_learning::Suggestion;
 use std::mem::{size_of, zeroed};
-use std::sync::{mpsc, Arc, Mutex,atomic::{AtomicBool,Ordering}};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -368,7 +368,7 @@ impl Watch {
             true
         }else{false}
     }
-    fn tick(&mut self, loaded:bool, learning:bool) {
+    fn tick(&mut self, loaded:bool, learning_epoch:u64) {
         let now = Instant::now();
         self.stats.busy=loaded;
         if loaded{self.stats.busy_ticks=self.stats.busy_ticks.saturating_add(1);}
@@ -415,7 +415,8 @@ impl Watch {
         if self.parent.as_ref().is_some_and(|(_,r)|!r.process.alive()) { self.parent=None; }
         let current=clock();
         if loaded{self.attempts.prune(current);}
-        self.usage_changed|=self.usage_history.set_enabled(learning,current);
+        self.usage_changed|=self.usage_history.sync_epoch(learning_epoch,current);
+        let learning=learning_epoch&1!=0;
         let foreground_window=unsafe{GetForegroundWindow()};
         let foreground=self.remember(foreground_window,now);
         if let Some(pid)=foreground{
@@ -471,7 +472,7 @@ pub struct Monitor {
     stats: Arc<Mutex<Stats>>,
     stop: mpsc::Sender<()>,
     thread: Option<thread::JoinHandle<Stats>>,
-    learning:Arc<AtomicBool>,suggestions:Arc<Mutex<Vec<Suggestion>>>,
+    learning:Arc<LearningSwitch>,
 }
 impl Monitor {
     pub fn start() -> Result<Self,&'static str> {
@@ -482,8 +483,7 @@ impl Monitor {
         let stats=Arc::new(Mutex::new(watch.stats));
         let state=Arc::clone(&stats);
         let (stop,rx)=mpsc::channel();
-        let learning=Arc::new(AtomicBool::new(false));let learn=Arc::clone(&learning);
-        let suggestions=Arc::new(Mutex::new(Vec::new()));let observed=Arc::clone(&suggestions);
+        let learning=Arc::new(LearningSwitch::default());let learn=Arc::clone(&learning);
         let initial=usage().ok_or("CPU sampling unavailable.")?;
         let worker=thread::Builder::new().name("launchboost-live".into()).spawn(move || {
             let start=Instant::now();
@@ -502,9 +502,10 @@ impl Monitor {
                 watch.stats.max_sample_gap_ms=watch.stats.max_sample_gap_ms.max(gap.as_millis().min(u128::from(u64::MAX)) as u64);
                 if gap>Duration::from_millis(500){watch.stats.delayed_samples=watch.stats.delayed_samples.saturating_add(1);}
                 if sample.is_none(){watch.stats.errors=watch.stats.errors.saturating_add(1);}
-                watch.tick(gate.update(now,sample),learn.load(Ordering::Relaxed));
+                let epoch=learn.snapshot();
+                watch.tick(gate.update(now,sample),epoch);
                 if std::mem::take(&mut watch.usage_changed) {
-                    if let Ok(mut list)=observed.lock(){*list=watch.usage_history.summary();}
+                    learn.publish(epoch,watch.usage_history.summary());
                 }
                 if let Ok(mut out)=state.lock(){*out=watch.stats;}
             }
@@ -522,15 +523,13 @@ impl Monitor {
             if let Ok(mut out)=state.lock(){*out=watch.stats;}
             watch.stats
         }).map_err(|_|"Could not start Live Boost.")?;
-        Ok(Self{stats,stop,thread:Some(worker),learning,suggestions})
+        Ok(Self{stats,stop,thread:Some(worker),learning})
     }
     pub fn set_learning(&self,enabled:bool){
-        self.learning.store(enabled,Ordering::Relaxed);
-        if !enabled{if let Ok(mut rows)=self.suggestions.lock(){rows.clear();}}
+        self.learning.set_enabled(enabled);
     }
     pub fn suggestions(&self)->Vec<Suggestion>{
-        if !self.learning.load(Ordering::Relaxed){return Vec::new();}
-        self.suggestions.lock().map(|rows|rows.clone()).unwrap_or_default()
+        self.learning.suggestions()
     }
     pub fn status(&self) -> Stats {
         let mut s=self.stats.lock().map(|v|*v).unwrap_or_default();
@@ -608,7 +607,7 @@ mod tests {
             assert_eq!(watch.stats.boosted,1,"{}",std::io::Error::last_os_error());
             assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
             // A load drop must release the lease without waiting 12 seconds.
-            watch.tick(false,false);
+            watch.tick(false,0);
             assert_eq!(watch.stats.active,0);
             assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
             // A previously admitted identity cannot be boosted again, even
