@@ -148,6 +148,7 @@ class ComparisonTest(unittest.TestCase):
             probe.counters.return_value=dict(cpu_ms=1,read_mib=0,write_mib=0)
             probe.memory.return_value=(10,20)
             probe.priority.return_value=32
+            probe.dashboard_telemetry.return_value=None
             events=[]
             worker=MagicMock();worker.poll.return_value=None
             @contextmanager
@@ -206,6 +207,22 @@ class ComparisonTest(unittest.TestCase):
         self.assertFalse(bench.normal_workers(probe,[w]))
         probe.priority.return_value=bench.NORMAL;w.poll.return_value=0
         self.assertFalse(bench.normal_workers(probe,[w]))
+
+    def test_monitor_telemetry_is_bounded_and_does_not_export_text(self):
+        raw=("Performance Dashboard · local session\r\n"
+             "Live monitor: running | 10.1s observed | 2 active / 3 total leases (1 foreground) | 33 scans | 0 errors\r\n"
+             "40 CPU samples, 33 busy, 10 render-guarded; 4 renderer checks; 1 late (>500 ms) samples\r\n"
+             "Maximum sample gap 501 ms | Maximum scan time 22 ms — not a measured launch speedup.\r\n"
+             "private path never export")
+        parsed=bench.monitor_telemetry(raw)
+        self.assertEqual(parsed["total_leases"],3)
+        self.assertEqual(parsed["render_guarded_samples"],10)
+        self.assertEqual(parsed["max_sample_gap_ms"],501)
+        self.assertNotIn("private",str(parsed))
+        for malformed in (raw.replace("2 active","7 active"),raw.replace("33 busy","99 busy"),
+                          raw.replace("10 render-guarded","34 render-guarded"),
+                          raw.replace("1 late","99999999999999999 late"),"Live Boost ON"):
+            self.assertIsNone(bench.monitor_telemetry(malformed))
 
     def test_application_mode_is_explicit_and_limited(self):
         self.assertEqual(bench.app_readiness(Path("AfterFX.exe"),"application-window"),"after effects")

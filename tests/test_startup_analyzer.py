@@ -165,6 +165,28 @@ class StartupAnalyzer(unittest.TestCase):
         self.assertEqual(len(two["groups"]),2)
         self.assertTrue(all(g["comparisons"]["off_vs_on"]["median_paired_saving_pct"]==50 for g in two["groups"]))
 
+    def test_monitor_telemetry_is_separate_and_invalid_pressure_suppresses_savings(self):
+        monitor=dict.fromkeys(analyzer.MONITOR_COUNTS,0)
+        monitor.update(running=True,total_leases=2,foreground_leases=1,cpu_samples=20,
+                       busy_samples=18,render_guarded_samples=3,private_path="do not export")
+        setup=dict(workers=18,pressure_settle_age_s=5.1,
+                   worker_priority_normal_before=True,worker_priority_normal_after=True)
+        a=sample(0,"off",100,**setup)
+        b=sample(0,"on",50,monitor_telemetry=monitor,**setup)
+        result=analyzer.analyze(dict(status="complete",pairs=1,rows=[a,b]))
+        group=result["groups"][0]
+        self.assertEqual(group["pressure_setup_status"],"verified")
+        self.assertEqual(group["monitor_telemetry_by_arm"]["on"]["total_leases"]["median"],2)
+        self.assertEqual(group["monitor_telemetry_by_arm"]["off"]["valid_snapshots"],0)
+        self.assertNotIn("do not export",json.dumps(result))
+        self.assertEqual(group["comparisons"]["off_vs_on"]["median_paired_saving_pct"],50)
+        for change in (dict(worker_priority_normal_after=False),dict(worker_priority_normal_before=None),
+                       dict(pressure_settle_age_s=5.8),dict(pressure_settle_age_s=None)):
+            result=analyzer.analyze(dict(status="complete",pairs=1,rows=[a,{**b,**change}]))
+            group=result["groups"][0]
+            self.assertEqual(group["pressure_setup_status"],"invalid")
+            self.assertEqual(group["comparisons"]["off_vs_on"],{"status":"unknown_invalid_pressure_setup"})
+
     def test_pilot_never_claims_paired_savings(self):
         r=analyzer.analyze(dict(status="pilot",rows=[sample(0,"off"),sample(0,"candidate",50)]))
         self.assertEqual(r["evidence_status"],"diagnostic_pilot_only")

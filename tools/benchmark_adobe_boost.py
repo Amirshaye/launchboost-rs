@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import time
@@ -103,6 +104,29 @@ def settle_existing_pressure(started, clock=time.monotonic, sleep=time.sleep, de
 
 def normal_workers(probe, workers):
     return all(w.poll() is None and probe.priority(w)==NORMAL for w in workers)
+
+
+def monitor_telemetry(text):
+    """Parse only the fixed local-session numeric dashboard summary.
+
+    No raw captions, process IDs, filenames, arbitrary strings or private
+    history are stored. Counters are global monitor observations, not proof
+    that the measured target received any particular priority lease.
+    """
+    header=re.search(r"(?m)^Live monitor: (running|stopped) \| ([0-9]+\.[0-9])s observed \| ([0-9]+) active / ([0-9]+) total leases \(([0-9]+) foreground\) \| ([0-9]+) scans \| ([0-9]+) errors",text)
+    samples=re.search(r"(?m)^([0-9]+) CPU samples, ([0-9]+) busy, ([0-9]+) render-guarded; ([0-9]+) renderer checks; ([0-9]+) late \(>500 ms\) samples",text)
+    gaps=re.search(r"(?m)^Maximum sample gap ([0-9]+) ms \| Maximum scan time ([0-9]+) ms",text)
+    if not (header and samples and gaps):return None
+    values=(*header.groups()[2:],*samples.groups(),*gaps.groups())
+    if any(len(v)>12 for v in values) or len(header[2])>12:return None
+    keys=("active_leases","total_leases","foreground_leases","scans","errors",
+          "cpu_samples","busy_samples","render_guarded_samples","renderer_checks",
+          "late_samples","max_sample_gap_ms","max_scan_ms")
+    out=dict(running=header[1]=="running",uptime_s=float(header[2]),**dict(zip(keys,map(int,values))))
+    if (out["active_leases"]>out["total_leases"] or out["foreground_leases"]>out["total_leases"] or
+        out["busy_samples"]>out["cpu_samples"] or out["render_guarded_samples"]>out["busy_samples"] or
+        out["late_samples"]>out["cpu_samples"]):return None
+    return out
 
 
 class Timeline:
@@ -231,12 +255,33 @@ class Probe(Windows):
     def prelaunch(self):
         return bounded_prelaunch_sample(self.system,self.k.GetActiveProcessorGroupCount)
 
-    def caption(self,button):
-        buf=C.create_unicode_buffer(256)
+    def caption(self,button,limit=256):
+        buf=C.create_unicode_buffer(limit)
         out=C.c_size_t()
         if not self.u.SendMessageTimeoutW(button,0x000D,len(buf),C.addressof(buf),2,250,C.byref(out)):
             raise RuntimeError("Owned dashboard label is not responsive")
         return buf.value
+
+    def dashboard_telemetry(self,p):
+        """Best-effort fixed-format snapshot after readiness, never timed."""
+        if p.poll() is not None:return None
+        windows=[h for h,c,_ in self.windows(p.pid) if c=="LaunchBoostNativeWindow"]
+        if len(windows)!=1:return None
+        hwnd=windows[0]
+        if not self.window_thread(hwnd,p.pid):return None
+        button=self.u.GetDlgItem(hwnd,118);result=self.u.GetDlgItem(hwnd,124)
+        if not button or not result:return None
+        try:
+            if self.caption(button)!="Telemetry":return None
+            if not self.u.PostMessageW(hwnd,0x111,118,button):return None
+            until=time.monotonic()+1.0
+            while time.monotonic()<until:
+                if p.poll() is not None or not self.window_thread(hwnd,p.pid):return None
+                summary=monitor_telemetry(self.caption(result,2048))
+                if summary is not None:return summary
+                time.sleep(.025)
+        except (OSError,RuntimeError):pass
+        return None
 
     def proxy_windows(self,p,expected):
         result=[]
@@ -479,6 +524,12 @@ def main():
                                    target_above_normal_samples=priority.count(ABOVE),
                                    gui_cpu_ms=(after_gui-before_gui) if gui else None,
                                    background_cpu_ms_per_wall_ms=(after_bg-before_bg)/ready if workers else None)
+                        # Optional monitor-wide diagnostic is collected only
+                        # after all measured timing/counters, not in the timed
+                        # region. Unsupported older dashboards remain unknown.
+                        if gui is not None:
+                            check_idle()
+                            row["monitor_telemetry"]=probe.dashboard_telemetry(gui)
                         # Capture the observed result before requesting a close.
                         # If close fails, preserve this row without promoting a
                         # failed trial to a complete comparison.

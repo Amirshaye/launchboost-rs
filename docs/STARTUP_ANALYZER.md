@@ -113,6 +113,13 @@ as verified reuse or a comparative result.
   cumulative samples from the same process, omit missing/reset counters, and
   can include the small gap between the preparation sample and request plus
   the post-readiness counter sampling delay.
+- `monitor_telemetry_by_arm` optionally shows sanitized local dashboard
+  counters observed *after* the readiness clock and counter snapshot:
+  total leases, render-guarded samples and delay/scan metrics. These are
+  **monitor-wide**, not evidence that the measured target was boosted.
+  Missing/unsupported dashboard snapshots remain unknown. No captions,
+  filenames or private history are exported. Explicit invalid worker
+  priority/settling evidence suppresses comparative claims.
 - `observations_by_arm` reports available observed system CPU and sampled
   target-priority data. A ratio of sampled priority observations is not the
   percentage of elapsed launch time, and absent observations do not prove

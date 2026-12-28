@@ -344,6 +344,50 @@ def count_value(value):
     return value if type(value) is int and 0 <= value <= 1_000_000 else None
 
 
+MONITOR_COUNTS=("active_leases","total_leases","foreground_leases","scans","errors",
+                "cpu_samples","busy_samples","render_guarded_samples","renderer_checks",
+                "late_samples","max_sample_gap_ms","max_scan_ms")
+
+
+def monitor_snapshot(row):
+    source=row.get("monitor_telemetry")
+    if not isinstance(source,dict):return None
+    data={key:count_value(source.get(key)) for key in MONITOR_COUNTS}
+    if any(v is None for v in data.values()):return None
+    if (type(source.get("running")) is not bool or
+        data["active_leases"]>data["total_leases"] or
+        data["foreground_leases"]>data["total_leases"] or
+        data["busy_samples"]>data["cpu_samples"] or
+        data["render_guarded_samples"]>data["busy_samples"] or
+        data["late_samples"]>data["cpu_samples"]):return None
+    return data
+
+
+def summarize_monitor(arms):
+    out={}
+    for arm,rows in arms.items():
+        snapshots=[monitor_snapshot(row) for row in rows]
+        out[arm]={"valid_snapshots":sum(x is not None for x in snapshots),
+                  **{key:metric([x[key] if x is not None else None for x in snapshots],len(rows))
+                     for key in MONITOR_COUNTS}}
+    return out
+
+
+def pressure_setup_status(rows):
+    if not any("worker_priority_normal_before" in r or "worker_priority_normal_after" in r
+               or "pressure_settle_age_s" in r for r in rows):
+        return "not_declared"
+    for r in rows:
+        workers=r.get("workers")
+        if type(workers) is not int or workers<0 or workers>24 or (
+                r.get("worker_priority_normal_before") is not True or
+                r.get("worker_priority_normal_after") is not True):
+            return "invalid"
+        if workers and number(r.get("pressure_settle_age_s"),5,5.75) is None:
+            return "invalid"
+    return "verified"
+
+
 def summarize_observations(arms):
     observations = {}
     for arm, rows in arms.items():
@@ -578,6 +622,9 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
     if comparisons and complete_arms and load_balance["status"] not in ("not_observed", "within_limit"):
         comparisons = {key: {"status": "unknown_unbalanced_or_missing_prelaunch_cpu"}
                        for key in comparisons}
+    pressure_setup=pressure_setup_status(rows)
+    if comparisons and pressure_setup=="invalid":
+        comparisons={key:{"status":"unknown_invalid_pressure_setup"} for key in comparisons}
     cache_gate=cache_budget_evidence(arms,cache_budget,cache_strategy,parent_status=="pilot" or group_status=="pilot")
     if comparisons and cache_gate["status"] in ("invalid","reduced_budget"):
         comparisons={key:{"status":"unknown_invalid_or_reduced_cache_budget"} for key in comparisons}
@@ -608,6 +655,9 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
         "sparse_timeline_by_arm": summarize_timelines(arms, clock),
         "synthetic_cpu_timeline_by_arm": summarize_timelines(arms, clock, "priority_cpu_timeline"),
         "comparisons": comparisons,
+        **({"monitor_telemetry_by_arm":summarize_monitor(arms)}
+           if any("monitor_telemetry" in row for row in rows) else {}),
+        **({"pressure_setup_status":pressure_setup} if pressure_setup!="not_declared" else {}),
         "causal_bottleneck": "unknown",
     }
 
