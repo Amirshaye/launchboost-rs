@@ -16,7 +16,7 @@ import statistics
 import subprocess
 import time
 
-from benchmark_adobe import png,sha256_file,running,require_no_creative_apps
+from benchmark_adobe import png,sha256_file,running,require_no_creative_apps,SessionIdleGuard,InputInterrupted
 from benchmark_adobe_boost import other_adobe_running,NORMAL,Probe,valid_prelaunch_arm
 
 def preparation(data,expected_strategy="sequential",requested_mib=64,require_full_budget=False):
@@ -103,6 +103,8 @@ def main():
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--pairs",type=int,choices=(2,4,8),default=8)
     p.add_argument("--pilot",action="store_true")
+    p.add_argument("--require-idle",type=int,choices=(60,120,300),
+                   help="unattended test: stop on new session input")
     p.add_argument("--strategy",choices=("sequential","coverage","image-sections"),default="sequential")
     p.add_argument("--budget-mib",type=int,choices=(16,32,64),default=32)
     comparison=p.add_mutually_exclusive_group()
@@ -121,9 +123,15 @@ def main():
     if args.learn_profile and (profile.exists() or profile.is_symlink()):p.error("Learning requires a new private profile path")
     if not args.learn_profile and not profile.is_file():p.error("Supply an existing private profile or explicitly --learn-profile")
     if other_adobe_running() or running(Path("launchboost-gui.exe")):p.error("Close Adobe editors and dashboard first")
+    win=Probe()
+    guard=SessionIdleGuard(win.input_sample,args.require_idle) if args.require_idle else None
+    def check_idle(_=None):
+        if guard is not None:guard.check()
+    try:check_idle()
+    except InputInterrupted as exc:p.error(str(exc))
     args.output.mkdir(parents=True,exist_ok=False)
     file=args.output/"smart-cache-adobe-report.json"
-    win=Probe();hashes=dict(executable_sha256=sha256_file(exe),cache_sha256=sha256_file(cache))
+    hashes=dict(executable_sha256=sha256_file(exe),cache_sha256=sha256_file(cache))
     count=1 if args.pilot else args.pairs
     order=["baseline"] if args.pilot else ["baseline","warm"]*(count//2)
     random.Random(39173).shuffle(order)
@@ -131,7 +139,7 @@ def main():
     report=dict(method="Photoshop synthetic document-ready, independent closed process, mixed OS cache; no cache flush",
                 status="in_progress",strategy="matched strategies" if compare_arms else args.strategy,
                 comparison_arms=compare_arms or ("baseline","warm"),
-                requested_budget_mib=args.budget_mib,pairs=len(orders),rows=[],
+                requested_budget_mib=args.budget_mib,pairs=len(orders),rows=[],session_idle_guard_seconds=args.require_idle,
                 pressure_protocol="750 ms observed CPU before optional preparation in every arm; within-pair spread <=15 percentage points",**hashes)
     try:
         if args.learn_profile:
@@ -139,27 +147,34 @@ def main():
             # timing comparisons. Observe early startup only if possible.
             image=args.output/"LB_cache_learning.png";png(image,(20,40,60))
             require_no_creative_apps()
+            check_idle()
             child=subprocess.Popen([str(exe),str(image.resolve())],cwd=exe.parent,creationflags=NORMAL)
             try:
                 subprocess.run([str(cache),"learn-series",str(root),str(exe),str(child.pid),str(profile),"4"],
                                check=True,capture_output=True,text=True,timeout=20)
+                check_idle()
                 report["learning_run"]="early_module_series_completed"
             except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
                 # If loader startup did not permit a full early series,
                 # wait for the same synthetic document and try once in the
                 # settled process only if no partial profile exists.
+                check_idle()
                 if profile.exists() or profile.is_symlink():raise RuntimeError("Learning stopped with an existing profile; no overwrite")
-                win.ready(child,image.stem,time.monotonic()+120)
+                win.ready(child,image.stem,time.monotonic()+120,check_idle)
+                check_idle()
                 subprocess.run([str(cache),"learn-series",str(root),str(exe),str(child.pid),str(profile),"4"],
                                check=True,capture_output=True,text=True,timeout=20)
+                check_idle()
                 report["learning_run"]="settled_module_series_completed"
-            win.ready(child,image.stem,time.monotonic()+120)
+            win.ready(child,image.stem,time.monotonic()+120,check_idle)
+            check_idle()
             win.close_owned(child,image.stem)
             if not profile.is_file():raise RuntimeError("No learned profile file")
             file.write_text(json.dumps(report,indent=2),encoding="utf-8")
             time.sleep(1)
         # Rust preflight rechecks the approved root, exact executable,
         # bounded file and all module stamps without warming anything.
+        check_idle()
         checked=subprocess.run([str(cache),"check-for",str(root),str(exe),str(profile)],
                                check=True,capture_output=True,text=True,timeout=20)
         check=json.loads(checked.stdout)
@@ -171,6 +186,7 @@ def main():
         for i,arms in enumerate(orders):
             loads=[]
             for mode in arms:
+                check_idle()
                 if bounded_profile_hash(profile)!=profile_hash:raise RuntimeError("Private profile changed during measurement")
                 if other_adobe_running() or running(Path("launchboost-gui.exe")):raise RuntimeError("Unexpected editor or dashboard; stopping")
                 image=args.output/f"LB_cache_{i}_{mode}.png";png(image,(20,40,60))
@@ -183,6 +199,7 @@ def main():
                     raise RuntimeError("Missing or unequal pre-preparation CPU sample; no further trial started.")
                 loads.append(prelaunch_cpu)
                 require_no_creative_apps()
+                check_idle()
                 warm=None;prep_ms=0.
                 strategy=mode if compare_arms else args.strategy
                 if mode!="baseline":
@@ -196,9 +213,11 @@ def main():
                     # pilot, but is not the fixed-budget comparison requested.
                     warm=preparation(raw,strategy,args.budget_mib,require_full_budget=not args.pilot)
                 require_no_creative_apps()
+                check_idle()
                 start=time.perf_counter()
                 child=subprocess.Popen([str(exe),str(image.resolve())],cwd=exe.parent,creationflags=NORMAL)
-                win.ready(child,image.stem,time.monotonic()+120)
+                win.ready(child,image.stem,time.monotonic()+120,check_idle)
+                check_idle()
                 ready=(time.perf_counter()-start)*1000
                 row=dict(pair=i,variant=mode,ready_ms=ready,readiness_event="photoshop-document",
                          total_ms=ready+prep_ms,warm_ms=prep_ms,preparation=warm,
@@ -207,12 +226,14 @@ def main():
                 report["rows"].append(row)
                 file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 if child.poll() is not None:raise RuntimeError("Adobe exited before ordinary close.")
+                check_idle()
                 win.close_owned(child,image.stem)
                 if child.poll() is None:raise RuntimeError("Owned Adobe application remains open.")
                 row["closed_normally"]=True
                 file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 print(json.dumps(row),flush=True)
                 time.sleep(1)
+        check_idle()
         if (sha256_file(exe)!=hashes["executable_sha256"] or sha256_file(cache)!=hashes["cache_sha256"]
             or bounded_profile_hash(profile)!=profile_hash):raise RuntimeError("Test binary or private profile changed")
         if compare_arms:report["strategy_summary"]=strategy_summary(report["rows"],compare_arms)

@@ -5,8 +5,10 @@
 See the [draft release notes](docs/release-notes/v0.3.1-draft.md).
 No stable release is claimed.
 
-- Local Adobe comparison: optional unattended session-input-idle gate
-  before launch, during readiness and before ordinary editor close.
+- Local Adobe comparisons: shared optional unattended session-input-idle
+  gate on Boost, Standby and Smart Cache before launch, during readiness
+  and before ordinary editor close. Recheck before a standby reuse
+  invocation and after bounded cache preparation/learning calls.
   Stop on new input; never automatically close the test editor over
   potential user work. No input history retained.
 - Startup Analyzer: preserve an empty case or malformed declared pair count

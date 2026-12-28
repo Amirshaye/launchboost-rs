@@ -74,6 +74,43 @@ def eligible_window_shape(shape):
             and shape["width"] is not None and shape["height"] is not None
             and shape["width"]>=320 and shape["height"]>=200)
 
+class InputInterrupted(RuntimeError):
+    """Stop the experiment without closing the editor after new user input."""
+
+
+class LastInputInfo(C.Structure):
+    _fields_ = [("cbSize", W.DWORD), ("dwTime", W.DWORD)]
+
+
+class SessionIdleGuard:
+    """Optional session-local input gate for unattended local comparisons.
+
+    Win32 input time is a wrapping DWORD and need not be monotonic. A new
+    value (including a backwards jump) ends the run. Reject implausibly old
+    samples as well as future/failed samples. No key, pointer position,
+    timestamp, user activity history or window content is recorded.
+    """
+    def __init__(self, sample, minimum_seconds):
+        self.sample=sample
+        self.minimum_ms=minimum_seconds*1000
+        self.initial=None
+
+    def check(self):
+        try:
+            now, last = self.sample()
+            if (type(now) is not int or type(last) is not int or
+                    not 0<=now<=0xffffffff or not 0<=last<=0xffffffff):
+                raise ValueError("invalid input counters")
+            elapsed=(now-last)&0xffffffff
+        except (ValueError,TypeError,OSError):
+            raise InputInterrupted("Session input-idle observation unavailable; stopped")
+        if not self.minimum_ms<=elapsed<=24*60*60*1000:
+            raise InputInterrupted("Session not verifiably idle; stopped")
+        if self.initial is not None and last!=self.initial:
+            raise InputInterrupted("New session input observed; stopped")
+        self.initial=last
+
+
 class Windows:
     def __init__(self):
         if os.name!="nt":
@@ -106,6 +143,24 @@ class Windows:
         self.p.GetProcessMemoryInfo.argtypes=[W.HANDLE,C.c_void_p,W.DWORD]
         self.k.GetProcessTimes.argtypes=[W.HANDLE]+[C.POINTER(C.c_uint64)]*4
         self.k.GetProcessIoCounters.argtypes=[W.HANDLE,C.c_void_p]
+
+        self.u.GetLastInputInfo.argtypes=[C.POINTER(LastInputInfo)]
+        self.u.GetLastInputInfo.restype=W.BOOL
+        self.k.GetTickCount.argtypes=[]
+        self.k.GetTickCount.restype=W.DWORD
+        self.k.ProcessIdToSessionId.argtypes=[W.DWORD,C.POINTER(W.DWORD)]
+        self.k.ProcessIdToSessionId.restype=W.BOOL
+
+    def input_sample(self):
+        # GetLastInputInfo reports only the invoking session rather than
+        # system-wide state. Refuse non-interactive service session zero.
+        session=W.DWORD()
+        if not self.k.ProcessIdToSessionId(os.getpid(),C.byref(session)) or session.value==0:
+            raise OSError("Interactive session not verified")
+        info=LastInputInfo(C.sizeof(LastInputInfo),0)
+        if not self.u.GetLastInputInfo(C.byref(info)):
+            raise OSError("Input idle observation failed")
+        return int(self.k.GetTickCount()),int(info.dwTime)
 
     def counters(self,p):
         handle=W.HANDLE(int(p._handle))
@@ -280,18 +335,25 @@ def main():
     parser.add_argument("--exe",required=True,type=Path)
     parser.add_argument("--output",required=True,type=Path)
     parser.add_argument("--pairs",type=int,default=8,choices=(2,4,8,12))
+    parser.add_argument("--require-idle",type=int,choices=(60,120,300),
+                        help="unattended test: stop on new session input")
     args=parser.parse_args()
     exe=args.exe.resolve(strict=True)
     if os.name!="nt" or exe.name.casefold()!="photoshop.exe" or not exe.is_file():
         raise SystemExit("Supply an installed Photoshop.exe on Windows.")
     if other_adobe_running() or running(Path("launchboost-gui.exe")):
         raise SystemExit("Close Photoshop and LaunchBoost first; pre-existing processes are never touched.")
-    args.output.mkdir(parents=True,exist_ok=False)
     win=Windows()
+    guard=SessionIdleGuard(win.input_sample,args.require_idle) if args.require_idle else None
+    def check_idle(_=None):
+        if guard is not None:guard.check()
+    try:check_idle()
+    except InputInterrupted as exc:parser.error(str(exc))
+    args.output.mkdir(parents=True,exist_ok=False)
     order=["standby","normal"]*(args.pairs//2); random.Random(9246).shuffle(order)
     report=dict(method="stable responsive main document window; mixed OS cache; no added load",
                 exe_sha256=sha256_file(exe),pairs=args.pairs,comparison_arms=("normal","standby"),
-                rows=[],status="in_progress")
+                rows=[],status="in_progress",session_idle_guard_seconds=args.require_idle)
     report_file=args.output/"adobe-standby-report.json"
     try:
         # Cleanup only on success; failed experiment retains synthetic files
@@ -299,6 +361,7 @@ def main():
         root=args.output/"synthetic"; root.mkdir()
         for pair,first in enumerate(order):
             for mode in (first,"normal" if first=="standby" else "standby"):
+                check_idle()
                 if other_adobe_running() or running(Path("launchboost-gui.exe")):
                     raise RuntimeError("Photoshop or dashboard is already running before trial.")
                 files=[root/f"LB_probe_{pair}_{mode}_{kind}.png" for kind in ("prepare","request")]
@@ -307,11 +370,13 @@ def main():
                     return subprocess.Popen([str(exe),str(file.resolve())],cwd=exe.parent,
                                             creationflags=subprocess.NORMAL_PRIORITY_CLASS)
                 require_no_creative_apps()
+                check_idle()
                 start=time.perf_counter()
                 p=launch(files[0] if mode=="standby" else files[1])
                 prep=0; private=working=None; pre_counters=None
                 marker=files[0].stem if mode=="standby" else files[1].stem
-                win.ready(p,marker,time.monotonic()+120)
+                win.ready(p,marker,time.monotonic()+120,check_idle)
+                check_idle()
                 ready=(time.perf_counter()-start)*1000
                 if mode=="standby":
                     prep=ready
@@ -322,12 +387,14 @@ def main():
                     require_no_creative_apps(exclude_pid=p.pid)
                     if p.poll() is not None:
                         raise RuntimeError("Prepared Photoshop exited; no reuse request was sent.")
+                    check_idle()
                     start=time.perf_counter()
                     # Ordinary second invocation: no injection, remote threads,
                     # hiding, shortcut interception or undocumented Adobe flags.
                     request=launch(files[1])
                     marker=files[1].stem
-                    win.ready(p,marker,time.monotonic()+120)
+                    win.ready(p,marker,time.monotonic()+120,check_idle)
+                    check_idle()
                     ready=(time.perf_counter()-start)*1000
                     if request.pid!=p.pid and request.poll() is None:
                         # Some versions start a second process rather than reuse.
@@ -339,6 +406,7 @@ def main():
                         raise RuntimeError("Ordinary second invocation did not exit successfully.")
                 ready_private,ready_working=win.memory(p)
                 counters=win.counters(p)
+                check_idle()
                 win.close_owned(p,marker)
                 row=dict(pair=pair,mode=mode,ready_ms=ready,prepare_ms=prep,
                          private_mib=private,working_set_mib=working,request_private_mib=ready_private,
@@ -349,6 +417,7 @@ def main():
                 report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 print(json.dumps(row),flush=True)
                 time.sleep(1)
+        check_idle()
         if sha256_file(exe)!=report["exe_sha256"]:
             raise RuntimeError("Photoshop executable changed during measurement.")
         # Small diagnostic runs retain raw measurements, without publishing

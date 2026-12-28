@@ -67,10 +67,14 @@ a bounded WM_NULL using SMTO_ERRORONEXIT, and checks that the original child
 still lives before recording readiness. A responsive window is still not
 proof of editing-ready state. See the [Win32 timeout documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw).
 
-For unattended **local** Adobe Boost comparisons, add `--require-idle 60`
+For unattended **local** Adobe Boost, Standby and Smart Cache comparisons,
+add `--require-idle 60`
 (or 120/300). The tool requires the invoking Windows session to be
 verifiably idle before launch and rechecks during readiness and before
-ordinary editor close. Any observed new input, failed observation, or
+ordinary editor close. Standby rechecks before its second invocation;
+Smart Cache rechecks after bounded preparation/learning subprocesses
+before proceeding (those already-running subprocesses are not interrupted
+mid-call). Any observed new input, failed observation, or
 implausible input timestamp stops the run; an already-started synthetic
 editor is left open for inspection, not forcibly closed. Test-owned
 pressure workers stop cooperatively and the temporary dashboard closes

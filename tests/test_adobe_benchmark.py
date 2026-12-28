@@ -10,6 +10,49 @@ spec=importlib.util.spec_from_file_location("adobe",Path(__file__).resolve().par
 adobe=importlib.util.module_from_spec(spec); spec.loader.exec_module(adobe)
 
 class AdobeBenchmark(unittest.TestCase):
+    def test_standby_idle_guard_refuses_request_after_input(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        for interrupted_at in (1,3,4,6):
+            with self.subTest(interrupted_at=interrupted_at), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);exe=root/"Photoshop.exe";exe.write_bytes(b"fixture")
+                output=root/"result"
+                win=MagicMock()
+                reads=0
+                def input_sample():
+                    nonlocal reads
+                    reads+=1
+                    return (100000,99000) if reads>=interrupted_at else (100000,20000)
+                win.input_sample.side_effect=input_sample
+                win.counters.return_value=dict(cpu_ms=1,read_mib=0)
+                win.memory.return_value=(10,20)
+                child=MagicMock();child.pid=42;child.poll.return_value=None
+                def ready(p,marker,deadline,observe):
+                    observe(p);return 1
+                win.ready.side_effect=ready
+                # Force standby first only so the sixth guard is directly
+                # before its second invocation. No actual process is started.
+                with patch.object(adobe,"os",SimpleNamespace(name="nt")), \
+                     patch.object(sys,"argv",["test","--exe",str(exe),"--output",str(output),
+                                     "--pairs","2","--require-idle","60"]), \
+                     patch.object(adobe,"Windows",return_value=win), \
+                     patch.object(adobe,"other_adobe_running",return_value=False), \
+                     patch.object(adobe,"running",return_value=False), \
+                     patch.object(adobe,"require_no_creative_apps"), \
+                     patch.object(adobe.random.Random,"shuffle"), \
+                     patch.object(adobe.subprocess,"NORMAL_PRIORITY_CLASS",32,create=True), \
+                     patch.object(adobe.subprocess,"Popen",return_value=child) as spawn, patch("sys.stderr"):
+                    with self.assertRaises(SystemExit if interrupted_at==1 else adobe.InputInterrupted):
+                        adobe.main()
+                self.assertEqual(spawn.call_count,int(interrupted_at>=4))
+                win.close_owned.assert_not_called()
+                if interrupted_at==1:self.assertFalse(output.exists())
+                else:
+                    report=json.loads((output/"adobe-standby-report.json").read_text())
+                    self.assertEqual(report["status"],"incomplete")
+                    self.assertNotIn("summary",report)
+
     def test_prepared_click_is_not_all_in(self):
         rows=[dict(pair=0,mode="normal",ready_ms=10000,prepare_ms=0,private_mib=0,working_set_mib=0),
               dict(pair=0,mode="standby",ready_ms=1000,prepare_ms=10000,private_mib=2000,working_set_mib=1000)]

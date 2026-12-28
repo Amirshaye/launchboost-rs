@@ -20,7 +20,8 @@ import sys
 import time
 
 from benchmark_adobe import (Windows, png, running, sha256_file,
-                             other_adobe_running, require_no_creative_apps)
+                             other_adobe_running, require_no_creative_apps,
+                             SessionIdleGuard, InputInterrupted)
 
 MODES=("off","original","candidate")
 NORMAL=0x20
@@ -82,43 +83,6 @@ def valid_prelaunch_arm(prior,load):
     values=[*prior,load]
     return (all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=100 for v in values)
             and max(values)-min(values)<=MAX_PRELAUNCH_SPREAD_PP)
-
-class InputInterrupted(RuntimeError):
-    """Stop the experiment without closing the editor after new user input."""
-
-
-class LastInputInfo(C.Structure):
-    _fields_ = [("cbSize", W.DWORD), ("dwTime", W.DWORD)]
-
-
-class SessionIdleGuard:
-    """Optional session-local input gate for unattended local comparisons.
-
-    Win32 input time is a wrapping DWORD and need not be monotonic. A new
-    value (including a backwards jump) ends the run. Reject implausibly old
-    samples as well as future/failed samples. No key, pointer position,
-    timestamp, user activity history or window content is recorded.
-    """
-    def __init__(self, sample, minimum_seconds):
-        self.sample=sample
-        self.minimum_ms=minimum_seconds*1000
-        self.initial=None
-
-    def check(self):
-        try:
-            now, last = self.sample()
-            if (type(now) is not int or type(last) is not int or
-                    not 0<=now<=0xffffffff or not 0<=last<=0xffffffff):
-                raise ValueError("invalid input counters")
-            elapsed=(now-last)&0xffffffff
-        except (ValueError,TypeError,OSError):
-            raise InputInterrupted("Session input-idle observation unavailable; stopped")
-        if not self.minimum_ms<=elapsed<=24*60*60*1000:
-            raise InputInterrupted("Session not verifiably idle; stopped")
-        if self.initial is not None and last!=self.initial:
-            raise InputInterrupted("New session input observed; stopped")
-        self.initial=last
-
 
 class Timeline:
     """Sparse observational samples; no paths or document titles."""
@@ -218,24 +182,6 @@ class Probe(Windows):
         self.u.ShowWindow.argtypes=[W.HWND,C.c_int]
         self.u.IsWindow.argtypes=[W.HWND]
         self.u.IsWindow.restype=W.BOOL
-        self.u.GetLastInputInfo.argtypes=[C.POINTER(LastInputInfo)]
-        self.u.GetLastInputInfo.restype=W.BOOL
-        self.k.GetTickCount.argtypes=[]
-        self.k.GetTickCount.restype=W.DWORD
-        self.k.ProcessIdToSessionId.argtypes=[W.DWORD,C.POINTER(W.DWORD)]
-        self.k.ProcessIdToSessionId.restype=W.BOOL
-
-    def input_sample(self):
-        # GetLastInputInfo reports only the invoking session rather than
-        # system-wide state. Refuse non-interactive service session zero.
-        session=W.DWORD()
-        if not self.k.ProcessIdToSessionId(os.getpid(),C.byref(session)) or session.value==0:
-            raise OSError("Interactive session not verified")
-        info=LastInputInfo(C.sizeof(LastInputInfo),0)
-        if not self.u.GetLastInputInfo(C.byref(info)):
-            raise OSError("Input idle observation failed")
-        return int(self.k.GetTickCount()),int(info.dwTime)
-
     def normalize_controller(self):
         # CI may start Below Normal. Normalize this dedicated benchmark
         # controller ONLY, before both arms; never alter pre-existing apps.

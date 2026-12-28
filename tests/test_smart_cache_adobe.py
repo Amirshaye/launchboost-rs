@@ -6,6 +6,49 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from benchmark_smart_cache_adobe import preparation,bounded_profile_hash,strategy_orders,strategy_summary,PE_STRATEGY_ARMS
 class PreparationTest(unittest.TestCase):
+    def test_cache_idle_guard_leaves_target_open_and_no_preparation_after_input(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch,MagicMock
+        import benchmark_smart_cache_adobe as bench
+        for interrupted_at in (1,4,6):
+            with self.subTest(interrupted_at=interrupted_at), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);exe=root/"Photoshop.exe";exe.write_bytes(b"fixture")
+                cache=root/"launchboost-smart-cache.exe";cache.write_bytes(b"fixture")
+                profile=root/"profile.lb-cache";profile.write_bytes(b"profile")
+                output=root/"result"
+                win=MagicMock();reads=0
+                def input_sample():
+                    nonlocal reads
+                    reads+=1
+                    return (100000,99000) if reads>=interrupted_at else (100000,20000)
+                win.input_sample.side_effect=input_sample
+                win.prelaunch.return_value=(20,(100,200))
+                def ready(p,marker,deadline,observe):
+                    observe(p);return 1
+                win.ready.side_effect=ready
+                child=MagicMock();child.poll.return_value=None
+                check=SimpleNamespace(stdout=json.dumps(dict(status="matching_profile",files=1)))
+                args=["test","--exe",str(exe),"--cache",str(cache),"--install-root",str(root),
+                      "--profile",str(profile),"--output",str(output),"--pilot","--require-idle","60"]
+                with patch.object(bench,"os",SimpleNamespace(name="nt",getenv=lambda _:None)), \
+                     patch.object(sys,"argv",args),patch.object(bench,"Probe",return_value=win), \
+                     patch.object(bench,"other_adobe_running",return_value=False), \
+                     patch.object(bench,"running",return_value=False), \
+                     patch.object(bench,"require_no_creative_apps"), \
+                     patch.object(bench.subprocess,"run",return_value=check) as cli, \
+                     patch.object(bench.subprocess,"Popen",return_value=child) as spawn, patch("sys.stderr"):
+                    with self.assertRaises(SystemExit if interrupted_at==1 else bench.InputInterrupted):
+                        bench.main()
+                self.assertEqual(spawn.call_count,int(interrupted_at>=6))
+                self.assertEqual(cli.call_count,int(interrupted_at>1))
+                win.close_owned.assert_not_called()
+                if interrupted_at==1:self.assertFalse(output.exists())
+                else:
+                    report=json.loads((output/"smart-cache-adobe-report.json").read_text())
+                    self.assertEqual(report["status"],"incomplete")
+                    self.assertNotIn("strategy_summary",report)
+
     def test_explicit_success_and_sanitized_counters(self):
         row=dict(stop="Complete",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="sequential",private_path="secret")
         self.assertNotIn("private_path",preparation(row))
