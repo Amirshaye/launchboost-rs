@@ -80,6 +80,27 @@ class Timeline:
             else:row[key]=value
         self.rows.append(row)
 
+# Same worker count and randomized order do not guarantee comparable
+# contention. Use the actual observed BEFORE-launch CPU load, not load while
+# the application is running (which is itself affected by the intervention).
+MAX_PRELAUNCH_SPREAD_PP=15.0
+
+def prelaunch_balance(rows):
+    by_pair={}
+    for row in rows:
+        ident=row.get("pair")
+        val=row.get("prelaunch_system_cpu_pct")
+        if type(ident) is not int or ident<0 or type(val) not in (int,float) or not 0<=val<=100 or not math.isfinite(val):
+            return dict(comparable=False,reason="missing_or_invalid_prelaunch_cpu",max_spread_pp=None,limit_pp=MAX_PRELAUNCH_SPREAD_PP)
+        by_pair.setdefault(ident,[]).append(val)
+    if not by_pair or any(len(values)!=len(MODES) for values in by_pair.values()):
+        return dict(comparable=False,reason="incomplete_prelaunch_cpu_triples",max_spread_pp=None,limit_pp=MAX_PRELAUNCH_SPREAD_PP)
+    spreads=[max(values)-min(values) for values in by_pair.values()]
+    spread=max(spreads)
+    return dict(comparable=spread<=MAX_PRELAUNCH_SPREAD_PP,
+                reason="within_limit" if spread<=MAX_PRELAUNCH_SPREAD_PP else "unbalanced_prelaunch_cpu",
+                max_spread_pp=round(spread,3),limit_pp=MAX_PRELAUNCH_SPREAD_PP)
+
 def comparison_summary(rows,expected_pairs):
     """Only complete, gracefully closed, matched triples are comparable."""
     if type(expected_pairs) is not int or expected_pairs<2:
@@ -97,6 +118,8 @@ def comparison_summary(rows,expected_pairs):
         trial[mode]=ms
     if set(grouped)!=set(range(expected_pairs)) or any(set(trial)!=set(MODES) for trial in grouped.values()):
         raise ValueError("Incomplete matched triples")
+    if not prelaunch_balance(rows)["comparable"]:
+        raise ValueError("Inconclusive comparison: pre-launch CPU observations missing or differ by more than 15 percentage points within a triple.")
     out=[]
     for base,test in (("off","original"),("off","candidate"),("original","candidate")):
         a=[grouped[i][base] for i in range(expected_pairs)]
@@ -307,7 +330,7 @@ def main():
                 readiness=args.readiness,application=expected,
                 exe_sha256=sha256_file(exe),gui_sha256=hashes,workers=args.workers,pairs=len(orders),
                 status="in_progress",pilot=args.pilot,rows=[],
-                pressure_protocol="dashboard settled before pressure begins in every arm; fresh workers each trial; 250 ms observed pre-launch load",
+                pressure_protocol="dashboard settled before pressure begins in every arm; fresh workers each trial; 750 ms observed pre-launch load",
                 timeline_scope="sparse counters on exact original process; not whole-app CPU or physical SSD traffic")
     try:
         for pair,order in enumerate(orders):
@@ -322,7 +345,7 @@ def main():
                 # time than OFF and could bias comparisons.
                 with (nullcontext(None) if mode=="off" else dashboard(probe,paths[mode])) as gui, pressure(args.workers,root) as workers:
                     load_start=probe.system()
-                    time.sleep(.25)
+                    time.sleep(.75)
                     system_before=probe.system()
                     prelaunch_cpu=system_cpu_pct(load_start,system_before)
                     if any(w.poll() is not None for w in workers):
@@ -385,6 +408,7 @@ def main():
                 time.sleep(1)
         if any(sha256_file(paths[k])!=hashes[k] for k in paths) or sha256_file(exe)!=report["exe_sha256"]:
             raise RuntimeError("An executable changed during measurement")
+        report["prelaunch_load_balance"]=prelaunch_balance(report["rows"])
         if not args.pilot:
             report["summary"]=comparison_summary(report["rows"],len(orders))
         report["status"]="pilot" if args.pilot else "complete"

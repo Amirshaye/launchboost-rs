@@ -39,7 +39,7 @@ class ComparisonTest(unittest.TestCase):
 
     def test_summary_requires_all_closed_exact_context_triples(self):
         rows=[dict(pair=i,mode=mode,workers=4,readiness_event="photoshop-document",
-                   ready_ms=ms,closed_normally=True)
+                   ready_ms=ms,closed_normally=True,prelaunch_system_cpu_pct=82)
               for i in range(2) for mode,ms in zip(bench.MODES,(1000,900,800))]
         report=bench.comparison_summary(rows,2)
         self.assertEqual(report[1]["median_paired_saving_pct"],20)
@@ -52,6 +52,19 @@ class ComparisonTest(unittest.TestCase):
             with self.assertRaises(ValueError):bench.comparison_summary(altered,2)
         with self.assertRaises(ValueError):bench.comparison_summary(rows[:-1],2)
         with self.assertRaises(ValueError):bench.comparison_summary(rows[:3],1)
+
+    def test_summary_suppresses_unbalanced_or_missing_prelaunch_pressure(self):
+        rows=[dict(pair=i,mode=mode,workers=4,readiness_event="photoshop-document",
+                   ready_ms=ms,closed_normally=True,prelaunch_system_cpu_pct=load)
+              for i in range(2) for mode,ms,load in zip(bench.MODES,(1000,900,800),(75,90,82))]
+        self.assertTrue(bench.prelaunch_balance(rows)["comparable"])
+        self.assertEqual(bench.prelaunch_balance(rows)["max_spread_pp"],15)
+        self.assertEqual(bench.comparison_summary(rows,2)[1]["wins"],2)
+        for invalid in [None,True,float("nan"),-1,101,59,91]:
+            altered=[*rows[:-1],{**rows[-1],"prelaunch_system_cpu_pct":invalid}]
+            self.assertFalse(bench.prelaunch_balance(altered)["comparable"])
+            with self.assertRaises(ValueError):bench.comparison_summary(altered,2)
+        self.assertFalse(bench.prelaunch_balance(rows[:-1])["comparable"])
 
     def test_proxy_close_rejects_already_exited_process(self):
         class Probe(bench.Probe):

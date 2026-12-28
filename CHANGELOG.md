@@ -35,6 +35,8 @@ No stable release is claimed.
   scrollbar, dark rendering fallback and calibration locking.
 - Benchmark quality: exact-target closed preflight, symmetric Adobe
   pressure setup, exact-process sparse counters, closed matched triples,
+  and an explicit observed pre-launch CPU comparability gate (15 percentage
+  points maximum spread within a triple),
   all-in and worst-case evidence, pilot savings suppression, and independent
   resident monitor overhead. Photoshop document readiness and After
   Effects/Premiere responsive-window proxies remain distinct.
