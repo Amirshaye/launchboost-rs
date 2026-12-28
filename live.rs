@@ -16,7 +16,6 @@ const RECENT: Duration = Duration::from_secs(3);
 const MAX_ROOTS: usize = 64;
 const WAIT_TIMEOUT: u32 = 258;
 const QUERY_SYNC: u32 = 0x101000;
-const TICKS_PER_SEC: u64 = 10_000_000;
 
 #[repr(C)]
 struct Entry {
@@ -282,6 +281,7 @@ struct Watch {
     next_known: HashSet<u32>,
     scan_buffer:Vec<ProcessEntry>,
     roots: HashMap<u32,Root>,
+    attempts:live_policy::RecentAttempts,
     leases: Vec<Lease>,
     max_active: usize,
     render_guard: RenderGuard,
@@ -300,7 +300,7 @@ impl Watch {
         let known = list.into_iter().map(|p|p.pid).collect();
         let max_active=live_policy::lease_slots(thread::available_parallelism().map_or(1,|n|n.get()));
         Ok(Self { account,start:clock(),me,parent,known,next_known:HashSet::with_capacity(list_capacity),
-            scan_buffer:Vec::with_capacity(list_capacity),roots:HashMap::new(),
+            scan_buffer:Vec::with_capacity(list_capacity),roots:HashMap::new(),attempts:live_policy::RecentAttempts::default(),
             leases:Vec::with_capacity(max_active),max_active,render_guard:RenderGuard::default(),usage_history:UsageHistory::default(),usage_changed:false,stats:Stats{running:true,..Stats::default()} })
     }
     fn insert_root(&mut self, pid: u32, root: Root) {
@@ -350,15 +350,16 @@ impl Watch {
         if h==0 { return false; }
         let process = Arc::new(Owned(h));
         let Some(created) = born(h) else { return false };
+        let current=clock();
         if !process.alive() || created < self.start
             || parent_birth.is_some_and(|parent|created<parent)
             || expected_birth.is_some_and(|expected|created!=expected)
-            || !matches!(clock().checked_sub(created),Some(age) if age <= TICKS_PER_SEC)
+            || !matches!(current.checked_sub(created),Some(age) if age <= live_policy::FRESH_TICKS)
             || logon(h) != Some(self.account) {return false;}
         // Register eligible descendants even when the lease cap is reached.
         // Later children may still be useful, but they never exceed the CPU-scaled cap.
         self.insert_root(pid,Root{process:Arc::clone(&process),created,seen:now});
-        if self.leases.len() >= self.max_active {return false;}
+        if !self.attempts.claim(pid,created,current) || self.leases.len() >= self.max_active {return false;}
         // SAFETY: only touch new, same-logon, normal-class children.
         let Some(cpu) = cpu_time(h) else { return false; };
         if now.elapsed()<=Duration::from_millis(250) && unsafe { GetPriorityClass(h) == NORMAL && SetPriorityClass(h,ABOVE) != 0 } {
@@ -413,6 +414,7 @@ impl Watch {
         self.roots.retain(|_,r|now.saturating_duration_since(r.seen)<RECENT && r.process.alive());
         if self.parent.as_ref().is_some_and(|(_,r)|!r.process.alive()) { self.parent=None; }
         let current=clock();
+        if loaded{self.attempts.prune(current);}
         self.usage_changed|=self.usage_history.set_enabled(learning,current);
         let foreground_window=unsafe{GetForegroundWindow()};
         let foreground=self.remember(foreground_window,now);
@@ -424,15 +426,15 @@ impl Watch {
             if let Some(list)=snapshot {
                 self.next_known.clear();
                 self.next_known.extend(list.iter().map(|e|e.pid));
-                // Prioritize an actual newly visible foreground process, even
-                // if OS brokers rather than shell-parent ancestry launched
-                // it. Recheck foreground and birth before touching priority.
+                // A brokered app may appear in an earlier snapshot before
+                // becoming visible. Check its fresh exact identity once;
+                // recheck foreground and birth before touching priority.
                 let mut direct=None;
                 if safe_to_boost && now.elapsed()<=Duration::from_millis(250) && foreground_window==unsafe{GetForegroundWindow()} {
                     if let Some(pid)=foreground {
                         if let Some(entry)=list.iter().find(|e|e.pid==pid) {
-                            if live_policy::new_foreground(pid,self.me,entry.parent,self.known.contains(&pid),self.next_known.contains(&pid)){
-                                if let Some(birth)=self.root_birth(pid){
+                            if let Some(birth)=self.root_birth(pid){
+                                if self.attempts.fresh_foreground(pid,self.me,entry.parent,birth,self.start,current){
                                     direct=Some(pid);
                                     if self.boost_checked(pid,now,None,Some(birth)){
                                         self.stats.foreground_boosted=self.stats.foreground_boosted.saturating_add(1);
@@ -609,11 +611,20 @@ mod tests {
             watch.tick(false,false);
             assert_eq!(watch.stats.active,0);
             assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
-            // Explicit shutdown also restores a CPU-contended lease.
+            // A previously admitted identity cannot be boosted again, even
+            // after the lease was released. A distinct owned launch can be.
             watch.boost(pid,Instant::now(),None);
-            assert_eq!(unsafe{GetPriorityClass(h)},ABOVE);
-            drop(watch);
             assert_eq!(unsafe{GetPriorityClass(h)},NORMAL);
+            let mut other=Command::new(std::env::var_os("ComSpec").unwrap())
+                .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
+                .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+            let other_handle=Owned(unsafe{OpenProcess(0x101200,0,other.id())});
+            assert_ne!(other_handle.0,0);
+            watch.boost(other.id(),Instant::now(),None);
+            assert_eq!(unsafe{GetPriorityClass(other_handle.0)},ABOVE);
+            drop(watch);
+            assert_eq!(unsafe{GetPriorityClass(other_handle.0)},NORMAL);
+            drop(other.stdin.take());other.wait().unwrap();
         }
         drop(process);
         drop(child.stdin.take());
@@ -664,7 +675,7 @@ mod tests {
     fn learning_queries_owned_process_once_and_clears_on_optout() {
         use std::{process::{Command, Stdio},os::windows::process::CommandExt};
         let mut watch=Watch::new().unwrap();
-        watch.usage_history.set_enabled(true,clock().saturating_sub(TICKS_PER_SEC));
+        watch.usage_history.set_enabled(true,clock().saturating_sub(live_policy::FRESH_TICKS));
         let mut child=Command::new(std::env::var_os("ComSpec").unwrap())
             .creation_flags(NORMAL).args(["/d","/q","/c","set /p gate="])
             .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();

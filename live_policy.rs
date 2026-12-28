@@ -58,11 +58,29 @@ impl PressureGate {
     }
 }
 
-/// A direct foreground observation may cover a brokered app whose parent
-/// is not a recent shell root. Still require an exact new process in a
-/// complete snapshot; the Windows layer verifies birth/logon/handle again.
-pub(crate) fn new_foreground(pid:u32,self_pid:u32,parent:u32,known:bool,present:bool)->bool{
-    pid!=0&&pid!=self_pid&&parent!=0&&parent!=self_pid&&!known&&present
+/// A brokered app can be present in several scans before becoming the
+/// foreground owner. Permit only a fresh exact identity, not an established
+/// process selected by the user later. Each verified launch gets one
+/// admission attempt, regardless of which route discovered it first.
+pub(crate) const FRESH_TICKS:u64=10_000_000;
+const MAX_ATTEMPTS:usize=256;
+#[derive(Default)]
+pub(crate) struct RecentAttempts {
+    seen:std::collections::HashSet<(u32,u64)>,
+}
+impl RecentAttempts {
+    pub(crate) fn prune(&mut self,now:u64){
+        self.seen.retain(|&(_,born)|now.checked_sub(born).is_some_and(|age|age<=FRESH_TICKS));
+    }
+    pub(crate) fn fresh_foreground(&self,pid:u32,self_pid:u32,parent:u32,born:u64,start:u64,now:u64)->bool{
+        pid!=0&&pid!=self_pid&&parent!=0&&parent!=self_pid&&born>=start
+            &&now.checked_sub(born).is_some_and(|age|age<=FRESH_TICKS)
+            &&self.seen.len()<MAX_ATTEMPTS&&!self.seen.contains(&(pid,born))
+    }
+    pub(crate) fn claim(&mut self,pid:u32,born:u64,now:u64)->bool{
+        if !now.checked_sub(born).is_some_and(|age|age<=FRESH_TICKS)||self.seen.len()>=MAX_ATTEMPTS{return false;}
+        self.seen.insert((pid,born))
+    }
 }
 
 /// Visit a bounded number of generations of an unordered process snapshot.
@@ -119,13 +137,31 @@ mod tests {
         assert!(!gate.update(ms(1860),Some((705,900))));
     }
     #[test]
-    fn brokered_foreground_must_be_new_present_and_not_own_child(){
-        assert!(new_foreground(42,1,7,false,true));
-        assert!(!new_foreground(42,1,7,true,true));
-        assert!(!new_foreground(42,1,7,false,false));
-        assert!(!new_foreground(42,1,1,false,true));
-        assert!(!new_foreground(1,1,7,false,true));
-        assert!(!new_foreground(42,1,0,false,true));
+    fn brokered_foreground_can_be_seen_before_focus_but_never_retry(){
+        let mut h=RecentAttempts::default();
+        let now=100+FRESH_TICKS/2;
+        assert!(h.fresh_foreground(42,1,7,100,99,now));
+        assert!(!h.fresh_foreground(42,1,7,98,99,now));
+        assert!(!h.fresh_foreground(42,1,7,now+1,99,now));
+        assert!(!h.fresh_foreground(42,1,1,100,99,now));
+        assert!(!h.fresh_foreground(1,1,7,100,99,now));
+        assert!(!h.fresh_foreground(42,1,0,100,99,now));
+        assert!(h.claim(42,100,now)); // ancestry or direct admission
+        assert!(!h.claim(42,100,now));
+        assert!(!h.fresh_foreground(42,1,7,100,99,now));
+        assert!(h.fresh_foreground(42,1,7,101,99,now)); // real PID reuse
+        h.prune(100+FRESH_TICKS+1);
+        assert!(h.seen.is_empty());
+        assert!(!h.fresh_foreground(42,1,7,100,99,100+FRESH_TICKS+1));
+    }
+    #[test]
+    fn admission_attempts_fail_closed_at_bound(){
+        let mut h=RecentAttempts::default();
+        for pid in 1..=MAX_ATTEMPTS as u32{assert!(h.claim(pid,100,101));}
+        assert!(!h.fresh_foreground(999,1,7,100,99,101));
+        assert!(!h.claim(999,100,101));
+        h.prune(100+FRESH_TICKS+1);
+        assert!(h.claim(999,100+FRESH_TICKS+1,100+FRESH_TICKS+1));
     }
     #[test]
     fn resolves_child_before_parent_without_unrelated_processes() {
