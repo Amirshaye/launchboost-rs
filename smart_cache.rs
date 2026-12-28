@@ -439,7 +439,7 @@ fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, lim
         while local<quota && local<m.stamp.len {
             if !gate() {r.stop=Stop::Busy;break 'files;}
             if start.elapsed()>=limit {r.stop=Stop::Deadline;break 'files;}
-            if r.bytes>=r.budget {r.stop=Stop::Budget;break 'files;}
+            if r.bytes>=r.budget {r.stop=Stop::Budget;break;}
             // Throttle actual reads rather than burst hundreds of MiB. Sleep
             // in <= 20ms slices so user activity can cancel the next read.
             let entitled=read_start.elapsed().as_nanos().saturating_mul(READ_RATE as u128)/1_000_000_000;
@@ -472,6 +472,15 @@ fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, lim
                 Err(_)=>{r.stop=Stop::ReadError;break 'files;}
             }
         }
+        // The last synchronous read can overrun a cooperative limit or
+        // finish just as the machine becomes busy. Validate even when this
+        // was the final file or a partial file exhausted the budget.
+        if !gate(){r.stop=Stop::Busy;break;}
+        if start.elapsed()>=limit{r.stop=Stop::Deadline;break;}
+        if !f.metadata().ok().and_then(|meta|Stamp::from_metadata(&meta).ok()).is_some_and(|stamp|stamp==m.stamp){
+            r.stop=Stop::Stale;break;
+        }
+        if r.stop==Stop::Budget{break;}
     }
     if r.stop==Stop::Complete && r.bytes==r.budget && total_eligible>r.budget{r.stop=Stop::Budget;}
     r.elapsed=start.elapsed();Ok(r)
@@ -864,6 +873,33 @@ mod tests {
         let b=prepare_inner_strategy(&p,&root,900,MAX_DURATION,Instant::now(),Strategy::Coverage,||true).unwrap();
         assert_eq!((a.bytes,b.bytes),(900,900));assert_eq!((a.files,b.files),(1,3));
         assert_eq!(b.stop,Stop::Budget);assert_eq!(b.strategy,Strategy::Coverage);
+    }
+    #[test] fn final_read_rechecks_gate_and_module_stamp(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1024);
+        let p=learn(&root,&exe,&[]).unwrap();
+        // One module: entry validation, metadata, file admission, first
+        // read, then the post-read check. Busy after the last actual byte
+        // must never appear as successful Complete/Budget.
+        let mut calls=0;
+        let r=prepare_inner(&p,&root,1,MAX_DURATION,Instant::now(),||{calls+=1;calls<5}).unwrap();
+        assert_eq!((r.bytes,r.stop),(1,Stop::Busy));
+        let mut calls=0;
+        let r=prepare_inner(&p,&root,1,MAX_DURATION,Instant::now(),||{
+            calls+=1;
+            if calls==5{fs::OpenOptions::new().write(true).open(&exe).unwrap().set_len(2048).unwrap();}
+            true
+        }).unwrap();
+        assert_eq!((r.bytes,r.stop),(1,Stop::Stale));
+    }
+    #[test] fn final_read_does_not_hide_cooperative_deadline(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1024);
+        let p=learn(&root,&exe,&[]).unwrap();let mut calls=0;
+        let r=prepare_inner(&p,&root,1,Duration::from_secs(1),Instant::now(),||{
+            calls+=1;
+            if calls==5{std::thread::sleep(Duration::from_millis(1050));}
+            true
+        }).unwrap();
+        assert_eq!((r.bytes,r.stop),(1,Stop::Deadline));
     }
     #[test] fn idle_wrap_and_resource_reserve_fail_closed(){
         assert!(!credible_idle(10000,11000));

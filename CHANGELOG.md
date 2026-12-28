@@ -14,6 +14,8 @@ No stable release is claimed.
   metadata checks, joint standby memory headroom and preparation/measurement
   arbitration. Standalone warm-for reports sanitized counters and offers a
   CLI-only experimental bounded PE raw-section allocation; no speed claim.
+  Verify the final read against the resource gate, cooperative deadline
+  and opened module stamp, including partial-file budget exhaustion.
 - Inline adaptive/manual preparation: fail closed on missing RAM/commit
   counters, preserve reserve during bounded reads, and reject
   resource-stopped calibration evidence.
