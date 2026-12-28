@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from benchmark_smart_cache_adobe import preparation,bounded_profile_hash,strategy_orders,strategy_summary
+from benchmark_smart_cache_adobe import preparation,bounded_profile_hash,strategy_orders,strategy_summary,PE_STRATEGY_ARMS
 class PreparationTest(unittest.TestCase):
     def test_explicit_success_and_sanitized_counters(self):
         row=dict(stop="Budget",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="sequential",private_path="secret")
@@ -49,3 +49,15 @@ class PreparationTest(unittest.TestCase):
         for changed in (dict(section_bytes=0),dict(section_modules=0),dict(section_bytes=513),dict(section_modules=4)):
             with self.assertRaises(ValueError):preparation(dict(row,**changed),"image-sections")
         with self.assertRaises(ValueError):preparation(dict(row,strategy="coverage"),"coverage")
+
+    def test_matched_pe_strategy_has_separate_all_in_comparison(self):
+        orders=strategy_orders(PE_STRATEGY_ARMS)
+        for pos in range(3):self.assertEqual(Counter(order[pos] for order in orders),{"baseline":2,"coverage":2,"image-sections":2})
+        rows=[dict(pair=i,variant=k,ready_ms=r,total_ms=t,closed_normally=True) for i in range(6)
+              for k,r,t in (("baseline",1000,1000),("coverage",900,1100),("image-sections",800,1200))]
+        summary=strategy_summary(rows,PE_STRATEGY_ARMS)
+        self.assertAlmostEqual(summary[2]["median_paired_saving_pct"],20)
+        self.assertAlmostEqual(summary[3]["median_paired_saving_pct"],-20)
+        self.assertEqual(summary[4]["baseline"],"coverage")
+        with self.assertRaises(ValueError):strategy_summary(rows)
+        with self.assertRaises(ValueError):strategy_summary(rows[:-1],PE_STRATEGY_ARMS)

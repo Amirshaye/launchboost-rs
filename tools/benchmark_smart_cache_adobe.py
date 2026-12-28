@@ -42,18 +42,21 @@ def preparation(data,expected_strategy="sequential",requested_mib=64):
                 strategy=expected_strategy,section_modules=section_modules,section_bytes=section_bytes)
 
 STRATEGY_ARMS=("baseline","sequential","coverage")
-def strategy_orders():
+PE_STRATEGY_ARMS=("baseline","coverage","image-sections")
+def strategy_orders(arms=STRATEGY_ARMS):
     """Each of three arms appears twice in each order position."""
-    rows=list(itertools.permutations(STRATEGY_ARMS))
+    if arms not in (STRATEGY_ARMS,PE_STRATEGY_ARMS):raise ValueError("Invalid strategy comparison")
+    rows=list(itertools.permutations(arms))
     random.Random(39173).shuffle(rows)
     return rows
 
-def strategy_summary(rows):
+def strategy_summary(rows,arms=STRATEGY_ARMS):
+    if arms not in (STRATEGY_ARMS,PE_STRATEGY_ARMS):raise ValueError("Invalid strategy comparison")
     by_pair={}
     for row in rows:
         mode=row.get("variant");pair=row.get("pair")
         ready=row.get("ready_ms");total=row.get("total_ms")
-        if (mode not in STRATEGY_ARMS or type(pair) is not int or not 0<=pair<6
+        if (mode not in arms or type(pair) is not int or not 0<=pair<6
             or row.get("closed_normally") is not True
             or any(type(n) not in (int,float) or not math.isfinite(n) or n<=0 for n in (ready,total))
             or total<ready):
@@ -61,10 +64,10 @@ def strategy_summary(rows):
         arm=by_pair.setdefault(pair,{})
         if mode in arm:raise ValueError("Duplicate arm")
         arm[mode]=row
-    if set(by_pair)!=set(range(6)) or any(set(p)!=set(STRATEGY_ARMS) for p in by_pair.values()):
+    if set(by_pair)!=set(range(6)) or any(set(p)!=set(arms) for p in by_pair.values()):
         raise ValueError("Incomplete Smart Cache strategy triples")
     out=[]
-    for base,test in (("baseline","sequential"),("baseline","coverage"),("sequential","coverage")):
+    for base,test in itertools.combinations(arms,2):
         for clock in ("ready_ms","total_ms"):
             a=[by_pair[i][base][clock] for i in range(6)]
             b=[by_pair[i][test][clock] for i in range(6)]
@@ -94,10 +97,13 @@ def main():
     p.add_argument("--pilot",action="store_true")
     p.add_argument("--strategy",choices=("sequential","coverage","image-sections"),default="sequential")
     p.add_argument("--budget-mib",type=int,choices=(16,32,64),default=32)
-    p.add_argument("--compare-strategies",action="store_true",help="six counterbalanced baseline / sequential / coverage triples, equal requested budget")
+    comparison=p.add_mutually_exclusive_group()
+    comparison.add_argument("--compare-strategies",action="store_true",help="six counterbalanced baseline / sequential / coverage triples, equal requested budget")
+    comparison.add_argument("--compare-image-sections",action="store_true",help="six counterbalanced baseline / coverage / image-sections triples, equal requested budget")
     args=p.parse_args()
     if os.name!="nt" or os.getenv("GITHUB_ACTIONS")=="true":p.error("Explicit local Windows test only")
-    if args.compare_strategies and args.pilot:p.error("The strategy comparison needs all six matched triples")
+    compare_arms=PE_STRATEGY_ARMS if args.compare_image_sections else STRATEGY_ARMS if args.compare_strategies else None
+    if compare_arms and args.pilot:p.error("The strategy comparison needs all six matched triples")
     exe=args.exe.absolute();cache=args.cache.resolve(strict=True)
     # Pass the original absolute paths to the Rust guard; resolving them here
     # would conceal a linked/junction ancestor from its fail-closed checks.
@@ -113,9 +119,10 @@ def main():
     count=1 if args.pilot else args.pairs
     order=["baseline"] if args.pilot else ["baseline","warm"]*(count//2)
     random.Random(39173).shuffle(order)
-    orders=strategy_orders() if args.compare_strategies else [(first,"warm" if first=="baseline" else "baseline") for first in order]
+    orders=strategy_orders(compare_arms) if compare_arms else [(first,"warm" if first=="baseline" else "baseline") for first in order]
     report=dict(method="Photoshop synthetic document-ready, independent closed process, mixed OS cache; no cache flush",
-                status="in_progress",strategy="matched strategies" if args.compare_strategies else args.strategy,
+                status="in_progress",strategy="matched strategies" if compare_arms else args.strategy,
+                comparison_arms=compare_arms,
                 requested_budget_mib=args.budget_mib,pairs=len(orders),rows=[],**hashes)
     try:
         if args.learn_profile:
@@ -157,7 +164,7 @@ def main():
                 if other_adobe_running() or running(Path("launchboost-gui.exe")):raise RuntimeError("Unexpected editor or dashboard; stopping")
                 image=args.output/f"LB_cache_{i}_{mode}.png";png(image,(20,40,60))
                 warm=None;prep_ms=0.
-                strategy=mode if args.compare_strategies else args.strategy
+                strategy=mode if compare_arms else args.strategy
                 if mode!="baseline":
                     start=time.perf_counter()
                     output=subprocess.run([str(cache),"warm-for",str(root),str(exe),str(profile),str(args.budget_mib),"5",strategy],
@@ -185,7 +192,7 @@ def main():
                 time.sleep(1)
         if (sha256_file(exe)!=hashes["executable_sha256"] or sha256_file(cache)!=hashes["cache_sha256"]
             or bounded_profile_hash(profile)!=profile_hash):raise RuntimeError("Test binary or private profile changed")
-        if args.compare_strategies:report["strategy_summary"]=strategy_summary(report["rows"])
+        if compare_arms:report["strategy_summary"]=strategy_summary(report["rows"],compare_arms)
         report["status"]="pilot" if args.pilot else "complete"
     except BaseException:
         report["status"]="incomplete";raise

@@ -167,6 +167,17 @@ class StartupAnalyzer(unittest.TestCase):
         result=analyzer.analyze(dict(status="complete",rows=rows))["groups"][0]["comparisons"]
         self.assertTrue(all(v["status"]=="unknown_incomplete_or_unclassified_source" for v in result.values()))
 
+    def test_image_sections_profiles_are_not_merged_with_coverage(self):
+        rows=[dict(pair=0,variant=k,ready_ms=r,total_ms=t,warm_ms=t-r,closed_normally=True)
+              for k,r,t in (("baseline",100,100),("coverage",90,110),("image-sections",80,120))]
+        comparisons=analyzer.analyze(dict(status="complete",rows=rows))["groups"][0]["comparisons"]
+        self.assertEqual(comparisons["baseline_vs_image-sections"]["median_paired_saving_pct"],20)
+        self.assertEqual(comparisons["baseline_vs_image-sections_all_in"]["median_paired_saving_pct"],-20)
+        self.assertGreater(comparisons["coverage_vs_image-sections"]["median_paired_saving_pct"],0)
+        rows[-1]["closed_normally"]=False
+        comparisons=analyzer.analyze(dict(status="complete",rows=rows))["groups"][0]["comparisons"]
+        self.assertTrue(all(v["status"]=="unknown_incomplete_or_unclassified_source" for v in comparisons.values()))
+
     def test_invalid_private_labels_never_exported_and_existing_output_untouched(self):
         private = "C:/Users/private-person/client-secret/Photoshop.exe"
         with tempfile.TemporaryDirectory() as temp:
