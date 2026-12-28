@@ -9,7 +9,7 @@ use std::thread;
 pub const HELP: &str = concat!("LaunchBoost ", env!("CARGO_PKG_VERSION"), "
 Usage: launchboost [--warm] [--prepare-only] [--neighbors] [--asset PATH]...
   [--budget-mib 1..512] [--warm-ms 1..10000] [--timeout-ms 1..600000]
-  [--mode window|responsive|exit] [--require-closed] [--cwd ABSOLUTE_DIR] [--auto POLICY | --train PAIRS --policy POLICY] -- ABSOLUTE_EXE [ARGS...]
+  [--mode window|responsive|exit] [--require-closed] [--cwd ABSOLUTE_DIR] [--auto POLICY | --train PAIRS --policy POLICY | --fingerprint] -- ABSOLUTE_EXE [ARGS...]
 Windows window mode measures first visible top-level window of the launched PID.
 Responsive mode requires a visible, titled, ownerless responsive window stable for 200ms; still only a readiness proxy.
 Exit mode measures successful process completion (not GUI readiness).
@@ -17,13 +17,14 @@ Exit mode measures successful process completion (not GUI readiness).
 --require-closed refuses window measurements if an exact local .exe is open or cannot be verified closed (Windows).
 --auto uses a recent matching profile; otherwise starts normally.
 --train evaluates paired CSV evidence and writes a NEW policy without launching.
+--fingerprint reports the current local configuration ID without warming or launching.
 Output: one JSON object. No cache clearing, no injection, no process killing.");
 
 #[derive(Debug)]
-pub struct Config { warming: bool, prepare: bool, neighbors: bool, assets: Vec<PathBuf>,
+pub struct Config { fingerprint_only:bool, warming: bool, prepare: bool, neighbors: bool, assets: Vec<PathBuf>,
     budget: u64, warm_ms: u64, timeout_ms: u64, window: bool, responsive:bool, require_closed:bool, cwd: Option<PathBuf>, exe: PathBuf, args: Vec<OsString>, auto: Option<PathBuf>, train: Option<PathBuf>, policy: Option<PathBuf> }
 pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
-    let mut c = Config { warming:false, prepare:false, neighbors:false, assets:vec![],
+    let mut c = Config { fingerprint_only:false, warming:false, prepare:false, neighbors:false, assets:vec![],
         budget:64*MIB, warm_ms:1500, timeout_ms:60000, window:cfg!(windows), responsive:false,require_closed:false,cwd:None, exe:PathBuf::new(), args:vec![], auto:None, train:None, policy:None };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -33,6 +34,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
                 c.args = it.collect(); break;
             }
             Some("--warm") => c.warming = true,
+            Some("--fingerprint") => c.fingerprint_only = true,
             Some("--require-closed")=>c.require_closed=true,
             Some("--prepare-only") => { c.prepare = true; c.warming = true; }
             Some("--neighbors") => c.neighbors = true,
@@ -69,11 +71,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
     if !c.exe.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe") || s.eq_ignore_ascii_case("com")) {
         return Err("select the actual .exe or .com application, not a shortcut or script".into());
     }
-    if c.window && !cfg!(windows) && !c.prepare { return Err("window mode requires Windows".into()); }
-    if !c.warming && c.auto.is_none() && c.train.is_none() && (c.neighbors || !c.assets.is_empty()) { return Err("assets/neighbors require --warm or --prepare-only".into()); }
+    if c.window && !cfg!(windows) && !c.prepare && !c.fingerprint_only { return Err("window mode requires Windows".into()); }
+    if !c.warming && c.auto.is_none() && c.train.is_none() && !c.fingerprint_only && (c.neighbors || !c.assets.is_empty()) { return Err("assets/neighbors require --warm or --prepare-only".into()); }
     if c.assets.iter().any(|p| !p.is_absolute() || !p.is_file()) { return Err("assets must be absolute existing file paths".into()); }
     if c.train.is_some() != c.policy.is_some() || (c.auto.is_some() && (c.warming || c.train.is_some())) || (c.train.is_some() && c.warming) {
         return Err("choose --warm, --auto POLICY, or --train PAIRS --policy POLICY; do not combine".into());
+    }
+    if c.fingerprint_only&&(c.warming||c.prepare||c.auto.is_some()||c.train.is_some()||c.policy.is_some()||c.require_closed){
+        return Err("--fingerprint is a read-only configuration query; do not combine with launch or training actions.".into());
     }
     if c.require_closed&&(!cfg!(windows)||!c.window||c.prepare||c.train.is_some()){
         return Err("--require-closed is only for Windows window/responsive launch measurements.".into());
@@ -82,6 +87,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
 }
 impl Config {
     pub fn is_training(&self) -> bool { self.train.is_some() }
+    pub fn is_fingerprint_query(&self)->bool{self.fingerprint_only}
     pub fn with_closed_preflight(mut self)->Self{self.require_closed=true;self}
 }
 fn settings(c:&Config, files:Vec<PathBuf>) -> Result<Settings,String>{
@@ -208,7 +214,7 @@ fn prepare_admitted(requested:u64,admitted:u64,learned:bool,read:impl FnOnce(u64
     }
 }
 pub fn execute(c: Config) -> Result<LaunchReport,String> {
-    if c.train.is_some() { return Err("training is not a launch operation".into()); }
+    if c.train.is_some()||c.fingerprint_only { return Err("training and fingerprint queries are not launch operations".into()); }
     let all = Instant::now();
     ensure_closed(&c)?;
     // Read a single policy snapshot. A disabled profile needs no file discovery.

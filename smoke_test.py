@@ -19,6 +19,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode==0 and json.loads(r.stdout)["status"]=="exited_ok",r.stderr
     assert invoke(["--cwd",str(work/'missing'),"--",str(exe)]).returncode==2
     assert invoke(["--cwd","relative-dir","--",str(exe)]).returncode==2
+    # The read-only fingerprint query shares the engine's adaptive identity
+    # without starting the target, warming files, or producing a policy.
+    unlaunched=pathlib.Path(tmp)/"fingerprint-must-not-launch"
+    query=["--fingerprint","--mode","exit","--asset",str(file),"--",str(exe),"-c",
+           "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()",str(unlaunched)]
+    r=invoke(query);assert r.returncode==0,r.stderr
+    identity=json.loads(r.stdout)["fingerprint"]
+    assert len(identity)==16 and json.loads(invoke(query).stdout)["fingerprint"]==identity
+    file.write_bytes(b"changed asset")
+    changed=json.loads(invoke(query).stdout)["fingerprint"]
+    assert changed!=identity and not unlaunched.exists()
+    assert invoke(["--warm",*query]).returncode==2 and not unlaunched.exists()
     # An empty file is valid as an explicit prepare-only input but can't warm bytes.
     empty=pathlib.Path(tmp)/"empty.exe";empty.touch()
     r=invoke(["--prepare-only","--",str(empty)])

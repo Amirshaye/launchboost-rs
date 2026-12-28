@@ -56,7 +56,10 @@ No stable release is claimed.
   points) discards both unfinished arms, preserving prior complete pairs.
   Windows automatic CLI calibration also observes both arms independently,
   aborts before an unbalanced second arm, preserves completed diagnostic
-  rows and creates no policy from that incomplete run.
+  rows and creates no policy from that incomplete run. Automatic CLI
+  calibration also rechecks the exact engine configuration fingerprint
+  before/after each trial and training, and verifies the pending policy
+  before atomic no-overwrite publication.
 - Benchmark quality: exact-target closed preflight, symmetric Adobe
   pressure setup, exact-process sparse counters, closed matched triples,
   and an explicit observed pre-launch CPU comparability gate (15 percentage

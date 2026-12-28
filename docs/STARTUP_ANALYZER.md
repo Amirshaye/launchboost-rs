@@ -359,3 +359,15 @@ than 15 percentage points between arms invalidate savings, even if a stored
 summary says the comparison succeeded. Older reports without these samples
 are marked `not_observed`, not presumed load-balanced. This is a conservative
 comparison-quality gate, not evidence that all system conditions were equal.
+
+### Calibration configuration identity (development)
+
+Automatic CLI calibration uses the matching launcher's read-only
+`--fingerprint` command before and after each trial and around training.
+The query uses the same candidate metadata and build identity as the adaptive
+policy, without starting the target. A changed identity keeps completed
+diagnostic pairs but refuses policy publication; the pending policy must
+match the original identity and decision before atomic no-overwrite
+publication. This is a local metadata comparison, not a cryptographic file
+identity or an atomic filesystem reservation. Manual human timing remains
+diagnostic only.

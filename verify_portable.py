@@ -92,6 +92,7 @@ def main():
             timeout=180, input_text="RUN\n")
         result = json.loads((root / "calibration smoke" / "calibration.json").read_text(encoding="utf-8"))
         assert result["status"] == "complete" and result["pairs_completed"] == 8
+        assert result["configuration_gate"]=="verified_before_after" and result["policy_generated"]
         assert (root / "calibration smoke" / "launch.policy").is_file()
         print("Portable CLI, native desktop, benchmark and calibration passed from fresh extraction.")
 

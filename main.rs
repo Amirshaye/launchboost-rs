@@ -2,7 +2,10 @@ use launchboost::engine::{self, HELP};
 use std::process::ExitCode;
 
 fn run(c: engine::Config) -> Result<bool,String> {
-    if c.is_training() {
+    if c.is_fingerprint_query() {
+        println!("{{\"fingerprint\":\"{:016x}\"}}",engine::profile_fingerprint(&c)?);
+        Ok(true)
+    } else if c.is_training() {
         println!("{}",engine::train(c)?);
         Ok(true)
     } else {

@@ -51,6 +51,39 @@ def validate_preparation(data, warming):
             or (size > 0) != warming or (files > 0) != warming):
         raise CalibrationFailed("Incomplete or unexpected preparation. Check files and repeat calibration.")
 
+def configuration_identity(tool,base,settings,cmd):
+    # Ask the very same engine which selects candidates and fingerprints the
+    # adaptive policy. No target is started and no application data is read
+    # beyond the normal configuration metadata checks.
+    data=run_tool([str(tool),"--fingerprint",*base,*settings,*cmd],30)
+    value=data.get("fingerprint")
+    if not isinstance(value,str) or len(value)!=16 or any(c not in "0123456789abcdef" for c in value):
+        raise CalibrationFailed("Launcher cannot verify the current configuration; use a matching portable package.")
+    return value
+
+def require_identity(expected,tool,base,settings,cmd):
+    if configuration_identity(tool,base,settings,cmd)!=expected:
+        raise CalibrationFailed("Application or launcher configuration changed; calibration stopped. No policy generated.")
+
+def publish_verified_policy(pending,final,expected,decision):
+    # A change in the interval between the last check and training must not
+    # authorize the older data for a different configuration. Do not follow
+    # or overwrite an unexpected output path.
+    if pending.is_symlink() or not pending.is_file() or pending.stat().st_size>1024:
+        raise CalibrationFailed("Launcher returned an invalid policy file")
+    with pending.open("r",encoding="ascii") as f:
+        lines=f.read(1025).splitlines()
+    if (len(lines)!=4 or lines[0]!="launchboost-policy-v1" or lines[1]!=expected
+        or not lines[2].isascii() or not lines[2].isdigit() or len(lines[2])>20
+        or lines[3]!=str(int(decision["enabled"]))):
+        raise CalibrationFailed("Policy identity or decision does not match the calibration; no policy generated.")
+    # Hard link is an atomic, no-overwrite publication within this new
+    # directory. Unsupported filesystems fail closed rather than replacing
+    # an existing filename. The private pending file can be safely retained.
+    os.link(pending,final)
+    try:pending.unlink()
+    except OSError:pass
+
 MAX_PRELAUNCH_SPREAD_PP = 15.0
 
 def cpu_percentage(before, after):
@@ -149,7 +182,9 @@ def main():
     state="failed"
     reason=None
     decision=None
+    identity=None
     try:
+        identity=configuration_identity(tool,base,settings,cmd) if a.mode!="manual" else None
         with (a.output/"paired.csv").open("x",newline="",encoding="utf-8") as f:
             writer=csv.writer(f);writer.writerow(["baseline_launch_ms","warm_launch_ms","baseline_total_ms","warm_total_ms"])
             for idx,order in enumerate(orders):
@@ -159,6 +194,7 @@ def main():
                     if a.mode!="exit":
                         if read_confirmation("Confirm target is fully closed (Enter, or q to stop): ").lower()=="q":
                             raise CalibrationStopped()
+                    if identity is not None:require_identity(identity,tool,base,settings,cmd)
                     if load_gate:
                         load=windows_prelaunch_cpu()
                         prior=loads[-1]["cpu_pct"] if warming!=order else None
@@ -194,16 +230,19 @@ def main():
                             raise CalibrationFailed("Launcher returned invalid readiness measurements")
                         validate_preparation(d, warming)
                         results[warming]=(launch,total)
+                    if identity is not None:require_identity(identity,tool,base,settings,cmd)
                 pair=[results[False][0],results[True][0],results[False][1],results[True][1]]
                 writer.writerow(pair);f.flush();pairs.append(pair)
         if a.mode=="manual":
             print("Manual game/GUI timing evidence recorded. No automatic policy generated from human timing.")
         else:
+            require_identity(identity,tool,base,settings,cmd)
             pending=a.output/"launch.policy.pending"
             decision=run_tool([str(tool),"--train",str(a.output/"paired.csv"),"--policy",str(pending),*base,*settings,*cmd],30)
             if not isinstance(decision.get("enabled"),bool) or not pending.is_file():
                 raise CalibrationFailed("Launcher returned an invalid policy decision")
-            pending.rename(a.output/"launch.policy")
+            require_identity(identity,tool,base,settings,cmd)
+            publish_verified_policy(pending,a.output/"launch.policy",identity,decision)
             print(json.dumps(decision,ensure_ascii=False))
             print("Use --auto with the identical options (including --cwd and --timeout-ms), executable, arguments and working directory.")
         state="complete"
@@ -212,14 +251,15 @@ def main():
         reason="Stopped by user; any running application was left alone."
     except CalibrationFailed as e:
         reason=str(e)
-    except OSError:
-        reason="Could not write calibration data; check available space and permissions."
+    except (OSError,UnicodeError):
+        reason="Could not verify or write calibration data; check the package, available space and permissions."
     # Missing report or incomplete status means the CSV is not a complete run.
     summary={"status":state,"mode":a.mode,"pairs_requested":a.pairs,"pairs_completed":len(pairs),
              "timeout_ms":a.timeout_ms,"budget_mib":a.budget_mib,"warm_ms":a.warm_ms,
              "prelaunch_cpu_gate":"observed_750ms" if load_gate else "not_observed",
              "prelaunch_cpu_limit_pp":MAX_PRELAUNCH_SPREAD_PP if load_gate else None,
              "prelaunch_cpu_observations":loads,
+             "configuration_gate":"verified_before_after" if identity is not None else "not_verified",
              "seed":26411,"policy_generated":state=="complete" and a.mode!="manual",
              "decision":decision if state=="complete" else None,"reason":reason}
     with (a.output/"calibration.json").open("x",encoding="utf-8") as f:
