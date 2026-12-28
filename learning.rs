@@ -59,13 +59,14 @@ impl Bank {
         Ok(true)
     }
     fn prefix(id:u64)->String{format!("{id:016x}-")}
-    fn snapshots(&self,id:u64)->io::Result<Vec<(u128,PathBuf)>>{
-        if !self.check_root(false)? {return Ok(vec![]);}
+    fn scan_with_limit(&self,id:u64,limit:usize)->io::Result<(Vec<(u128,PathBuf)>,usize)>{
+        if !self.check_root(false)? {return Ok((vec![],0));}
         let prefix=Self::prefix(id);
         let mut files=std::collections::BTreeMap::new();
-        for (i,e) in fs::read_dir(&self.root)?.enumerate(){
-            if i>=MAX_ENTRIES{return Err(io::Error::new(io::ErrorKind::InvalidData,"learning folder limit reached"));}
-            let e=e?;
+        let mut count=0;
+        for e in fs::read_dir(&self.root)?{
+            if count>=limit{return Err(io::Error::new(io::ErrorKind::InvalidData,"learning folder limit reached"));}
+            let e=e?;count+=1;
             let Some(name)=e.file_name().to_str().map(str::to_owned) else{continue};
             let Some(stamp)=name.strip_prefix(&prefix).and_then(|s|s.strip_suffix(".policy").or_else(||s.strip_suffix(".csv"))) else{continue};
             if stamp.len()!=32||!stamp.bytes().all(|b|b.is_ascii_hexdigit()){continue;}
@@ -75,7 +76,10 @@ impl Bank {
         }
         // Seeing either half of a snapshot counts. If the latest write was
         // interrupted after CSV creation, no older decision may be revived.
-        Ok(files.into_iter().rev().collect())
+        Ok((files.into_iter().rev().collect(),count))
+    }
+    fn snapshots(&self,id:u64)->io::Result<Vec<(u128,PathBuf)>>{
+        self.scan_with_limit(id,MAX_ENTRIES).map(|(snapshots,_)|snapshots)
     }
     fn newest(&self,id:u64)->io::Result<Option<PathBuf>>{
         Ok(self.snapshots(id)?.into_iter().next().map(|(_,path)|path))
@@ -109,12 +113,21 @@ impl Bank {
         }).collect())
     }
     pub fn learn(&self,cal:&GuidedCalibration,current:Option<u64>)->io::Result<LearnedRecord>{
+        self.learn_with_entry_limit(cal,current,MAX_ENTRIES)
+    }
+    fn learn_with_entry_limit(&self,cal:&GuidedCalibration,current:Option<u64>,limit:usize)->io::Result<LearnedRecord>{
         if cal.decision().is_none()||current!=Some(cal.identity()){
             return Err(io::Error::new(io::ErrorKind::InvalidInput,"complete matching calibration required"));
         }
         // Check count/correct folder before creating anything. Never overwrite.
         self.check_root(true)?;
-        let previous=self.newest(cal.identity())?;
+        // Reserve both new files in the bounded folder before writing the
+        // evidence half. At the limit retain old readable records rather
+        // than making every future lookup fail. Concurrent external writes
+        // are not an atomic filesystem reservation.
+        let reserve=limit.checked_sub(2).ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"learning limit must allow both files"))?;
+        let (snapshots,_)=self.scan_with_limit(cal.identity(),reserve)?;
+        let previous=snapshots.into_iter().next().map(|(_,path)|path);
         let stamp=SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"clock unavailable"))?.as_nanos();
         let policy=self.root.join(format!("{}{:032x}.policy",Self::prefix(cal.identity()),stamp));
@@ -176,6 +189,26 @@ mod tests{
         assert!(bank.lookup(17).is_err());
         assert!(bank.learn(&complete(17,350),Some(17)).is_err());
         assert!(!other.join("learning").exists());
+    }
+    #[test] fn capacity_reserves_both_files_and_existing_record_remains_readable(){
+        let t=Temp::new();let bank=Bank::new(t.0.clone()).unwrap();
+        let first=bank.learn(&complete(17,350),Some(17)).unwrap();
+        let (_,count)=bank.scan_with_limit(17,MAX_ENTRIES).unwrap();assert_eq!(count,2);
+        // Exercise the same reserve scanner with a small deterministic
+        // boundary, not thousands of on-disk files.
+        assert!(bank.scan_with_limit(17,2).is_ok());
+        fs::write(t.0.join("other-record"),b"keep").unwrap();
+        assert!(bank.scan_with_limit(17,2).is_err());
+        assert!(bank.learn_with_entry_limit(&complete(17,550),Some(17),4).is_err());
+        assert_eq!(fs::read_dir(&t.0).unwrap().count(),3);
+        assert_eq!(bank.lookup(17).unwrap().unwrap().policy,first.policy);
+        assert_eq!(fs::read(t.0.join("other-record")).unwrap(),b"keep");
+        assert!(bank.scan_with_limit(17,3).is_ok());
+        std::thread::sleep(Duration::from_millis(2));
+        let next=bank.learn_with_entry_limit(&complete(17,550),Some(17),5).unwrap();
+        assert_eq!(fs::read_dir(&t.0).unwrap().count(),5);
+        assert_eq!(bank.lookup(17).unwrap().unwrap().policy,next.policy);
+        assert!(!next.decision.enable);
     }
     #[test] fn incomplete_and_changed_identity_write_nothing(){
         let t=Temp::new();let bank=Bank::new(t.0.clone()).unwrap();

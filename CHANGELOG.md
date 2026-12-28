@@ -44,6 +44,8 @@ No stable release is claimed.
   user-selected priority when releasing the lease.
   75/100 ms experiments saved resident CPU
   but slowed paired launches by 1.57%/2.60% and were rejected.
+- Auto Learn storage: reserve both files before reaching the bounded folder
+  capacity; keep existing decisions readable instead of overflowing the limit.
 - Glass dashboard: direct Standby/Smart Cache menus, local live session and
   paired-history telemetry, background state, conditional native result
   scrollbar, dark rendering fallback and calibration locking.
