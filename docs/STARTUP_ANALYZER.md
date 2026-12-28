@@ -95,6 +95,14 @@ proof of editing-ready state. See the [Win32 timeout documentation](https://lear
   consecutive intervals. No CPU increment is not proof of waiting or its
   cause; helper-process activity and sampling granularity are not captured.
   Missing timelines or counters are unknown rather than zero.
+- `synthetic_cpu_timeline_by_arm` separately analyzes the CPU-only sparse
+  samples from the synthetic process-exit workload, including the longest
+  observed contiguous interval without observed CPU increments. The first
+  loaded transition is reported separately using the same validation.
+  Long intervals remain in the matched timings and worst-case results;
+  this field does not explain why a process had not accumulated CPU time.
+  It never invents synthetic I/O or memory samples or mixes them with
+  Adobe readiness samples.
 - `causal_bottleneck` deliberately stays `unknown`: aggregate process
   counters alone cannot isolate a CPU, storage, network, GPU, licensing, or
   internal wait bottleneck. CPU time may exceed wall time when several
@@ -256,7 +264,7 @@ a release, and uploads raw comparison results, including incomplete runs.
 ### Symmetric Adobe launch comparison (development)
 
 The three-arm local comparison starts the dashboard before starting the bounded
-synthetic CPU workers, then samples a common 250 ms pre-launch load window in
+synthetic CPU workers, then samples a common 750 ms pre-launch load window in
 every arm. This avoids giving the dashboard arms extra worker settling time.
 Fresh workers are used per trial, and actual pre-launch and during-launch CPU
 observations are retained. The test records bounded sparse 250 ms samples of

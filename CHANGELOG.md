@@ -48,7 +48,9 @@ No stable release is claimed.
   capacity; keep existing decisions readable instead of overflowing the limit.
 - Glass dashboard: direct Standby/Smart Cache menus, local live session and
   paired-history telemetry, background state, conditional native result
-  scrollbar, dark rendering fallback and calibration locking.
+  scrollbar, dark rendering fallback and calibration locking. Native
+  caption controls reuse the owner-draw painter for explicit print requests;
+  failed CI visual checks retain their original capture for inspection.
 - Guided desktop calibration observes 750ms of pre-launch CPU activity outside
   timing; missing samples refuse the start and unmatched pair load (>15 percentage
   points) discards both unfinished arms, preserving prior complete pairs.
@@ -74,6 +76,9 @@ No stable release is claimed.
   run status cannot expose paired savings from a favorable surviving subset.
   Summarize bounded sparse original-process CPU/I/O/memory observations
   with coverage and missed intervals, without inferring the cause of waits.
+  Independently report synthetic CPU-only timelines and first-loaded
+  transition observations, preserving slow paired trials and keeping unknown
+  I/O, memory and causal attribution separate.
 - Local Adobe test safety: single-snapshot creative-app and render-worker checks immediately
   before a test launch, strict ordinary zero-status closure, standby
   exact-process and complete-pair validation. Also guard local synthetic CPU

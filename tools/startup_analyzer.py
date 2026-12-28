@@ -366,9 +366,11 @@ def summarize_observations(arms):
         }
     return observations
 
-def timeline_observation(row, clock):
+def timeline_observation(row, clock, source="startup_timeline"):
     """Bounded same-original-process observations, never a causal trace."""
-    raw = row.get("startup_timeline")
+    if source not in ("startup_timeline", "priority_cpu_timeline"):
+        raise ValueError("Unsupported timeline source")
+    raw = row.get(source)
     end = number(row.get(clock), .001, MAX_MS)
     if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_TIMELINE_SAMPLES or end is None:
         return None
@@ -381,8 +383,15 @@ def timeline_observation(row, clock):
         # or reorder stale samples to make an invented interval.
         if stamp is None or (samples and stamp <= samples[-1][0]):
             return None
-        samples.append((stamp, counters(item, "process_counters"),
-                        number(item.get("private_mib")), number(item.get("working_set_mib"))))
+        # Synthetic process-exit observations contain only cumulative CPU
+        # and priority. Do not invent I/O or memory values or combine the
+        # sampling streams with Adobe's separate readiness timeline.
+        if source == "priority_cpu_timeline":
+            samples.append((stamp, {"cpu_ms": number(item.get("cpu_ms")),
+                                   "read_mib": None, "write_mib": None}, None, None))
+        else:
+            samples.append((stamp, counters(item, "process_counters"),
+                            number(item.get("private_mib")), number(item.get("working_set_mib"))))
     gaps = []
     cpu_intervals = []
     read_deltas, write_deltas = [], []
@@ -428,12 +437,12 @@ def timeline_observation(row, clock):
     }
 
 
-def summarize_timelines(arms, clock):
+def summarize_timelines(arms, clock, source="startup_timeline"):
     # Older reports have no sparse timeline. Do not invent a zero result.
     result = {}
     for arm, rows in arms.items():
-        if not any("startup_timeline" in row for row in rows):continue
-        samples = [timeline_observation(row, clock) for row in rows]
+        if not any(source in row for row in rows):continue
+        samples = [timeline_observation(row, clock, source) for row in rows]
         good = [sample for sample in samples if sample is not None]
         result[arm] = {
             "rows": len(rows),
@@ -589,6 +598,7 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
         "phases": stats,
         "observations_by_arm": summarize_observations(arms),
         "sparse_timeline_by_arm": summarize_timelines(arms, clock),
+        "synthetic_cpu_timeline_by_arm": summarize_timelines(arms, clock, "priority_cpu_timeline"),
         "comparisons": comparisons,
         "causal_bottleneck": "unknown",
     }
@@ -605,6 +615,7 @@ def transition_summary(report):
         "wall_ms":metric([number(r.get("wall_ms"),.001,MAX_MS) for r in valid],len(rows)),
         "process_lifetime_ms":metric([number(r.get("process_lifetime_ms"),.001,MAX_MS) for r in valid],len(rows)),
         "observations_by_arm":summarize_observations({"off":valid}) if valid else {},
+        "synthetic_cpu_timeline_by_arm":summarize_timelines({"off":valid},"wall_ms","priority_cpu_timeline") if valid else {},
     }
 
 

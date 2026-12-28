@@ -198,6 +198,48 @@ class StartupAnalyzer(unittest.TestCase):
         self.assertIsNone(t["observed_intervals_without_cpu_increment_ms"]["median"])
         self.assertEqual(analyzer.analyze(dict(rows=[sample(0,"off")]))["groups"][0]["sparse_timeline_by_arm"],{})
 
+    def test_synthetic_cpu_timeline_remains_distinct_and_retains_stall(self):
+        def at(ms,cpu):
+            return dict(ms=ms,cpu_ms=cpu,priority=32768,private_mib=999,
+                        path="C:/Users/client-secret/fixture.exe")
+        raw=[at(10,0),at(510,0),at(1010,0),at(2010,0),
+             at(2510,0),at(3010,20),at(3510,10),at(4010,10)]
+        slow=dict(pair=0,mode="candidate",workers=4,wall_ms=5000,priority_cpu_timeline=raw)
+        off=dict(pair=0,mode="off",workers=4,wall_ms=1000)
+        orig=dict(pair=0,mode="original",workers=4,wall_ms=800)
+        transition=dict(kind="first-loaded-transition",mode="off",workers=4,
+                        wall_ms=5000,priority_cpu_timeline=raw)
+        result=analyzer.analyze(dict(status="complete",pairs=1,comparison_arms=["off","original","candidate"],
+                                     rows=[off,orig,slow],transition_probes=[transition]))
+        group=result["groups"][0]
+        self.assertEqual(group["sparse_timeline_by_arm"],{})
+        t=group["synthetic_cpu_timeline_by_arm"]["candidate"]
+        self.assertEqual(t["longest_observed_no_cpu_increment_ms"]["max"],1000)
+        self.assertEqual(t["observed_intervals_without_cpu_increment_ms"]["median"],2000)
+        self.assertEqual(t["large_gap_count"]["median"],1)
+        self.assertEqual(t["invalid_cpu_intervals"]["median"],1)
+        self.assertEqual(t["observed_cpu_increment_ms"]["median"],20)
+        self.assertIsNone(t["peak_sampled_private_mib"]["median"])
+        self.assertIsNone(t["observed_read_increment_mib"]["median"])
+        self.assertNotIn("client-secret",json.dumps(result))
+        self.assertEqual(group["comparisons"]["off_vs_candidate"]["median_paired_saving_pct"],-400)
+        self.assertEqual(result["causal_bottleneck"],"unknown")
+        trans=analyzer.transition_summary(dict(transition_probes=[transition]))
+        self.assertEqual(trans["synthetic_cpu_timeline_by_arm"]["off"]["longest_observed_no_cpu_increment_ms"]["max"],1000)
+
+    def test_invalid_synthetic_timeline_does_not_invent_zero_cpu(self):
+        for raw in ([dict(ms=10,cpu_ms=0),dict(ms=10,cpu_ms=0)],
+                    [dict(ms=10,cpu_ms=0),dict(ms=1001,cpu_ms=1)], None):
+            row=dict(pair=0,mode="off",wall_ms=1000,priority_cpu_timeline=raw)
+            t=analyzer.analyze(dict(rows=[row]))["groups"][0]["synthetic_cpu_timeline_by_arm"]["off"]
+            self.assertEqual(t["missing_or_invalid_timelines"],1)
+            self.assertNotIn("observed_cpu_increment_ms",t)
+        row=dict(pair=0,mode="off",wall_ms=1000,
+                 priority_cpu_timeline=[dict(ms=0,cpu_ms=False),dict(ms=100,cpu_ms=0)])
+        t=analyzer.analyze(dict(rows=[row]))["groups"][0]["synthetic_cpu_timeline_by_arm"]["off"]
+        self.assertEqual(t["invalid_cpu_intervals"]["median"],1)
+        self.assertIsNone(t["observed_intervals_without_cpu_increment_ms"]["median"])
+
     def test_unknown_arm_no_data_is_not_success(self):
         report = analyzer.analyze(dict(rows=[dict(pair=0, mode="unknown", ready_ms=100)]))
         self.assertEqual(report["evidence_status"], "unknown_no_valid_timings")
