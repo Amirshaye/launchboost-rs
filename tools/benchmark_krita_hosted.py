@@ -10,6 +10,8 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import ctypes as C
+from ctypes import wintypes as W
 import subprocess
 import time
 
@@ -25,9 +27,11 @@ def main():
     parser.add_argument("--original-sha256",required=True)
     parser.add_argument("--output",required=True,type=Path)
     parser.add_argument("--workers",type=int,choices=(0,4),default=4)
+    parser.add_argument("--preflight-only",action="store_true",help="verify readiness and ordinary close without measuring comparative savings")
     args=parser.parse_args()
     if os.name!="nt" or os.getenv("GITHUB_ACTIONS")!="true":
         parser.error("Disposable hosted Windows runner only")
+    if args.preflight_only and args.workers!=0:parser.error("Diagnostic preflight must be unloaded")
     if args.workers>(os.cpu_count() or 1):parser.error("Insufficient logical CPUs for fixed pressure condition")
     exe=args.exe.resolve(strict=True)
     paths={k:getattr(args,k).resolve(strict=True) for k in ("original","candidate")}
@@ -42,7 +46,7 @@ def main():
     probe=Probe();probe.normalize_controller()
     report=dict(method="real Krita synthetic PNG named-window responsive for >=200ms; not Adobe or cold cache",
                 application="Krita",exe_sha256=sha256_file(exe),gui_sha256=hashes,
-                workers=args.workers,status="in_progress",preflight=None,rows=[],pairs=6)
+                workers=args.workers,status="in_progress",preflight=None,rows=[],pairs=0 if args.preflight_only else 6)
     report_file=output/"krita-three-arm.json"
     # Separate private runner-only configuration directory. Keep it common
     # across trials, rather than compare unrelated first-run setup states.
@@ -52,7 +56,38 @@ def main():
     def save():report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
     def start_ready(image,observed=None):
         p=subprocess.Popen([str(exe),str(image)],cwd=exe.parent,env=env,creationflags=NORMAL)
-        hwnd=probe.ready_proxy(p,image.stem.casefold(),time.monotonic()+45,observed)
+        snapshots=[];last=None
+        def snapshot(child):
+            # Disposable CI fixture only. Inspect exactly this owned process's
+            # windows. No desktop capture or private workstation access.
+            rows=[]
+            for h,cls,title in probe.windows(child.pid):
+                rect=W.RECT()
+                valid=bool(probe.u.GetWindowRect(h,C.byref(rect)))
+                rows.append(dict(cls=cls[:96],title=title[:160],enabled=bool(probe.u.IsWindowEnabled(h)),
+                                 minimized=bool(probe.u.IsIconic(h)),owned=bool(probe.u.GetWindow(h,4)),
+                                 tool=bool(probe.u.GetWindowLongW(h,-20)&0x80),
+                                 width=rect.right-rect.left if valid else None,height=rect.bottom-rect.top if valid else None,
+                                 responsive=probe.responsive(h)))
+                if len(rows)>=8:break
+            snapshots.append(rows)
+            if len(snapshots)>8:snapshots.pop(0)
+        def inspect(child):
+            nonlocal last
+            if observed:
+                observed(child)
+                return
+            now=time.perf_counter()
+            if last is not None and now-last<1.0:return
+            last=now;snapshot(child)
+        try:
+            hwnd=probe.ready_proxy(p,image.stem.casefold(),time.monotonic()+45,inspect)
+        except (RuntimeError,TimeoutError):
+            if p.poll() is None:snapshot(p)
+            report["failed_window_observations"]=snapshots
+            report["failed_process_exit_code"]=p.poll()
+            save()
+            raise
         return p,hwnd
     try:
         # Keep a first-run transition separate; it may initialize fonts and
@@ -65,6 +100,8 @@ def main():
         probe.close_proxy(first_process,first_window,first.stem.casefold())
         if first_process.poll() is None:raise RuntimeError("Preflight app did not close normally")
         report["preflight"]["closed_normally"]=True;save()
+        if args.preflight_only:
+            report["status"]="diagnostic_preflight";return
         for pair,order in enumerate(trial_order()):
             for mode in order:
                 if running(exe) or running(paths["original"]):

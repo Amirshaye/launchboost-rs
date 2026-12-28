@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        workers: [0, 4]
+        workers: [0]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,7 +67,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $apps = @(Get-ChildItem -LiteralPath krita -Recurse -File -Filter 'krita.exe')
           if ($apps.Count -ne 1) { throw 'Krita executable not unique' }
-          python tools/benchmark_krita_hosted.py --exe $apps[0].FullName --original original/launchboost-gui.exe --candidate target/release/launchboost-gui.exe --original-sha256 c329c5b0324d62ee6c4154450d483a71680e7f44b42efff57b18096d321286b4 --workers ${{ matrix.workers }} --output krita-comparison
+          python tools/benchmark_krita_hosted.py --exe $apps[0].FullName --original original/launchboost-gui.exe --candidate target/release/launchboost-gui.exe --original-sha256 c329c5b0324d62ee6c4154450d483a71680e7f44b42efff57b18096d321286b4 --workers ${{ matrix.workers }} --preflight-only --output krita-comparison
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()

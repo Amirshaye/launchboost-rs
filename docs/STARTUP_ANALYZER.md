@@ -311,3 +311,12 @@ and publisher digest remain mandatory. Only listed HTTPS mirrors are used.
 
 Official [Krita download](https://krita.org/en/download/) and
 [publisher checksum](https://download.kde.org/stable/krita/5.3.4.1/krita-x64-5.3.4.1.zip.sha256).
+
+
+The publisher-identical Krita archive was subsequently verified and
+extracted on both hosted runners. However, the initial exact synthetic
+document-window readiness test timed out before any measured triple.
+The next run is unloaded preflight-only, not a full comparison; a bounded
+diagnostic of the owned fixture's own window class, title, dimensions,
+and status is retained on a failed readiness observation.
+Never substitute an arbitrary visible/splash window for document readiness.
