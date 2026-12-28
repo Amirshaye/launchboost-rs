@@ -97,7 +97,7 @@ match, approved root, bounded input and module metadata without warming or
 starting the application. This is profile validation, not a read-access
 guarantee; the actual guarded warm operation rechecks each opened file.
 The independent Photoshop comparison validates the profile explicitly and
-checks its bounded content hash remains unchanged throughout the run.
+checks its bounded content hash remains unchanged throughout the run. Each comparison arm samples whole-system CPU before preparation for 750 ms; missing or delayed samples or a within-pair spread above 15 percentage points stop the comparison before the next warm or launch.
 
 
 ### Experimental image-section allocation (CLI only)

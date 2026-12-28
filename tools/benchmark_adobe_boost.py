@@ -58,6 +58,31 @@ def system_cpu_pct(start,end):
     if total<=0 or idle<0 or idle>total: return None
     return 100*(1-idle/total)
 
+def bounded_prelaunch_sample(read,group_count,sleep=time.sleep,clock=time.monotonic):
+    """Observe all system processors over a bounded 750 ms interval.
+
+    GetSystemTimes may be restricted to a processor group on large hosts;
+    neither missing counters nor a delayed interval qualify as a sample.
+    Return the end counters for the separately measured during-launch rate.
+    """
+    try:
+        if group_count()!=1:return None,None
+        started=clock()
+        before=read()
+        sleep(.75)
+        after=read()
+        if not .75<=clock()-started<=1.5:return None,None
+        value=system_cpu_pct(before,after)
+        return (value,after) if value is not None else (None,None)
+    except (OSError,AttributeError,TypeError):
+        return None,None
+
+def valid_prelaunch_arm(prior,load):
+    """Reject missing samples and spread across *all* arms seen so far."""
+    values=[*prior,load]
+    return (all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=100 for v in values)
+            and max(values)-min(values)<=MAX_PRELAUNCH_SPREAD_PP)
+
 class Timeline:
     """Sparse observational samples; no paths or document titles."""
     def __init__(self,started,interval=.25,limit=480):
@@ -149,6 +174,8 @@ class Probe(Windows):
         self.k.SetPriorityClass.restype=W.BOOL
         self.k.GetSystemTimes.argtypes=[C.POINTER(C.c_uint64)]*3
         self.k.GetSystemTimes.restype=W.BOOL
+        self.k.GetActiveProcessorGroupCount.argtypes=[]
+        self.k.GetActiveProcessorGroupCount.restype=W.WORD
         self.u.GetDlgItem.argtypes=[W.HWND,C.c_int]
         self.u.GetDlgItem.restype=W.HWND
         self.u.ShowWindow.argtypes=[W.HWND,C.c_int]
@@ -172,6 +199,9 @@ class Probe(Windows):
         if not self.k.GetSystemTimes(C.byref(idle),C.byref(kernel),C.byref(user)):
             raise OSError("Unable to read system CPU counters")
         return idle.value,kernel.value+user.value
+
+    def prelaunch(self):
+        return bounded_prelaunch_sample(self.system,self.k.GetActiveProcessorGroupCount)
 
     def caption(self,button):
         buf=C.create_unicode_buffer(256)
@@ -333,6 +363,7 @@ def main():
                 timeline_scope="sparse counters on exact original process; not whole-app CPU or physical SSD traffic")
     try:
         for pair,order in enumerate(orders):
+            loads=[]
             for mode in order:
                 if other_adobe_running() or any(running(p) for p in paths.values()):
                     raise RuntimeError("Unexpected existing application; stopping.")
@@ -343,10 +374,11 @@ def main():
                 # workers. The old order gave ON arms more pressure settling
                 # time than OFF and could bias comparisons.
                 with (nullcontext(None) if mode=="off" else dashboard(probe,paths[mode])) as gui, pressure(args.workers,root) as workers:
-                    load_start=probe.system()
-                    time.sleep(.75)
-                    system_before=probe.system()
-                    prelaunch_cpu=system_cpu_pct(load_start,system_before)
+                    prelaunch_cpu,system_before=probe.prelaunch()
+                    if not valid_prelaunch_arm(loads,prelaunch_cpu):
+                        report["prelaunch_rejection"]=dict(pair=pair,mode=mode,cpu_pct=prelaunch_cpu)
+                        raise RuntimeError("Missing or unequal pre-launch CPU sample; no further trial started.")
+                    loads.append(prelaunch_cpu)
                     if any(w.poll() is not None for w in workers):
                         raise RuntimeError("Pressure ended before launch.")
                     before_bg=sum(probe.counters(w)["cpu_ms"] for w in workers)

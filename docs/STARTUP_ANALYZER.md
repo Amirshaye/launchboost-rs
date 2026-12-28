@@ -356,7 +356,7 @@ Never substitute an arbitrary visible/splash window for document readiness.
 For reports with per-trial `prelaunch_system_cpu_pct`, the analyzer recomputes
 within-pair CPU-load spread from the raw rows. Missing/invalid samples or more
 than 15 percentage points between arms invalidate savings, even if a stored
-summary says the comparison succeeded. Older reports without these samples
+summary says the comparison succeeded. The current Adobe Boost and Smart Cache comparison scripts observe the whole-system CPU before each intervention, for 750 ms, and stop before the next launch/preparation if the sample is unavailable, delayed or outside the spread limit. Multi-processor-group hosts are rejected by this sampling method. Older reports without these samples
 are marked `not_observed`, not presumed load-balanced. This is a conservative
 comparison-quality gate, not evidence that all system conditions were equal.
 

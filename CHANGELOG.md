@@ -7,6 +7,8 @@ No stable release is claimed.
 
 - Adaptive policies: publish only after a fully synced staging write; refuse
   existing destinations and malformed decision flags.
+- Benchmarks: bound whole-system pre-intervention CPU observations, and stop
+  unequal-load Adobe Boost/Smart Cache comparisons before the next intervention.
 - Smart Standby: up to three explicitly approved apps, growth-reserved
   physical and commit admission, refresh all tracked growth and system memory
   after the final duplicate-start preflight, exact tracked selection, promotion after

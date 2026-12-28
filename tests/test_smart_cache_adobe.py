@@ -35,12 +35,16 @@ class PreparationTest(unittest.TestCase):
         for pos in range(3):self.assertEqual(Counter(order[pos] for order in orders),{"baseline":2,"sequential":2,"coverage":2})
 
     def test_strategy_compares_click_and_all_in_and_refuses_incomplete(self):
-        rows=[dict(pair=i,variant=k,ready_ms=r,total_ms=t,closed_normally=True) for i in range(6)
+        rows=[dict(pair=i,variant=k,ready_ms=r,total_ms=t,closed_normally=True,prelaunch_system_cpu_pct=10) for i in range(6)
               for k,r,t in (("baseline",1000,1000),("sequential",900,1100),("coverage",800,1200))]
         summary=strategy_summary(rows)
         self.assertAlmostEqual(summary[2]["median_paired_saving_pct"],20)
         self.assertAlmostEqual(summary[3]["median_paired_saving_pct"],-20)
         with self.assertRaises(ValueError):strategy_summary(rows[:-1])
+        for bad in (None, float("nan"), True, -1, 26):
+            with self.assertRaises(ValueError):
+                strategy_summary([*rows[:-1],{**rows[-1],"prelaunch_system_cpu_pct":bad}])
+        self.assertEqual(strategy_summary([*rows[:-1],{**rows[-1],"prelaunch_system_cpu_pct":25}])[0]["pairs"],6)
         with self.assertRaises(ValueError):strategy_summary([*rows[:-1],{**rows[-1],"closed_normally":False}])
 
     def test_image_sections_requires_actual_section_read_evidence(self):
@@ -53,7 +57,7 @@ class PreparationTest(unittest.TestCase):
     def test_matched_pe_strategy_has_separate_all_in_comparison(self):
         orders=strategy_orders(PE_STRATEGY_ARMS)
         for pos in range(3):self.assertEqual(Counter(order[pos] for order in orders),{"baseline":2,"coverage":2,"image-sections":2})
-        rows=[dict(pair=i,variant=k,ready_ms=r,total_ms=t,closed_normally=True) for i in range(6)
+        rows=[dict(pair=i,variant=k,ready_ms=r,total_ms=t,closed_normally=True,prelaunch_system_cpu_pct=10) for i in range(6)
               for k,r,t in (("baseline",1000,1000),("coverage",900,1100),("image-sections",800,1200))]
         summary=strategy_summary(rows,PE_STRATEGY_ARMS)
         self.assertAlmostEqual(summary[2]["median_paired_saving_pct"],20)

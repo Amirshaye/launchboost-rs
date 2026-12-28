@@ -16,8 +16,8 @@ import statistics
 import subprocess
 import time
 
-from benchmark_adobe import Windows,png,sha256_file,running,require_no_creative_apps
-from benchmark_adobe_boost import other_adobe_running,NORMAL
+from benchmark_adobe import png,sha256_file,running,require_no_creative_apps
+from benchmark_adobe_boost import other_adobe_running,NORMAL,Probe,valid_prelaunch_arm
 
 def preparation(data,expected_strategy="sequential",requested_mib=64,require_full_budget=False):
     """Validate successful observed reads, never treat a skipped gate as warm."""
@@ -70,6 +70,10 @@ def strategy_summary(rows,arms=STRATEGY_ARMS):
         arm[mode]=row
     if set(by_pair)!=set(range(6)) or any(set(p)!=set(arms) for p in by_pair.values()):
         raise ValueError("Incomplete Smart Cache strategy triples")
+    if any(not valid_prelaunch_arm([],r.get("prelaunch_system_cpu_pct")) for r in rows) or any(
+            not valid_prelaunch_arm([group[arm]["prelaunch_system_cpu_pct"] for arm in arms[:-1]],
+                                    group[arms[-1]]["prelaunch_system_cpu_pct"]) for group in by_pair.values()):
+        raise ValueError("Missing or unequal pre-preparation CPU observations")
     out=[]
     for base,test in itertools.combinations(arms,2):
         for clock in ("ready_ms","total_ms"):
@@ -119,7 +123,7 @@ def main():
     if other_adobe_running() or running(Path("launchboost-gui.exe")):p.error("Close Adobe editors and dashboard first")
     args.output.mkdir(parents=True,exist_ok=False)
     file=args.output/"smart-cache-adobe-report.json"
-    win=Windows();hashes=dict(executable_sha256=sha256_file(exe),cache_sha256=sha256_file(cache))
+    win=Probe();hashes=dict(executable_sha256=sha256_file(exe),cache_sha256=sha256_file(cache))
     count=1 if args.pilot else args.pairs
     order=["baseline"] if args.pilot else ["baseline","warm"]*(count//2)
     random.Random(39173).shuffle(order)
@@ -127,7 +131,8 @@ def main():
     report=dict(method="Photoshop synthetic document-ready, independent closed process, mixed OS cache; no cache flush",
                 status="in_progress",strategy="matched strategies" if compare_arms else args.strategy,
                 comparison_arms=compare_arms or ("baseline","warm"),
-                requested_budget_mib=args.budget_mib,pairs=len(orders),rows=[],**hashes)
+                requested_budget_mib=args.budget_mib,pairs=len(orders),rows=[],
+                pressure_protocol="750 ms observed CPU before optional preparation in every arm; within-pair spread <=15 percentage points",**hashes)
     try:
         if args.learn_profile:
             # Separate preparation/learning launch, explicitly excluded from
@@ -164,10 +169,20 @@ def main():
         profile_hash=bounded_profile_hash(profile)
         report["profile_sha256"]=profile_hash
         for i,arms in enumerate(orders):
+            loads=[]
             for mode in arms:
                 if bounded_profile_hash(profile)!=profile_hash:raise RuntimeError("Private profile changed during measurement")
                 if other_adobe_running() or running(Path("launchboost-gui.exe")):raise RuntimeError("Unexpected editor or dashboard; stopping")
                 image=args.output/f"LB_cache_{i}_{mode}.png";png(image,(20,40,60))
+                # Same pre-intervention observation for every arm, outside
+                # readiness and all-in clocks. Never warm or launch when
+                # the next arm would make the experiment incomparable.
+                prelaunch_cpu,_=win.prelaunch()
+                if not valid_prelaunch_arm(loads,prelaunch_cpu):
+                    report["prelaunch_rejection"]=dict(pair=i,variant=mode,cpu_pct=prelaunch_cpu)
+                    raise RuntimeError("Missing or unequal pre-preparation CPU sample; no further trial started.")
+                loads.append(prelaunch_cpu)
+                require_no_creative_apps()
                 warm=None;prep_ms=0.
                 strategy=mode if compare_arms else args.strategy
                 if mode!="baseline":
@@ -187,6 +202,7 @@ def main():
                 ready=(time.perf_counter()-start)*1000
                 row=dict(pair=i,variant=mode,ready_ms=ready,readiness_event="photoshop-document",
                          total_ms=ready+prep_ms,warm_ms=prep_ms,preparation=warm,
+                         prelaunch_system_cpu_pct=prelaunch_cpu,
                          process_counters=win.counters(child),closed_normally=False)
                 report["rows"].append(row)
                 file.write_text(json.dumps(report,indent=2),encoding="utf-8")

@@ -40,6 +40,18 @@ class ComparisonTest(unittest.TestCase):
         self.assertIsNone(bench.system_cpu_pct((100,100),(100,99)))
         self.assertIsNone(bench.system_cpu_pct((100,100),(300,200)))
 
+    def test_bounded_cpu_observation_requires_complete_group_and_timing(self):
+        def sample(before,after,elapsed,groups=1):
+            values=iter([before,after]);clock=iter([0,elapsed])
+            return bench.bounded_prelaunch_sample(lambda:next(values),lambda:groups,lambda _:None,lambda:next(clock))
+        self.assertEqual(sample((100,100),(125,200),.75),(75,(125,200)))
+        for args in (((100,100),(125,200),1.51),((100,100),(125,200),.7),
+                     ((100,100),(99,200),.75),((100,100),(125,200),.75,2)):
+            self.assertEqual(sample(*args),(None,None))
+        self.assertTrue(bench.valid_prelaunch_arm([5,20],10))
+        self.assertFalse(bench.valid_prelaunch_arm([5,20],21))
+        self.assertFalse(bench.valid_prelaunch_arm([],None))
+
     def test_application_mode_is_explicit_and_limited(self):
         self.assertEqual(bench.app_readiness(Path("AfterFX.exe"),"application-window"),"after effects")
         self.assertEqual(bench.app_readiness(Path("Adobe Premiere Pro.exe"),"application-window"),"premiere pro")
