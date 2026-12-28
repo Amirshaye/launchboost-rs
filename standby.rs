@@ -340,8 +340,10 @@ impl Standby {
     /// growth of all tracked apps. No process or application is modified.
     pub fn cache_headroom(&mut self,bytes:u64)->Result<bool,StandbyError>{
         #[cfg(windows)] {
-            let memory=native::snapshot_memory().map_err(StandbyError::Probe)?;
             let growth=self.tracked_list()?.iter().map(|t|t.remaining_estimate_bytes).sum::<u64>();
+            // As with final pre-spawn admission, use memory observed after
+            // the potentially slower tracked-process refresh.
+            let memory=native::snapshot_memory().map_err(StandbyError::Probe)?;
             Ok(growth.checked_add(bytes).is_some_and(|extra|!reserve_with_growth_at_risk(memory,extra)))
         }
         #[cfg(not(windows))] {let _=bytes;Err(StandbyError::UnsupportedPlatform)}

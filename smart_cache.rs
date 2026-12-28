@@ -397,20 +397,26 @@ pub fn prepare_cancellable(profile:&Profile, approved_root:&Path, requested:u64,
     prepare_with_strategy(profile,approved_root,requested,limit,Strategy::Sequential,cancelled)
 }
 pub fn prepare_with_strategy(profile:&Profile,approved_root:&Path,requested:u64,limit:Duration,strategy:Strategy,mut cancelled:impl FnMut()->bool)->io::Result<Report>{
+    prepare_with_resource_guard(profile,approved_root,requested,limit,strategy,|_|cancelled())
+}
+/// Optional caller admission follows the same forced post-read boundary as
+/// the platform memory check. The bool is true when a cached approval is
+/// insufficient (initial admission, post-read and final return).
+pub fn prepare_with_resource_guard(profile:&Profile,approved_root:&Path,requested:u64,limit:Duration,strategy:Strategy,mut cancelled:impl FnMut(bool)->bool)->io::Result<Report>{
     let start=Instant::now(); let mut report=Report::new();report.strategy=strategy;
     let limit=limit.min(MAX_DURATION);
-    if cancelled(){report.stop=Stop::Cancelled;return Ok(report);}
+    if cancelled(true){report.stop=Stop::Cancelled;return Ok(report);}
     if requested==0 || limit.is_zero() {report.stop=Stop::NoBudget;return Ok(report);}
     #[cfg(windows)] {
         // No filesystem warming or stat traversal if host isn't safe to warm.
-        let Some(mut gate)=platform::Gate::acquire(||cancelled()||start.elapsed()>=limit) else {
-            report.stop=if cancelled(){Stop::Cancelled}else if start.elapsed()>=limit{Stop::Deadline}else{Stop::Busy};
+        let Some(mut gate)=platform::Gate::acquire(||cancelled(false)||start.elapsed()>=limit) else {
+            report.stop=if cancelled(true){Stop::Cancelled}else if start.elapsed()>=limit{Stop::Deadline}else{Stop::Busy};
             report.elapsed=start.elapsed();return Ok(report);
         };
         let budget=requested.min(MAX_BUDGET).min(gate.budget());
         gate.require_budget(budget);
-        let mut r=prepare_inner_strategy(profile,approved_root,budget,limit,start,strategy,|force_memory|!cancelled()&&gate.ok(force_memory))?;
-        if cancelled(){r.stop=Stop::Cancelled;} Ok(r)
+        let mut r=prepare_inner_strategy(profile,approved_root,budget,limit,start,strategy,|force_memory|!cancelled(force_memory)&&gate.ok(force_memory))?;
+        if cancelled(true){r.stop=Stop::Cancelled;} Ok(r)
     }
     #[cfg(not(windows))] {
         let _=(profile,approved_root,start);report.stop=Stop::Unsupported;Ok(report)

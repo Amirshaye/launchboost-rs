@@ -22,6 +22,9 @@ No stable release is claimed.
   also sample recognized render processes before optional work, even with
   Live Boost off, so low aggregate CPU load cannot conceal active workers.
   Recheck armed standby inactivity and expiry at pre-spawn cancellation points.
+  GUI Smart Cache also rechecks joint tracked-app growth and memory after
+  each module read boundary and before returning; a cached 250ms admission
+  never authorizes completion after a late change.
 - Inline adaptive/manual preparation: fail closed on missing RAM/commit
   counters, preserve reserve during bounded reads, and reject
   resource-stopped calibration evidence. Recheck memory after a fully consumed

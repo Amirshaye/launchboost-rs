@@ -1,6 +1,21 @@
 //! Front-end request construction and result display, independent of Win32 controls.
 use crate::engine::{self, Config, LaunchReport, LaunchStatus};
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::PathBuf, time::{Duration,Instant}};
+
+/// Short-cadence joint standby/cache resource observation. Forced boundaries
+/// may never reuse an old pass, including after a fast final cache read.
+pub struct JointCacheAdmission { checked:Option<Instant>, allowed:bool }
+impl JointCacheAdmission {
+    pub fn new()->Self{Self{checked:None,allowed:false}}
+    pub fn check(&mut self,now:Instant,force:bool,read:impl FnOnce()->bool)->bool{
+        if force||self.checked.map_or(true,|at|now.saturating_duration_since(at)>=Duration::from_millis(250)){
+            self.allowed=read();self.checked=Some(now);
+        }
+        self.allowed
+    }
+    pub fn last_allowed(&self)->bool{self.allowed}
+}
+impl Default for JointCacheAdmission{fn default()->Self{Self::new()}}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -247,4 +262,19 @@ mod tests {
         assert!(summary(&report).contains("Profile: normal launch"));
     }
 
+}
+
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test] fn forced_joint_headroom_never_reuses_previous_pass(){
+        let t=Instant::now();let mut check=JointCacheAdmission::new();
+        assert!(check.check(t,false,||true));
+        assert!(check.check(t+Duration::from_millis(1),false,||panic!("cached probe")));
+        assert!(!check.check(t+Duration::from_millis(2),true,||false));
+        assert!(!check.last_allowed());
+        assert!(!check.check(t+Duration::from_millis(3),false,||panic!("cached rejection")));
+        assert!(check.check(t+Duration::from_millis(252),false,||true));
+    }
 }

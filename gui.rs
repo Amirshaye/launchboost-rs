@@ -813,14 +813,15 @@ mod win {
                         }
                         continue;
                     }
-                    let mut checked=Instant::now();
-                    let mut safe=true;
-                    let report=smart_cache::prepare_with_strategy(&profile,&root,BUDGET,remaining,strategy,||{
+                    let mut admission=gui_model::JointCacheAdmission::new();
+                    // User cancellation is checked first. Joint standby
+                    // growth is sampled afresh at actual read boundaries,
+                    // not merely on the coarser normal 250ms cadence.
+                    let report=smart_cache::prepare_with_resource_guard(&profile,&root,BUDGET,remaining,strategy,|force|{
                         if flag.load(Ordering::Relaxed){return true;}
-                        if checked.elapsed()>=Duration::from_millis(250){safe=headroom();checked=Instant::now();}
-                        !safe
+                        !admission.check(Instant::now(),force,&headroom)
                     }).map_err(|e|e.to_string())?;
-                    if !safe{return Ok(CacheWork::Stopped(format!("Smart Cache stopped on standby memory reserve; read {:.2} MiB in {} file(s). No app was closed.",report.bytes as f64/1048576.0,report.files)));}
+                    if !flag.load(Ordering::Relaxed)&&!admission.last_allowed(){return Ok(CacheWork::Stopped(format!("Smart Cache stopped on standby memory reserve; read {:.2} MiB in {} file(s). No app was closed.",report.bytes as f64/1048576.0,report.files)));}
                     if report.stop!=Stop::Busy || report.bytes>0 {return Ok(CacheWork::Warmed(report));}
                     // Short interruptible waits, no spin and no repeated data
                     // reads if the first preparation is partially completed.
