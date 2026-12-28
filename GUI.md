@@ -21,11 +21,13 @@ The glass header in v0.2.9 replaces the standard Windows title bar. Drag the log
 
 ## Actual Windows interface
 
-![LaunchBoost RS v0.2.9 on Windows with Live Boost enabled](docs/launchboost-v0.2.9-window.png)
+![LaunchBoost RS v0.3.1-rc.1 native Windows telemetry dashboard](docs/launchboost-v0.3.1-window.png)
 
-Native Windows v0.2.9 capture at the tested DPI. The empty chart is intentional until measurements are available.
+Actual Windows capture from the [0.3.1-rc.1 verification run](https://github.com/Amirshaye/launchboost-rs/actions/runs/52227609906), before any measurement pairs. No simulated speedup.
 
-The [v0.2.4 Windows capture](https://github.com/Amirshaye/launchboost-rs/blob/371f12a7dd5a48d87f95ae8530b75126af1bc18e/docs/launchboost-v0.2.4-window.png) is historical. The new dashboard retains the same functional controls and adds live measurements. Once no pairs have been measured, the chart is empty, not simulated.
+The empty chart is intentional until measurements are available.
+
+The [v0.2.9 Windows capture](https://github.com/Amirshaye/launchboost-rs/blob/c8b0378a32e3c6b4881b12270d1a89cd1cec01b3/docs/launchboost-v0.2.9-window.png) and [v0.2.4 capture](https://github.com/Amirshaye/launchboost-rs/blob/371f12a7dd5a48d87f95ae8530b75126af1bc18e/docs/launchboost-v0.2.4-window.png) are historical. The new dashboard retains the same functional controls and adds live measurements. Once no pairs have been measured, the chart is empty, not simulated.
 
 ## Build from source
 

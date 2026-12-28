@@ -10,11 +10,13 @@
 
 **Live Boost works while LaunchBoost is minimized.** Open your apps and games as usual. When the CPU is busy, eligible new launches get a temporary priority boost. No app list or setup per game. You can also measure startup times and compare file caching manually.
 
-**[⬇ Windows x64 releases — v0.3.0 preview](https://github.com/Amirshaye/launchboost-rs/releases)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
+**[⬇ Windows x64 releases — verified downloads](https://github.com/Amirshaye/launchboost-rs/releases)** · [Releases](https://github.com/Amirshaye/launchboost-rs/releases) · **[⭐ GitHub](https://github.com/Amirshaye/launchboost-rs)** · [Technical guide & real benchmark results](TECHNICAL.md)
 
 **Start with the desktop app:** extract the ZIP and double-click `launchboost-gui.exe`. No Python or terminal is required. [Desktop guide](GUI.md). · [See the Windows interface](GUI.md#actual-windows-interface)
 
-![Previous v0.2.9 native Windows interface — Live Boost](docs/launchboost-v0.2.9-window.png)
+![Actual v0.3.1-rc.1 native Windows interface — telemetry dashboard, not a released build](docs/launchboost-v0.3.1-window.png)
+
+Development screenshot from the [native verification run](https://github.com/Amirshaye/launchboost-rs/actions/runs/52227609906); not a speed claim.
 
 ## Why try LaunchBoost?
 
@@ -33,7 +35,7 @@
 
 ## Get started
 
-Choose the v0.3.0 feature preview (or a previous version) from Releases, extract it, and double-click `launchboost-gui.exe` for the desktop interface. Follow `QUICKSTART.txt`; for CLI examples below, open PowerShell in the extracted folder. Close the target completely between measurements. No installer required.
+Choose a published Windows x64 release from Releases (development branches are not downloads), extract it, and double-click `launchboost-gui.exe` for the desktop interface. Follow `QUICKSTART.txt`; for CLI examples below, open PowerShell in the extracted folder. Close the target completely between measurements. No installer required.
 
 ```powershell
 .\launchboost.exe --mode window -- "C:\Path\App.exe"
