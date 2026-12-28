@@ -25,7 +25,10 @@ No stable release is claimed.
   workers, reused scan buffers and 500 ms renderer
   classification without intervening repeated name checks. Trial an exact
   unchanged PID-sequence shortcut to avoid rebuilding membership sets,
-  pending direct native performance comparison. Retain the
+  first same-host matched comparison under artificial CPU load saved
+  3.34% median vs its immediate predecessor and used 30.2% less monitor CPU
+  time/sec; idle median -0.23%. Repeat with more pairs before accepting.
+  This is synthetic CPU exit, not an Adobe speedup. Retain the
   50 ms contention scan cadence. Reject missing/reset or over-delayed
   individual process CPU samples even inside two-second probation. Stop lease
   retention when the current priority cannot be queried; preserve a newer
