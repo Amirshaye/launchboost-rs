@@ -46,6 +46,12 @@ class PackagingTest(unittest.TestCase):
                 self.assertEqual(m['gui_executable_sha256'],hashlib.sha256(gui.read_bytes()).hexdigest())
                 self.assertEqual(m['smart_cache_executable_sha256'],hashlib.sha256(cache.read_bytes()).hexdigest())
                 self.assertIn('startup_analyzer.py',z.namelist())
+                self.assertIn('CONTRIBUTING.md',z.namelist())
+                self.assertEqual(z.read('live-v028.json'),(pathlib.Path(__file__).parent/'docs/live-v028.json').read_bytes())
+                technical=z.read('TECHNICAL.md').decode()
+                self.assertIn(f"https://github.com/Amirshaye/launchboost-rs/blob/{'a'*40}/README.fa.md",technical)
+                self.assertIn('](live-v028.json)',technical)
+                self.assertIn('python startup_analyzer.py live-v028.json',z.read('STARTUP_ANALYZER.md').decode())
                 self.assertIn('benchmark_adobe_boost.py',z.namelist())
                 self.assertIn('benchmark_adobe_wpr.py',z.namelist())
                 self.assertIn('benchmark_smart_cache_adobe.py',z.namelist())
@@ -67,6 +73,23 @@ class PackagingTest(unittest.TestCase):
                 with zipfile.ZipFile(archive,'a') as z:z.writestr(bad,b'unsafe')
                 with zipfile.ZipFile(archive) as z:
                     with self.assertRaises(AssertionError):validate_archive(z)
+
+    def test_verifier_rejects_broken_portable_doc_link(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=pathlib.Path(folder)
+            exe=root/'fixture.exe';exe.write_bytes(self.fixture())
+            gui=root/'gui.exe';gui.write_bytes(self.fixture(2))
+            cache=root/'launchboost-smart-cache.exe';cache.write_bytes(self.fixture())
+            archive=package(exe,gui,root/'out','a'*40)
+            edited=root/'broken.zip'
+            with zipfile.ZipFile(archive) as source,zipfile.ZipFile(edited,'w') as dest:
+                for name in source.namelist():
+                    data=source.read(name)
+                    if name=='TECHNICAL.md':data+=b"\n[Missing](missing.md)\n"
+                    dest.writestr(name,data)
+            with zipfile.ZipFile(edited) as z:
+                with self.assertRaisesRegex(AssertionError,"unresolved portable documentation link"):
+                    validate_archive(z)
 
     def test_reject_invalid(self):
         with self.assertRaises(ValueError): validate_pe_x64(b'not an executable')

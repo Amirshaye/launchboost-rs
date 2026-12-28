@@ -65,6 +65,9 @@ No stable release is claimed.
   before a test launch, strict ordinary zero-status closure, standby
   exact-process and complete-pair validation. Also guard local synthetic CPU
   trials and resident-overhead measurements against existing creative work.
+- Portable package: include the historical raw example and contribution guide,
+  resolve local documentation links and pin online translated guides to the tested commit.
+  Verify the bundled historical analyzer example from a clean extraction.
 - Diagnostic tooling: private opt-in named memory-mode WPR helper with
   mocked lifecycle tests; same-budget Photoshop cache-strategy comparison;
   controlled Photoshop cache comparisons reject reduced effective budgets

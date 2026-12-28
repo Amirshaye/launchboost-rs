@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 
 REQUIRED = {"BUILD.json","launchboost.exe","launchboost-gui.exe","QUICKSTART.txt",
-            "LICENSE","TECHNICAL.md","CODE_SIGNING.md","PRIVACY.md","GUI.md",
+            "LICENSE","CONTRIBUTING.md","live-v028.json","TECHNICAL.md","CODE_SIGNING.md","PRIVACY.md","GUI.md",
             "calibrate.py","benchmark.py","launchboost-smart-cache.exe","benchmark_adobe.py","benchmark_adobe_boost.py","benchmark_synthetic.py","benchmark_synthetic_compare.py","benchmark_smart_cache_adobe.py","benchmark_adobe_wpr.py","startup_analyzer.py","SMART_STANDBY.md","smart-cache.md","STARTUP_ANALYZER.md"}
 
 def validate_archive(z):
@@ -25,6 +25,14 @@ def validate_archive(z):
     guide=z.read("GUI.md").decode("utf-8")
     screenshots=set(re.findall(r'!\[[^\]]*\]\((launchboost-v[0-9]+\.[0-9]+\.[0-9]+-window\.png)\)',guide))
     assert set(names)==REQUIRED|screenshots, "unexpected or missing archive file"
+    # Every bundled relative Markdown link must resolve. The archive is
+    # flat; external HTTPS and in-document anchors are left alone.
+    for name in names:
+        if not name.endswith(".md"):continue
+        for link in re.findall(r'\]\(([^)]+)\)',z.read(name).decode("utf-8")):
+            if link.startswith(("https://","http://","#")):continue
+            local=link.split("#",1)[0]
+            assert local in names, f"unresolved portable documentation link: {name}"
     assert z.testzip() is None, "corrupt archive member"
 
 def main():
@@ -73,6 +81,11 @@ def main():
         analysis=json.loads(run([sys.executable,"startup_analyzer.py",str(reports[0])]))
         assert analysis["raw_rows"]==len(report["samples"])
         assert len(analysis["groups"])==len(report["summary"])
+        # The documented historical example is bundled and runnable,
+        # without the source tree or internet. Its synthetic data is not
+        # a real Adobe measurement.
+        historical=json.loads(run([sys.executable,"startup_analyzer.py","live-v028.json"]))
+        assert historical["raw_rows"]==96 and len(historical["groups"])==6
         # Exercise the actual calibration utility with a safe, repeatable process.
         run([sys.executable, "calibrate.py", "--tool", "launchboost.exe", "--exe", sys.executable,
              "--output", "calibration smoke", "--mode", "exit", "--pairs", "8", "--", "-c", "pass"],

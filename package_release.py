@@ -50,10 +50,10 @@ def package(exe: pathlib.Path, gui: pathlib.Path, output: pathlib.Path, commit: 
     quickstart = f'''LaunchBoost RS {version} - Windows x64\n\nExtract the ZIP. Double-click launchboost-gui.exe to use the desktop interface (no Python needed).\nLive Boost starts ON. Minimize this window and open apps as usual. Eligible launches get a short CPU priority boost when the CPU is busy. Click Live Boost to turn it off.\nFor optional manual measurements, select a trusted application, then Measure normal launch. Try Prepare and launch only if desired.\nClose the target yourself between trials and compare total time.\nOptional: enter an existing working folder, quoted application arguments, and a 1-600 second timeout.\nCache options allows selecting app files, adjacent DLLs, bounded budget and preparation time.\nFor more evidence, click Start 8 pairs, close the target after each trial and click Next.\nWhen complete, Save CSV + policy writes new files; Launch profile uses the measured decision.\nA missing, mismatched or disabled policy selects normal launch. See GUI.md.\n\nCLI and optional Python tools: open PowerShell in the extracted directory.\nReplace the sample path with a trusted installed .exe. Close the app completely between trials.\n\n.\\launchboost.exe --version\n.\\launchboost.exe --mode window -- "C:\\Path\\App.exe"\n.\\launchboost.exe --warm --mode window -- "C:\\Path\\App.exe"\n\nCompare repeated runs, including total time. Results depend on your PC.\nOptional tools (Python 3 installed, same extracted folder):\npython .\\benchmark.py --tool .\\launchboost.exe --pairs 8\npython .\\calibrate.py --tool .\\launchboost.exe --exe "C:\\Path\\App.exe" --output benchmarks/app --mode window --pairs 8 --neighbors\nIf calibration creates launch.policy, run:\n.\\launchboost.exe --auto benchmarks/app/launch.policy --mode window --neighbors -- "C:\\Path\\App.exe"\nA disabled policy is a valid result. Choose a new calibration output folder each time.\nRecalibrate after updating; previous-version profiles fall back to normal launch.\nSee GUI.md for opt-in Smart Standby, Auto Learn, Smart Cache, Render Guard and Performance Dashboard.\nSmart Cache CLI: .\\launchboost-smart-cache.exe --help\nOffline analyzer: python .\\startup_analyzer.py benchmarks/run-example/report.json\nAdobe benchmarks are opt-in, require the installed app and no active user work; see STARTUP_ANALYZER.md and SMART_STANDBY.md.\nSee TECHNICAL.md and CODE_SIGNING.md. Do not bypass security warnings.\n'''
     entries = {'launchboost.exe': binary, 'launchboost-gui.exe': desktop, 'launchboost-smart-cache.exe': cache, 'QUICKSTART.txt': quickstart.encode(),
                'BUILD.json': (json.dumps(metadata, indent=2)+'\n').encode(),
-               **{name: (ROOT/name).read_bytes() for name in ['LICENSE','TECHNICAL.md','CODE_SIGNING.md','PRIVACY.md','GUI.md','calibrate.py','benchmark.py']},
+               **{name: (ROOT/name).read_bytes() for name in ['LICENSE','CONTRIBUTING.md','TECHNICAL.md','CODE_SIGNING.md','PRIVACY.md','GUI.md','calibrate.py','benchmark.py']},
                **{pathlib.PurePosixPath(path).name: (ROOT/path).read_bytes() for path in [
                    'tools/benchmark_adobe.py','tools/benchmark_adobe_boost.py','tools/benchmark_synthetic.py','tools/benchmark_synthetic_compare.py','tools/benchmark_smart_cache_adobe.py','tools/benchmark_adobe_wpr.py','tools/startup_analyzer.py',
-                   'docs/SMART_STANDBY.md','docs/smart-cache.md','docs/STARTUP_ANALYZER.md']}}
+                   'docs/SMART_STANDBY.md','docs/smart-cache.md','docs/STARTUP_ANALYZER.md','docs/live-v028.json']}}
     # Include only explicit versioned screenshot paths referenced by the guide.
     # This keeps the portable guide usable offline without crawling directories.
     guide=entries['GUI.md'].decode('utf-8')
@@ -64,6 +64,13 @@ def package(exe: pathlib.Path, gui: pathlib.Path, output: pathlib.Path, commit: 
         entries[name]=(ROOT/image_path).read_bytes()
         guide=guide.replace(']('+image_path+')',']('+name+')')
     entries['GUI.md']=guide.encode('utf-8')
+    # The translated repository READMEs are not part of this portable layout.
+    # Preserve the links at the exact source revision instead of creating
+    # dead local anchors, and include the historical raw example offline.
+    technical=entries['TECHNICAL.md'].decode('utf-8')
+    technical=re.sub(r'\]\((README(?:\.[a-z]+)?\.md)\)',
+                     lambda m: f'](https://github.com/Amirshaye/launchboost-rs/blob/{commit}/{m.group(1)})',technical)
+    entries['TECHNICAL.md']=technical.replace('](docs/live-v028.json)','](live-v028.json)').encode('utf-8')
     for doc in ('SMART_STANDBY.md','smart-cache.md','STARTUP_ANALYZER.md'):
         value=entries[doc].decode('utf-8')
         for script in ('benchmark_adobe.py','benchmark_adobe_boost.py','benchmark_synthetic.py','benchmark_synthetic_compare.py','benchmark_smart_cache_adobe.py','benchmark_adobe_wpr.py','startup_analyzer.py'):
@@ -71,6 +78,8 @@ def package(exe: pathlib.Path, gui: pathlib.Path, output: pathlib.Path, commit: 
         # Portable Smart Cache CLI is included; repository build commands are optional.
         if doc=='smart-cache.md':
             value=value.replace('.\\target\\release\\launchboost-smart-cache.exe','.\\launchboost-smart-cache.exe')
+        if doc=='STARTUP_ANALYZER.md':
+            value=value.replace('docs/live-v028.json','live-v028.json')
         entries[doc]=value.encode('utf-8')
     name = 'LaunchBoost-Windows-x64.zip'
     archive = output/name
