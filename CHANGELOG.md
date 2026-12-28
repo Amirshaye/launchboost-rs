@@ -2,35 +2,37 @@
 
 ## 0.3.1-rc.1 (development candidate)
 
-- Add separate opt-in local WPR diagnostic helper with bounded memory mode, named session guards, neutral markers, private output, and mock lifecycle tests. Never mix traced timing with untraced benchmark pairs; no live trace executed in hosted CI.
+See the [draft release notes](docs/release-notes/v0.3.1-draft.md).
+No stable release is claimed.
 
-- Require exact-target closed preflight for automatic window calibration, before preparation and again before spawn. Refuse existing/unverifiable processes without closing them; expose opt-in CLI guard. Native fixture confirms refusal does not duplicate/close the owned target.
-
-- Retain 50 ms contention scan cadence. Same-host experiments with 75/100 ms quiet intervals reduced resident monitor CPU under load but regressed paired synthetic launch latency (−1.57%/−2.60% median); both were rejected for the speed-first default. Preserve all raw CI evidence and the independent resident-overhead diagnostic.
-
-- Replace duplicate header focus shortcuts with direct Standby and Smart Cache menus. Disable them during active calibration/measurement; preserve the existing advanced Cache options menu.
-
-- Avoid renderer-name classification on the intervening 50 ms launch scans; keep classification only on the existing 500 ms guard cadence and expose the count. Skip new candidate collection when admissions are disallowed, while preserving the launch scan frequency and fail-closed behavior.
-
-- Add user-click-only switching to an already-open, exact owned standby window, including ordinary minimized-window restoration, unique window and foreground checks. No process start or speed claim; Windows can deny the request.
-
-- Inline user-requested preparation now requires available physical RAM and commit, refuses unavailable counters, and rechecks headroom during reads. Resource-stopped preparation is surfaced and cannot train a policy.
-
-- Check activity and deadlines while validating Smart Cache metadata, before any file-content read. Compare available resource reserve against the actual admitted budget instead of a larger unrelated initial capacity.
-
-- Add equal-budget counterbalanced Smart Cache strategy comparison (16/32/64 MiB opt-in requests); keep separately measured click-to-ready and all-in results, refuse skipped or unclosed arms.
-
-- Equalize pressure setup in the Adobe comparator; sample exact process CPU, I/O and memory during launch. Preserve failed-close readiness records, require closed matched triples for summary and fingerprint all binaries after the comparison. No pilot savings claim.
-
-- Prevent manual measurements or calibration from racing a cancelled background cache read; require acknowledgement. Promote remaining standby tracking when the active app exits or detaches. Check joint standby growth and cache headroom before and during preparation; no automatic app closure.
-
-- Add explicit After Effects/Premiere responsive application-window pilots; retain Photoshop synthetic-document readiness. Native fixture verifies ordinary owned close, not Adobe readiness.
-- Preserve unpaired transition observations separately in sanitized reports and prevent single pilot comparisons from being presented as measured savings.
-- Display current monitor scan, timing, contention, guard and lease counts in Telemetry even without a selected application. No speed percentage inferred. Compact summary and scrollable result area keep session data and longer calibration histories accessible. Hide the native scrollbar when content fits, redraw capture synchronously, use dark fallback for owner-drawn controls, and avoid cloning chart evidence on every control paint.
-- Conservative direct-foreground fallback covers newly visible brokered launches without relying on shell ancestry. Same verified process birth/logon, age, pressure, guard and lease bounds remain; telemetry counts foreground admissions separately. Render Guard adds exact image-name hints for active Photoshop, Audition, Illustrator, Lightroom and HandBrakeCLI workloads; still requires established process CPU evidence. Standby pilot reports withhold paired savings, preserve all-in tails and separate observed preparation/request memory. Add an explicit short responsive-window check on the exact owned standby child, never a document-ready claim. Explicitly track up to three individually approved standby apps with growth-reserved admission, exact selection, duplicate refusal and no forced close; normal single-start behavior remains conservative. Add a same-run three-arm synthetic comparator against the exact released v0.2.9 binary, retaining raw order and transition observations.
-- Reuse the process-snapshot vector and alternating PID tables instead of reallocating them on each contention scan; partial snapshots still fail closed. Native buffer-reuse regression test. Add isolated WPR diagnostic protocol for real-PC bottleneck investigation.
-- Smart Cache warm-for CLI binds the exact intended executable and emits sanitized, machine-readable preparation counters for independent paired measurements. Add local Photoshop Smart Cache comparison with explicit profile, separate preparation/ready/total, and skipped-warm refusal.
-- Optional broader module coverage policy redistributes the same capped read budget; native/portable tests compare actual read coverage, not launch speed. Existing sequential strategy remains default. Bounded same-handle module series supports first-observed ordering, cancellation and native fixture verification. Separate opt-in synthetic profile-learning run precedes the measured pairs; document-window identity is checked again before close.
+- Smart Standby: up to three explicitly approved apps, growth-reserved
+  physical and commit admission, exact tracked selection, promotion after
+  detach/exit, bounded responsive-window observation and explicit existing
+  window switch. No automatic closure or restart.
+- Smart Cache: exact private executable profile, early same-handle module
+  series, equal-budget sequential/coverage variants, cancellation through
+  metadata checks, joint standby memory headroom and preparation/measurement
+  arbitration. Standalone warm-for reports sanitized counters.
+- Inline adaptive/manual preparation: fail closed on missing RAM/commit
+  counters, preserve reserve during bounded reads, and reject
+  resource-stopped calibration evidence.
+- Live monitor: direct verified fresh-foreground fallback, broader
+  established-renderer hints, reused scan buffers and 500 ms renderer
+  classification without intervening repeated name checks. Retain the
+  50 ms contention scan cadence: 75/100 ms experiments saved resident CPU
+  but slowed paired launches by 1.57%/2.60% and were rejected.
+- Glass dashboard: direct Standby/Smart Cache menus, local live session and
+  paired-history telemetry, background state, conditional native result
+  scrollbar, dark rendering fallback and calibration locking.
+- Benchmark quality: exact-target closed preflight, symmetric Adobe
+  pressure setup, exact-process sparse counters, closed matched triples,
+  all-in and worst-case evidence, pilot savings suppression, and independent
+  resident monitor overhead. Photoshop document readiness and After
+  Effects/Premiere responsive-window proxies remain distinct.
+- Diagnostic tooling: private opt-in named memory-mode WPR helper with
+  mocked lifecycle tests; same-budget Photoshop cache-strategy comparison;
+  separate real open-source graphics editor hosted test. No traced timing or
+  generic synthetic performance is substituted for actual Adobe readiness.
 
 ## 0.3.0 — feature preview
 
