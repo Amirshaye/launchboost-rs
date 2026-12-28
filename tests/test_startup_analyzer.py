@@ -313,6 +313,29 @@ class StartupAnalyzer(unittest.TestCase):
         comparisons=analyzer.analyze(dict(status="complete",rows=rows))["groups"][0]["comparisons"]
         self.assertTrue(all(v["status"]=="unknown_incomplete_or_unclassified_source" for v in comparisons.values()))
 
+    def test_declared_cache_budget_independently_revalidated(self):
+        full=32*1024*1024
+        prep=dict(stop="Deadline",files=3,bytes_read=512,effective_budget_bytes=full,
+                  elapsed_ms=2,strategy="coverage")
+        rows=[dict(pair=0,variant="baseline",ready_ms=100,total_ms=100,warm_ms=0,preparation=None,closed_normally=True),
+              dict(pair=0,variant="warm",ready_ms=80,total_ms=110,warm_ms=30,preparation=prep,closed_normally=True)]
+        def summarize(rows,status="complete"):
+            return analyzer.analyze(dict(status=status,pairs=1,rows=rows,comparison_arms=["baseline","warm"],
+                strategy="coverage",requested_budget_mib=32))
+        group=summarize(rows)["groups"][0]
+        self.assertEqual(group["cache_budget_evidence"]["status"],"verified_full_budget")
+        self.assertEqual(group["comparisons"]["baseline_vs_warm"]["median_paired_saving_pct"],20)
+        for changes in (dict(effective_budget_bytes=full//2),dict(stop="Budget"),dict(strategy="sequential"),
+                        dict(bytes_read=0),dict(files=True),dict(section_bytes=15)):
+            invalid=[rows[0],dict(rows[1],preparation=dict(prep,**changes))]
+            result=summarize(invalid)
+            group=result["groups"][0]
+            self.assertEqual(result["evidence_status"],"partial_or_invalid_measurements")
+            self.assertEqual(group["comparisons"]["baseline_vs_warm"],{"status":"unknown_invalid_or_reduced_cache_budget"})
+        reduced=[rows[0],dict(rows[1],preparation=dict(prep,effective_budget_bytes=full//2))]
+        self.assertEqual(summarize(reduced,"pilot")["groups"][0]["cache_budget_evidence"]["status"],"reduced_diagnostic_only")
+        self.assertEqual(summarize(reduced,"pilot")["groups"][0]["comparisons"]["baseline_vs_warm"],{"status":"diagnostic_pilot_only"})
+
     def test_invalid_private_labels_never_exported_and_existing_output_untouched(self):
         private = "C:/Users/private-person/client-secret/Photoshop.exe"
         with tempfile.TemporaryDirectory() as temp:

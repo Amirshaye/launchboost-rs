@@ -219,7 +219,9 @@ def raw_groups(report):
         for (clock, _), partition in partitions.items():
             declared_pairs = pair_id(block.get("pairs"))
             groups.append((clock, partition, declared_pairs, declared_status(block.get("status")),
-                           pressure_label(partition[0], block, report), group_roster(block, report)))
+                           pressure_label(partition[0], block, report), group_roster(block, report),
+                           block.get("requested_budget_mib",report.get("requested_budget_mib")),
+                           block.get("strategy",report.get("strategy"))))
     return source_kind, groups, count, discarded
 
 
@@ -457,7 +459,48 @@ def observed_prelaunch_balance(rows):
             "max_spread_pp": round(spread, 6), "limit_pp": MAX_PRELAUNCH_SPREAD_PP}
 
 
-def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_status, pressure, roster):
+def cache_budget_evidence(arms, budget, strategy, pilot):
+    """Independently verify declared fixed-budget cache evidence, not stored summaries."""
+    cache_arms={"baseline","warm","sequential","coverage","image-sections"}
+    if not set(arms) <= cache_arms or not (set(arms)-{"baseline"}):
+        return {"status":"not_applicable"}
+    if budget is None:
+        return {"status":"not_declared"}
+    if type(budget) is not int or budget not in (16,32,64):
+        return {"status":"invalid"}
+    limit=budget*1024*1024
+    invalid=0
+    reduced=0
+    for arm,rows in arms.items():
+        for row in rows:
+            prep=row.get("preparation")
+            if arm=="baseline":
+                if prep is not None or number(row.get("warm_ms"),0,MAX_MS)!=0:invalid+=1
+                continue
+            expected=strategy if arm=="warm" else arm
+            if not isinstance(prep,dict) or expected not in ("sequential","coverage","image-sections"):
+                invalid+=1;continue
+            files,read,effective=(prep.get(k) for k in ("files","bytes_read","effective_budget_bytes"))
+            sec_count,sec_bytes=prep.get("section_modules",0),prep.get("section_bytes",0)
+            stop=prep.get("stop")
+            if (any(type(x) is not int for x in (files,read,effective,sec_count,sec_bytes))
+                    or not 1<=files<=64 or not 0<read<=effective<=limit
+                    or prep.get("strategy")!=expected or stop not in ("Complete","Budget","Deadline")
+                    or (stop=="Budget" and read!=effective)
+                    or number(prep.get("elapsed_ms"),0,60000) is None
+                    or number(row.get("warm_ms"),0,MAX_MS) is None
+                    or not 0<=sec_count<=files or not 0<=sec_bytes<=read
+                    or (expected=="image-sections" and not (sec_count and sec_bytes))
+                    or (expected!="image-sections" and (sec_count or sec_bytes))):
+                invalid+=1;continue
+            if effective!=limit:reduced+=1
+    return {"status":"invalid" if invalid else "reduced_diagnostic_only" if reduced and pilot
+            else "reduced_budget" if reduced else "verified_full_budget",
+            "requested_mib":budget,"invalid_rows":invalid,"reduced_rows":reduced}
+
+
+def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_status, pressure, roster,
+                  cache_budget=None, cache_strategy=None):
     arms = {}
     phases = {}
     unknown = 0
@@ -513,6 +556,9 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
     if comparisons and complete_arms and load_balance["status"] not in ("not_observed", "within_limit"):
         comparisons = {key: {"status": "unknown_unbalanced_or_missing_prelaunch_cpu"}
                        for key in comparisons}
+    cache_gate=cache_budget_evidence(arms,cache_budget,cache_strategy,parent_status=="pilot" or group_status=="pilot")
+    if comparisons and cache_gate["status"] in ("invalid","reduced_budget"):
+        comparisons={key:{"status":"unknown_invalid_or_reduced_cache_budget"} for key in comparisons}
     if unknown or unclosed or parent_status in ("in_progress", "incomplete", "failed", "cancelled") or group_status in ("in_progress", "incomplete", "failed", "cancelled"):
         # Full-run provenance matters: a fully matched subset of an
         # interrupted run is still not a complete comparative experiment.
@@ -529,6 +575,7 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
         "source_status": group_status,
         "pressure_level": pressure,
         "prelaunch_load_balance": load_balance,
+        "cache_budget_evidence": cache_gate,
         "rows": len(rows),
         "unknown_or_conflicting_arm_rows": unknown,
         "declared_pairs": declared_pairs,
@@ -563,8 +610,8 @@ def analyze(report):
     source_status = declared_status(report.get("status"))
     transitions=transition_summary(report)
     if count+transitions["rows"]>MAX_ROWS:raise ValueError("Too many raw measurements.")
-    evidence = [analyze_group(clock, rows, pairs, i, status, source_status, pressure, roster)
-                for i, (clock, rows, pairs, status, pressure, roster) in enumerate(groups, 1)]
+    evidence = [analyze_group(clock, rows, pairs, i, status, source_status, pressure, roster, budget, strategy)
+                for i, (clock, rows, pairs, status, pressure, roster,budget,strategy) in enumerate(groups, 1)]
     valid_timing = any(phase["elapsed_ms"]["samples"] for group in evidence
                        for phase in group["phases"].values())
     if not evidence:
