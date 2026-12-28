@@ -73,6 +73,15 @@ not recorded is unknown, not zero.
   target-priority data. A ratio of sampled priority observations is not the
   percentage of elapsed launch time, and absent observations do not prove
   that boost was inactive.
+- `sparse_timeline_by_arm` summarizes the optional Adobe startup samples
+  from the exact original process: valid adjacent counter intervals, CPU
+  coverage of measured readiness duration, intervals without a sampled CPU
+  increment, observed I/O increments and peak sampled memory. It rejects
+  timestamps outside readiness or not strictly increasing, skips gaps over
+  750 ms and counter resets, and never spans those gaps when computing
+  consecutive intervals. No CPU increment is not proof of waiting or its
+  cause; helper-process activity and sampling granularity are not captured.
+  Missing timelines or counters are unknown rather than zero.
 - `causal_bottleneck` deliberately stays `unknown`: aggregate process
   counters alone cannot isolate a CPU, storage, network, GPU, licensing, or
   internal wait bottleneck. CPU time may exceed wall time when several

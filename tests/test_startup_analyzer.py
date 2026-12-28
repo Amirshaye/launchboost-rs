@@ -92,6 +92,47 @@ class StartupAnalyzer(unittest.TestCase):
         self.assertEqual(result["unpaired_transition_probes"]["wall_ms"]["median"],6000)
         self.assertEqual(result["raw_rows"],4)
         self.assertNotIn("secret",json.dumps(result))
+    def test_sparse_timeline_excludes_gaps_resets_and_private_labels(self):
+        def at(ms,cpu,read,private):
+            return dict(ms=ms,process_counters=counters(cpu,read,0),
+                        private_mib=private,working_set_mib=private/2,
+                        path="C:/Users/client-secret/Photoshop.exe")
+        row=sample(0,"off",ready=3000,startup_timeline=[
+            at(0,0,0,100),at(250,0,1,120),at(500,0,3,200),
+            at(1500,0,10,250),at(1750,0,11,220),at(2000,30,12,240),
+            at(2250,10,2,260),at(2500,10,3,240)])
+        report=analyzer.analyze(dict(rows=[row]))
+        t=report["groups"][0]["sparse_timeline_by_arm"]["off"]
+        self.assertEqual(t["valid_timelines"],1)
+        self.assertEqual(t["large_gap_count"]["median"],1)
+        self.assertEqual(t["invalid_cpu_intervals"]["median"],1)
+        self.assertEqual(t["valid_cpu_intervals"]["median"],5)
+        self.assertAlmostEqual(t["observed_cpu_interval_coverage_pct"]["median"],1250/3000*100,places=5)
+        self.assertEqual(t["observed_intervals_without_cpu_increment_ms"]["median"],1000)
+        self.assertEqual(t["longest_observed_no_cpu_increment_ms"]["median"],500)
+        self.assertEqual(t["observed_cpu_increment_ms"]["median"],30)
+        self.assertEqual(t["observed_read_increment_mib"]["median"],6)
+        self.assertEqual(t["peak_sampled_private_mib"]["median"],260)
+        self.assertNotIn("client-secret",json.dumps(report))
+        self.assertEqual(report["causal_bottleneck"],"unknown")
+
+    def test_sparse_timeline_invalid_order_bounds_and_missing_counters(self):
+        def row(raw):
+            return sample(0,"off",ready=1000,startup_timeline=raw)
+        for raw in ([{"ms":250},{"ms":250}],[{"ms":250},{"ms":10}],
+                    [{"ms":0},{"ms":1001}],[{"ms":True}],[None],
+                    [{"ms":i} for i in range(481)]):
+            t=analyzer.analyze(dict(rows=[row(raw)]))["groups"][0]["sparse_timeline_by_arm"]["off"]
+            self.assertEqual(t["missing_or_invalid_timelines"],1)
+            self.assertNotIn("observed_cpu_increment_ms",t)
+        points=[dict(ms=0),dict(ms=250),dict(ms=500)]
+        t=analyzer.analyze(dict(rows=[row(points)]))["groups"][0]["sparse_timeline_by_arm"]["off"]
+        self.assertEqual(t["valid_timelines"],1)
+        self.assertEqual(t["invalid_cpu_intervals"]["median"],2)
+        self.assertIsNone(t["observed_cpu_increment_ms"]["median"])
+        self.assertIsNone(t["observed_intervals_without_cpu_increment_ms"]["median"])
+        self.assertEqual(analyzer.analyze(dict(rows=[sample(0,"off")]))["groups"][0]["sparse_timeline_by_arm"],{})
+
     def test_unknown_arm_no_data_is_not_success(self):
         report = analyzer.analyze(dict(rows=[dict(pair=0, mode="unknown", ready_ms=100)]))
         self.assertEqual(report["evidence_status"], "unknown_no_valid_timings")

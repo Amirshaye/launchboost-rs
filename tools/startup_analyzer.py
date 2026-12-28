@@ -13,6 +13,8 @@ from pathlib import Path
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ROWS = 10000
 MAX_GROUPS = 256
+MAX_TIMELINE_SAMPLES = 480
+MAX_OBSERVED_GAP_MS = 750.0
 # Bounds keep derived ratios/sums finite, including for hostile JSON input.
 MAX_MS = 3_600_000
 MAX_COUNTER = 1_000_000_000_000
@@ -31,6 +33,7 @@ DISCLAIMER = [
     "Counters cover the sampled original process, not all helpers, and may be sampled slightly after readiness.",
     "Priority sample ratios/counts describe the observed sampled class, not the percentage of launch time or CPU work boosted.",
     "Readiness, process exit and first-window timings are not interchangeable. Mixed/warm cache results are not cold-start measurements.",
+    "Sparse intervals with no observed CPU counter increase are not measured wait times; omitted gaps, helpers and counter granularity limit interpretation.",
 ]
 FOLLOW_UP = [
     "For CPU scheduling or wait attribution, record CPU Usage (Precise), thread scheduling and ready-duration evidence around the same readiness marker.",
@@ -319,6 +322,85 @@ def summarize_observations(arms):
         }
     return observations
 
+def timeline_observation(row, clock):
+    """Bounded same-original-process observations, never a causal trace."""
+    raw = row.get("startup_timeline")
+    end = number(row.get(clock), .001, MAX_MS)
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_TIMELINE_SAMPLES or end is None:
+        return None
+    samples = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        stamp = number(item.get("ms"), 0, end)
+        # Keep acquisition order: never bridge missing/invalid timestamps
+        # or reorder stale samples to make an invented interval.
+        if stamp is None or (samples and stamp <= samples[-1][0]):
+            return None
+        samples.append((stamp, counters(item, "process_counters"),
+                        number(item.get("private_mib")), number(item.get("working_set_mib"))))
+    gaps = []
+    cpu_intervals = []
+    read_deltas, write_deltas = [], []
+    zero_streak = longest = 0.0
+    for previous, current in zip(samples, samples[1:]):
+        gap = current[0] - previous[0]
+        if gap > MAX_OBSERVED_GAP_MS:
+            gaps.append(gap)
+            zero_streak = 0.0
+            continue
+        delta = delta_counters(current[1], previous[1])
+        if delta["cpu_ms"] is not None:
+            cpu_intervals.append((gap, delta["cpu_ms"]))
+            if delta["cpu_ms"] == 0:
+                zero_streak += gap
+                longest = max(longest, zero_streak)
+            else:
+                zero_streak = 0.0
+        else:
+            zero_streak = 0.0
+        if delta["read_mib"] is not None:read_deltas.append(delta["read_mib"])
+        if delta["write_mib"] is not None:write_deltas.append(delta["write_mib"])
+    observed = math.fsum(gap for gap, _ in cpu_intervals)
+    peak = lambda index: max((sample[index] for sample in samples if sample[index] is not None), default=None)
+    return {
+        "sample_count": len(samples),
+        "first_sample_ms": samples[0][0],
+        "last_sample_ms": samples[-1][0],
+        "large_gap_count": len(gaps),
+        "max_gap_ms": max((b[0]-a[0] for a,b in zip(samples,samples[1:])),default=None),
+        "valid_cpu_intervals": len(cpu_intervals),
+        "valid_read_intervals": len(read_deltas),
+        "valid_write_intervals": len(write_deltas),
+        "invalid_cpu_intervals": len(samples)-1-len(gaps)-len(cpu_intervals),
+        "observed_cpu_interval_coverage_pct": 100 * observed / end if cpu_intervals else None,
+        "observed_intervals_without_cpu_increment_ms": math.fsum(gap for gap,delta in cpu_intervals if delta==0) if cpu_intervals else None,
+        "longest_observed_no_cpu_increment_ms": longest if cpu_intervals else None,
+        "observed_cpu_increment_ms": math.fsum(delta for _,delta in cpu_intervals) if cpu_intervals else None,
+        "observed_read_increment_mib": math.fsum(read_deltas) if read_deltas else None,
+        "observed_write_increment_mib": math.fsum(write_deltas) if write_deltas else None,
+        "peak_sampled_private_mib": peak(2),
+        "peak_sampled_working_set_mib": peak(3),
+    }
+
+
+def summarize_timelines(arms, clock):
+    # Older reports have no sparse timeline. Do not invent a zero result.
+    result = {}
+    for arm, rows in arms.items():
+        if not any("startup_timeline" in row for row in rows):continue
+        samples = [timeline_observation(row, clock) for row in rows]
+        good = [sample for sample in samples if sample is not None]
+        result[arm] = {
+            "rows": len(rows),
+            "valid_timelines": len(good),
+            "missing_or_invalid_timelines": len(rows)-len(good),
+            **({name: metric([sample[name] for sample in good],len(rows))
+                for name in good[0]} if good else {}),
+        }
+    return result
+
+
 def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_status, pressure):
     arms = {}
     phases = {}
@@ -382,6 +464,7 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
         "declared_pairs": declared_pairs,
         "phases": stats,
         "observations_by_arm": summarize_observations(arms),
+        "sparse_timeline_by_arm": summarize_timelines(arms, clock),
         "comparisons": comparisons,
         "causal_bottleneck": "unknown",
     }

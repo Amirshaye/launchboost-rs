@@ -32,6 +32,8 @@ No stable release is claimed.
   Effects/Premiere responsive-window proxies remain distinct.
 - Startup Analyzer: reject impossible all-in totals, including preparation,
   and suppress paired savings if a declared comparison arm is incomplete.
+  Summarize bounded sparse original-process CPU/I/O/memory observations
+  with coverage and missed intervals, without inferring the cause of waits.
 - Local Adobe test safety: single-snapshot creative-app checks immediately
   before a test launch, strict ordinary zero-status closure, standby
   exact-process and complete-pair validation.
