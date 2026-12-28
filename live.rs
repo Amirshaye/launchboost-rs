@@ -312,7 +312,6 @@ struct Watch {
     parent: Option<(u32,Root)>,
     known: HashSet<u32>,
     next_known: HashSet<u32>,
-    known_order: Vec<u32>,
     scan_buffer:Vec<ProcessEntry>,
     roots: HashMap<u32,Root>,
     attempts:live_policy::RecentAttempts,
@@ -331,10 +330,9 @@ impl Watch {
         let parent = list.iter().find(|p|p.pid==me).and_then(|p|
             Root::capture(p.parent,account,Instant::now()).map(|r|(p.parent,r)));
         let list_capacity=list.capacity();
-        let known_order:Vec<u32> = list.iter().map(|p|p.pid).collect();
-        let known = known_order.iter().copied().collect();
+        let known = list.iter().map(|p|p.pid).collect();
         let max_active=live_policy::lease_slots(thread::available_parallelism().map_or(1,|n|n.get()));
-        Ok(Self { account,start:clock(),me,parent,known,next_known:HashSet::with_capacity(list_capacity),known_order,
+        Ok(Self { account,start:clock(),me,parent,known,next_known:HashSet::with_capacity(list_capacity),
             scan_buffer:Vec::with_capacity(list_capacity),roots:HashMap::new(),attempts:live_policy::RecentAttempts::default(),
             leases:Vec::with_capacity(max_active),max_active,render_guard:RenderGuard::default(),usage_history:UsageHistory::default(),usage_changed:false,stats:Stats{running:true,..Stats::default()} })
     }
@@ -460,11 +458,8 @@ impl Watch {
         if loaded {
             let _=self.remember(unsafe{GetShellWindow()},now);
             if let Some(list)=snapshot {
-                let changed=!live_policy::same_pid_sequence(&self.known_order,list.iter().map(|e|e.pid));
-                if changed {
-                    self.next_known.clear();
-                    self.next_known.extend(list.iter().map(|e|e.pid));
-                }
+                self.next_known.clear();
+                self.next_known.extend(list.iter().map(|e|e.pid));
                 // A brokered app may appear in an earlier snapshot before
                 // becoming visible. Check its fresh exact identity once;
                 // recheck foreground and birth before touching priority.
@@ -485,7 +480,7 @@ impl Watch {
                 }
                 // No candidate collection when Render Guard or a stale scan
                 // disallows admissions. Keep the known set current either way.
-                if changed && safe_to_boost && now.elapsed()<=Duration::from_millis(250) {
+                if safe_to_boost && now.elapsed()<=Duration::from_millis(250) {
                     let candidates=list.iter().filter(|e|
                         Some(e.pid)!=direct&&!self.known.contains(&e.pid)&&e.parent!=0&&e.parent!=self.me).map(|e|(e.pid,e.parent)).collect();
                     // Snapshot order is unspecified; resolve descendants with
@@ -498,11 +493,7 @@ impl Watch {
                         } else { false }
                     });
                 }
-                if changed{
-                    std::mem::swap(&mut self.known,&mut self.next_known);
-                    self.known_order.clear();
-                    self.known_order.extend(list.iter().map(|e|e.pid));
-                }
+                std::mem::swap(&mut self.known,&mut self.next_known);
             }
         }
         self.scan_buffer=buffer;

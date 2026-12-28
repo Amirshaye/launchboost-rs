@@ -26,14 +26,11 @@ No stable release is claimed.
 - Live monitor: direct verified fresh-foreground fallback, broader
   established-renderer hints and early probation for dedicated render/encode
   workers, reused scan buffers and 500 ms renderer
-  classification without intervening repeated name checks. Trial an exact
-  unchanged PID-sequence shortcut to avoid rebuilding membership sets,
-  first same-host matched comparison under artificial CPU load saved
-  3.34% median vs its immediate predecessor and used 30.2% less monitor CPU
-  time/sec; idle median -0.23%. First 12-triple replication reached all launch trials but the bounded
-  pressure fixture expired before resident observations completed. Fix the
-  explicit test worker lifetime for two blocks, then repeat before accepting.
-  This is synthetic CPU exit, not an Adobe speedup. Retain the
+  classification without intervening repeated name checks. The exact PID-sequence
+  shortcut experiment was reverted: its two 12-triple replications under synthetic
+  CPU contention had inconsistent resident CPU costs (44.52 vs 37.47 and 33.56 vs
+  39.04 ms/s), a severe paired tail regression, and near-zero median gain in the
+  second replication. Keep the prior complete membership update and the
   50 ms contention scan cadence. Reject missing/reset or over-delayed
   individual process CPU samples even inside two-second probation. Stop lease
   retention when the current priority cannot be queried; preserve a newer

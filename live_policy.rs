@@ -95,13 +95,6 @@ impl RecentAttempts {
     }
 }
 
-/// Avoid rebuilding the PID membership set when the complete snapshot
-/// contains the exact same ordered sequence. A reorder or any entry change
-/// falls back to the full membership comparison, not probabilistic hashing.
-pub(crate) fn same_pid_sequence(previous:&[u32],current:impl ExactSizeIterator<Item=u32>)->bool {
-    previous.len()==current.len() && previous.iter().copied().eq(current)
-}
-
 /// Visit a bounded number of generations of an unordered process snapshot.
 /// A visitor returns true when its parent is an already verified live root;
 /// false leaves the candidate available for the next pass.
@@ -198,15 +191,6 @@ mod tests {
         assert!(!h.claim(999,100,101));
         h.prune(100+FRESH_TICKS+1);
         assert!(h.claim(999,100+FRESH_TICKS+1,100+FRESH_TICKS+1));
-    }
-    #[test]
-    fn exact_snapshot_sequence_never_hides_new_or_reordered_pid(){
-        let old=[1,4,8,12];
-        assert!(same_pid_sequence(&old,old.into_iter()));
-        for next in [vec![1,4,12,8],vec![1,4,8,16],vec![1,4,8],vec![1,4,8,12,16],vec![1,4,8,8]] {
-            assert!(!same_pid_sequence(&old,next.into_iter()));
-        }
-        assert!(same_pid_sequence(&[],[].into_iter()));
     }
     #[test]
     fn resolves_child_before_parent_without_unrelated_processes() {
