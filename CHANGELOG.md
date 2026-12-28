@@ -30,6 +30,8 @@ No stable release is claimed.
   all-in and worst-case evidence, pilot savings suppression, and independent
   resident monitor overhead. Photoshop document readiness and After
   Effects/Premiere responsive-window proxies remain distinct.
+- Startup Analyzer: reject impossible all-in totals, including preparation,
+  and suppress paired savings if a declared comparison arm is incomplete.
 - Diagnostic tooling: private opt-in named memory-mode WPR helper with
   mocked lifecycle tests; same-budget Photoshop cache-strategy comparison;
   separate real open-source graphics editor hosted test. No traced timing or

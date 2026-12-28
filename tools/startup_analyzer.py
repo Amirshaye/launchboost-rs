@@ -185,6 +185,20 @@ def raw_groups(report):
     return source_kind, groups, count, discarded
 
 
+def validated_total(row, clock):
+    """Use one validator for phase statistics and paired all-in comparisons."""
+    wall = number(row.get(clock), lower=0.001, upper=MAX_MS)
+    total = number(row.get("total_ms"), lower=0.001, upper=MAX_MS)
+    if wall is None or total is None or total < wall:
+        return None
+    if "warm_ms" in row:
+        prep = number(row.get("warm_ms"), upper=MAX_MS)
+        # Allow one microsecond for serialized floating-point rounding only.
+        if prep is None or total + 0.001 < wall + prep:
+            return None
+    return total
+
+
 def phase(row, arm, clock):
     wall = number(row.get(clock), lower=0.001, upper=MAX_MS)
     final = counters(row, "process_counters")
@@ -193,10 +207,8 @@ def phase(row, arm, clock):
     if not isinstance(row.get("process_counters"), dict):
         final = {key: number(row.get(key)) for key in COUNTERS}
     initial = counters(row, "prepare_counters")
-    total = number(row.get("total_ms"), lower=0.001, upper=MAX_MS)
+    total = validated_total(row, clock)
     prep = number(row.get("prepare_ms"), upper=MAX_MS)
-    if total is not None and wall is not None and total < wall:
-        total = None
     if arm == "standby":
         # The earlier preparation is explicitly measured and is not cold
         # launch acceleration. Request delta is only from the two cumulative
@@ -247,6 +259,8 @@ def compare(left, right, left_key, right_key, declared_pairs):
                 a = number(row.get("ready_ms"), 0.001, MAX_MS)
                 b = number(row.get("prepare_ms"), 0.001, MAX_MS)
                 value = a + b if a is not None and b is not None else None
+            elif key == "total_ms":
+                value = validated_total(row, clock_kind(row))
             else:
                 value = number(row.get(key), 0.001, MAX_MS)
             if value is None:
@@ -333,6 +347,21 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
                        ("baseline","image-sections"),("coverage","image-sections")):
         if left in arms and right in arms:
             comparisons[left+"_vs_"+right+"_all_in"]=compare(arms[left],arms[right],"total_ms","total_ms",declared_pairs)
+    # A missing arm in a declared three-arm run must not leave the faster
+    # surviving subset looking like the full experiment.
+    arm_pairs = [[pair_id(row.get("pair")) for row in arm_rows]
+                 for arm_rows in arms.values()]
+    complete_arms = not comparisons or (
+        len(arm_pairs) >= 2 and all(
+            None not in ids and len(ids) == len(set(ids)) and
+            set(ids) == set(arm_pairs[0]) and
+            (declared_pairs is None or len(ids) == declared_pairs)
+            for ids in arm_pairs
+        )
+    )
+    if comparisons and not complete_arms:
+        comparisons = {key: {"status": "unknown_incomplete_or_invalid_pairs"}
+                       for key in comparisons}
     if unknown or unclosed or parent_status in ("in_progress", "incomplete", "failed", "cancelled") or group_status in ("in_progress", "incomplete", "failed", "cancelled"):
         # Full-run provenance matters: a fully matched subset of an
         # interrupted run is still not a complete comparative experiment.

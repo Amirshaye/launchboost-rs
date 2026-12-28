@@ -52,6 +52,18 @@ class StartupAnalyzer(unittest.TestCase):
             self.assertEqual(comparison["status"], "unknown_incomplete_or_invalid_pairs")
             self.assertNotIn("median_paired_saving_pct", comparison)
 
+    def test_missing_third_arm_invalidates_all_paired_claims(self):
+        rows = [sample(pair, arm, ready)
+                for pair in range(2)
+                for arm, ready in (("off", 100), ("original", 90), ("candidate", 50))
+                if not (pair == 1 and arm == "original")]
+        result = analyzer.analyze(dict(status="complete", pairs=2, rows=rows))
+        self.assertEqual(result["evidence_status"], "partial_or_invalid_measurements")
+        comparisons = result["groups"][0]["comparisons"]
+        self.assertEqual(set(comparisons), {"off_vs_original", "off_vs_candidate", "original_vs_candidate"})
+        self.assertTrue(all(v == {"status": "unknown_incomplete_or_invalid_pairs"}
+                            for v in comparisons.values()))
+
     def test_partial_run_never_claims_performance_from_valid_subset(self):
         rows = [sample(0, "off"), sample(0, "on", 100)]
         for report in (dict(status="incomplete", rows=rows),
@@ -156,6 +168,24 @@ class StartupAnalyzer(unittest.TestCase):
         comparisons = data["groups"][0]["comparisons"]
         self.assertEqual(comparisons["baseline_vs_warm"]["median_paired_saving_pct"], 10)
         self.assertEqual(comparisons["baseline_vs_warm_all_in"]["median_paired_saving_pct"], -10)
+
+    def test_impossible_cache_total_is_not_reported_as_saving(self):
+        for invalid in (
+            dict(ready_ms=90, total_ms=1, warm_ms=20),
+            dict(ready_ms=90, total_ms=95, warm_ms=20),
+            dict(ready_ms=90, total_ms=110, warm_ms=True),
+            dict(ready_ms=None, total_ms=110, warm_ms=20),
+        ):
+            rows = [
+                dict(pair=0, variant="baseline", ready_ms=100, total_ms=100),
+                dict(pair=0, variant="warm", **invalid),
+            ]
+            report = analyzer.analyze(dict(status="complete", pairs=1, rows=rows))
+            g = report["groups"][0]
+            self.assertEqual(report["evidence_status"], "partial_or_invalid_measurements")
+            self.assertIsNone(g["phases"]["warm_all_in"]["elapsed_ms"]["median"])
+            self.assertEqual(g["comparisons"]["baseline_vs_warm_all_in"],
+                             {"status": "unknown_incomplete_or_invalid_pairs"})
 
     def test_cache_strategy_arms_and_unclosed_rows(self):
         rows=[dict(pair=0,variant=k,ready_ms=r,total_ms=t,warm_ms=t-r,closed_normally=True)
