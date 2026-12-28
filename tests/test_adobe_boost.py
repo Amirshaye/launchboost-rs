@@ -52,6 +52,81 @@ class ComparisonTest(unittest.TestCase):
         self.assertFalse(bench.valid_prelaunch_arm([5,20],21))
         self.assertFalse(bench.valid_prelaunch_arm([],None))
 
+    def test_session_idle_guard_checks_wrap_and_stops_on_any_changed_tick(self):
+        for sample in ((1000,900),(10,20),(1<<32,0),(True,0),(100000,None),
+                       (24*60*60*1000+1,0)):
+            with self.assertRaises(bench.InputInterrupted):
+                bench.SessionIdleGuard(lambda:sample,60).check()
+        guard=bench.SessionIdleGuard(lambda:(100000,40000),60)
+        guard.check() # exactly 60 seconds
+        guard.sample=lambda:(101000,40000)
+        guard.check()
+        for changed in (39999,40001):
+            guard.sample=lambda:(101000,changed)
+            with self.assertRaises(bench.InputInterrupted):guard.check()
+        wrap=bench.SessionIdleGuard(lambda:(60000,0xffffffff),60)
+        wrap.check()
+        with self.assertRaises(bench.InputInterrupted):
+            bench.SessionIdleGuard(lambda:None,60).check()
+        def missing():raise OSError("no input session")
+        with self.assertRaises(bench.InputInterrupted):
+            bench.SessionIdleGuard(missing,60).check()
+
+    def test_unattended_launch_stops_before_spawn_or_preserves_editor_on_input(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        # The test runner only: no Win32 or real process launch.
+        for interrupted_at in (1,3,4,6):
+            with self.subTest(interrupted_at=interrupted_at), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp)
+                exe=root/"Photoshop.exe";exe.write_bytes(b"fixture")
+                paths={}
+                for name in ("original","candidate"):
+                    d=root/name;d.mkdir()
+                    paths[name]=d/"launchboost-gui.exe"
+                    paths[name].write_bytes(name.encode())
+                output=root/"result"
+                argv=["test","--exe",str(exe),"--original",str(paths["original"]),
+                      "--candidate",str(paths["candidate"]),"--output",str(output),
+                      "--pilot","--require-idle","60"]
+                probe=MagicMock()
+                reads=0
+                def input_sample():
+                    nonlocal reads
+                    reads+=1
+                    return (100000,99000) if reads>=interrupted_at else (100000,20000)
+                probe.input_sample.side_effect=input_sample
+                probe.prelaunch.return_value=(20,(100,200))
+                probe.system.return_value=(120,300)
+                probe.counters.return_value=dict(cpu_ms=1,read_mib=0,write_mib=0)
+                probe.memory.return_value=(10,20)
+                probe.priority.return_value=32
+                def ready(p,stem,deadline,observe):
+                    observe(p);return 42
+                probe.ready.side_effect=ready
+                child=MagicMock();child.poll.return_value=None
+                with patch.object(bench,"os",SimpleNamespace(name="nt",cpu_count=lambda:8)), \
+                     patch.object(bench.sys,"argv",argv),patch.object(bench,"Probe",return_value=probe), \
+                     patch.object(bench,"other_adobe_running",return_value=False), \
+                     patch.object(bench,"running",return_value=False), \
+                     patch.object(bench,"require_no_creative_apps"), \
+                     patch.object(bench.subprocess,"Popen",return_value=child) as spawn, \
+                     patch("sys.stderr"):
+                    with self.assertRaises(SystemExit if interrupted_at==1 else bench.InputInterrupted):
+                        bench.main()
+                self.assertEqual(spawn.call_count,int(interrupted_at>=4))
+                probe.close_owned.assert_not_called()
+                if interrupted_at==1:
+                    self.assertFalse(output.exists())
+                else:
+                    report=json.loads((output/"adobe-boost-report.json").read_text())
+                    self.assertEqual(report["status"],"incomplete")
+                    self.assertNotIn("summary",report)
+                    if interrupted_at>=4:
+                        self.assertTrue(report["rows"][0]["session_input_interrupted"])
+                        self.assertFalse(report["rows"][0]["closed_normally"])
+
     def test_application_mode_is_explicit_and_limited(self):
         self.assertEqual(bench.app_readiness(Path("AfterFX.exe"),"application-window"),"after effects")
         self.assertEqual(bench.app_readiness(Path("Adobe Premiere Pro.exe"),"application-window"),"premiere pro")

@@ -5,6 +5,10 @@
 See the [draft release notes](docs/release-notes/v0.3.1-draft.md).
 No stable release is claimed.
 
+- Local Adobe comparison: optional unattended session-input-idle gate
+  before launch, during readiness and before ordinary editor close.
+  Stop on new input; never automatically close the test editor over
+  potential user work. No input history retained.
 - Startup Analyzer: preserve an empty case or malformed declared pair count
   as incomplete evidence; reject invalid transition wall timing and suppress
   surviving percentages without losing diagnostic phase timings.

@@ -83,6 +83,43 @@ def valid_prelaunch_arm(prior,load):
     return (all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=100 for v in values)
             and max(values)-min(values)<=MAX_PRELAUNCH_SPREAD_PP)
 
+class InputInterrupted(RuntimeError):
+    """Stop the experiment without closing the editor after new user input."""
+
+
+class LastInputInfo(C.Structure):
+    _fields_ = [("cbSize", W.DWORD), ("dwTime", W.DWORD)]
+
+
+class SessionIdleGuard:
+    """Optional session-local input gate for unattended local comparisons.
+
+    Win32 input time is a wrapping DWORD and need not be monotonic. A new
+    value (including a backwards jump) ends the run. Reject implausibly old
+    samples as well as future/failed samples. No key, pointer position,
+    timestamp, user activity history or window content is recorded.
+    """
+    def __init__(self, sample, minimum_seconds):
+        self.sample=sample
+        self.minimum_ms=minimum_seconds*1000
+        self.initial=None
+
+    def check(self):
+        try:
+            now, last = self.sample()
+            if (type(now) is not int or type(last) is not int or
+                    not 0<=now<=0xffffffff or not 0<=last<=0xffffffff):
+                raise ValueError("invalid input counters")
+            elapsed=(now-last)&0xffffffff
+        except (ValueError,TypeError,OSError):
+            raise InputInterrupted("Session input-idle observation unavailable; stopped")
+        if not self.minimum_ms<=elapsed<=24*60*60*1000:
+            raise InputInterrupted("Session not verifiably idle; stopped")
+        if self.initial is not None and last!=self.initial:
+            raise InputInterrupted("New session input observed; stopped")
+        self.initial=last
+
+
 class Timeline:
     """Sparse observational samples; no paths or document titles."""
     def __init__(self,started,interval=.25,limit=480):
@@ -181,6 +218,23 @@ class Probe(Windows):
         self.u.ShowWindow.argtypes=[W.HWND,C.c_int]
         self.u.IsWindow.argtypes=[W.HWND]
         self.u.IsWindow.restype=W.BOOL
+        self.u.GetLastInputInfo.argtypes=[C.POINTER(LastInputInfo)]
+        self.u.GetLastInputInfo.restype=W.BOOL
+        self.k.GetTickCount.argtypes=[]
+        self.k.GetTickCount.restype=W.DWORD
+        self.k.ProcessIdToSessionId.argtypes=[W.DWORD,C.POINTER(W.DWORD)]
+        self.k.ProcessIdToSessionId.restype=W.BOOL
+
+    def input_sample(self):
+        # GetLastInputInfo reports only the invoking session rather than
+        # system-wide state. Refuse non-interactive service session zero.
+        session=W.DWORD()
+        if not self.k.ProcessIdToSessionId(os.getpid(),C.byref(session)) or session.value==0:
+            raise OSError("Interactive session not verified")
+        info=LastInputInfo(C.sizeof(LastInputInfo),0)
+        if not self.u.GetLastInputInfo(C.byref(info)):
+            raise OSError("Input idle observation failed")
+        return int(self.k.GetTickCount()),int(info.dwTime)
 
     def normalize_controller(self):
         # CI may start Below Normal. Normalize this dedicated benchmark
@@ -332,6 +386,8 @@ def main():
     parser.add_argument("--blocks",type=int,choices=(1,2),default=1)
     parser.add_argument("--workers",type=int,default=0,help="bounded synthetic CPU workers, 0 for ordinary idle comparison")
     parser.add_argument("--pilot",action="store_true",help="one trial per arm; no balanced performance claim")
+    parser.add_argument("--require-idle",type=int,choices=(60,120,300),
+                        help="unattended test: require this many seconds of session input idle and stop on new input")
     args=parser.parse_args()
     if os.name!="nt":parser.error("run on Windows")
     exe=args.exe.resolve(strict=True)
@@ -349,6 +405,11 @@ def main():
     if other_adobe_running() or any(running(p) for p in paths.values()):
         parser.error("Close creative editors, media encoder and LaunchBoost; existing processes are never touched")
     probe=Probe()
+    guard=SessionIdleGuard(probe.input_sample,args.require_idle) if args.require_idle else None
+    def check_idle():
+        if guard is not None:guard.check()
+    try:check_idle()
+    except InputInterrupted as exc:parser.error(str(exc))
     probe.normalize_controller()
     args.output.mkdir(parents=True,exist_ok=False)
     report_file=args.output/"adobe-boost-report.json"
@@ -359,12 +420,14 @@ def main():
                 readiness=args.readiness,application=expected,
                 exe_sha256=sha256_file(exe),gui_sha256=hashes,workers=args.workers,pairs=len(orders),
                 status="in_progress",pilot=args.pilot,rows=[],comparison_arms=MODES,
+                session_idle_guard_seconds=args.require_idle,
                 pressure_protocol="dashboard settled before pressure begins in every arm; fresh workers each trial; 750 ms observed pre-launch load",
                 timeline_scope="sparse counters on exact original process; not whole-app CPU or physical SSD traffic")
     try:
         for pair,order in enumerate(orders):
             loads=[]
             for mode in order:
+                check_idle()
                 if other_adobe_running() or any(running(p) for p in paths.values()):
                     raise RuntimeError("Unexpected existing application; stopping.")
                 root=args.output/f"trial-{pair}-{mode}";root.mkdir()
@@ -386,6 +449,7 @@ def main():
                     # Recheck after slow dashboard/worker setup, immediately
                     # before the timed region. The test-owned dashboard is expected.
                     require_no_creative_apps(exclude_pid=gui.pid if gui is not None else None)
+                    check_idle()
                     row=dict(pair=pair,mode=mode,workers=args.workers,readiness_event=args.readiness,
                              prelaunch_system_cpu_pct=prelaunch_cpu,closed_normally=False)
                     report["rows"].append(row)
@@ -393,6 +457,7 @@ def main():
                     timeline=Timeline(start);priority=[]
                     row["startup_timeline"]=timeline.rows
                     def observe(target):
+                        check_idle()
                         now=time.perf_counter()
                         priority.append(probe.priority(target))
                         timeline.record(now,probe,target)
@@ -403,11 +468,14 @@ def main():
                         try:
                             if document:hwnd=probe.ready(p,image.stem,time.monotonic()+120,observe)
                             else:hwnd=probe.ready_proxy(p,expected,time.monotonic()+120,observe)
+                        except InputInterrupted:
+                            raise
                         except (TimeoutError,RuntimeError):
                             try:row["readiness_failure"]=probe.failure_snapshot(p,image.stem if document else expected,document)
                             except (OSError,RuntimeError):row["readiness_failure"]=None
                             raise
                         ready=(time.perf_counter()-start)*1000
+                        check_idle()
                         row["ready_ms"]=ready
                         system_after=probe.system()
                         if any(w.poll() is not None for w in workers):
@@ -429,16 +497,23 @@ def main():
                         # failed trial to a complete comparison.
                         report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                         if p.poll() is not None:raise RuntimeError("Adobe exited before ordinary close; trial not complete.")
+                        # Retain the synthetic editor if new session input was
+                        # observed, so we never close over potential user work.
+                        check_idle()
                         if document:probe.close_owned(p,image.stem)
                         else:probe.close_proxy(p,hwnd,expected)
                         if p.poll() is None:raise RuntimeError("Owned Adobe application remains open.")
                         row["closed_normally"]=True
+                    except InputInterrupted:
+                        row["session_input_interrupted"]=True
+                        raise
                     finally:
                         report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
                 print(json.dumps({k:v for k,v in row.items() if k!="startup_timeline"}),flush=True)
                 time.sleep(1)
         if any(sha256_file(paths[k])!=hashes[k] for k in paths) or sha256_file(exe)!=report["exe_sha256"]:
             raise RuntimeError("An executable changed during measurement")
+        check_idle()
         report["prelaunch_load_balance"]=prelaunch_balance(report["rows"])
         if not args.pilot:
             report["summary"]=comparison_summary(report["rows"],len(orders))
