@@ -63,7 +63,9 @@ No stable release is claimed.
 - Startup Analyzer: reject impossible all-in totals, including preparation,
   and suppress paired savings if a declared comparison arm is incomplete. All six benchmark
   producers declare fixed expected arm rosters; missing entire arms or invalid
-  pair indices now suppress surviving comparisons as well.
+  pair indices now suppress surviving comparisons as well. Malformed raw
+  rows, discarded blocks, invalid transition probes or explicitly invalid
+  run status cannot expose paired savings from a favorable surviving subset.
   Summarize bounded sparse original-process CPU/I/O/memory observations
   with coverage and missed intervals, without inferring the cause of waits.
 - Local Adobe test safety: single-snapshot creative-app and render-worker checks immediately

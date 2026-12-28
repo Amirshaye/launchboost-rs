@@ -119,6 +119,26 @@ class StartupAnalyzer(unittest.TestCase):
             comparison = result["groups"][0]["comparisons"]["off_vs_on"]
             self.assertNotIn("median_paired_saving_pct", comparison)
 
+    def test_malformed_records_never_leave_successful_subset_savings(self):
+        rows = [sample(0, "off", 100), sample(0, "on", 50)]
+        for report in (
+            dict(status="complete", pairs=1, rows=rows+[None]),
+            dict(status="complete", results=[dict(pairs=1, rows=rows), "broken"]),
+            dict(status="complete", pairs=1, rows=rows, transition_probes=[{"kind":"bad"}]),
+            dict(status="private-invalid", pairs=1, rows=rows),
+            dict(status="complete", results=[dict(status=None,pairs=1,rows=rows)]),
+        ):
+            result = analyzer.analyze(report)
+            self.assertEqual(result["evidence_status"], "partial_or_invalid_measurements")
+            comparison = result["groups"][0]["comparisons"]["off_vs_on"]
+            self.assertEqual(comparison, {"status":"unknown_incomplete_or_unclassified_source"})
+            self.assertNotIn("private-invalid", json.dumps(result))
+            self.assertEqual(result["groups"][0]["phases"]["off"]["elapsed_ms"]["samples"],1)
+        legacy = analyzer.analyze(dict(pairs=1, rows=rows))
+        self.assertEqual(legacy["groups"][0]["comparisons"]["off_vs_on"]["median_paired_saving_pct"], 50)
+        pilot = analyzer.analyze(dict(status="pilot",rows=rows+[None]))
+        self.assertEqual(pilot["groups"][0]["comparisons"]["off_vs_on"],{"status":"diagnostic_pilot_only"})
+
     def test_pilot_never_claims_paired_savings(self):
         r=analyzer.analyze(dict(status="pilot",rows=[sample(0,"off"),sample(0,"candidate",50)]))
         self.assertEqual(r["evidence_status"],"diagnostic_pilot_only")

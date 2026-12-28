@@ -153,8 +153,13 @@ def containers(report):
     return "flat", [report]
 
 
-def declared_status(value):
-    return value if value in ("complete", "pilot", "in_progress", "incomplete", "failed", "cancelled") else "not_declared"
+def declared_status(source):
+    # Legacy reports may omit status. An explicit unrecognized value is
+    # not equivalent to omission and must never authorize a comparison.
+    if "status" not in source:
+        return "not_declared"
+    value = source["status"]
+    return value if value in ("complete", "pilot", "in_progress", "incomplete", "failed", "cancelled") else "invalid"
 
 
 def declared_roster(source):
@@ -218,7 +223,7 @@ def raw_groups(report):
                 raise ValueError("Too many measurement groups.")
         for (clock, _), partition in partitions.items():
             declared_pairs = pair_id(block.get("pairs"))
-            groups.append((clock, partition, declared_pairs, declared_status(block.get("status")),
+            groups.append((clock, partition, declared_pairs, declared_status(block),
                            pressure_label(partition[0], block, report), group_roster(block, report),
                            block.get("requested_budget_mib",report.get("requested_budget_mib")),
                            block.get("strategy",report.get("strategy"))))
@@ -559,7 +564,7 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
     cache_gate=cache_budget_evidence(arms,cache_budget,cache_strategy,parent_status=="pilot" or group_status=="pilot")
     if comparisons and cache_gate["status"] in ("invalid","reduced_budget"):
         comparisons={key:{"status":"unknown_invalid_or_reduced_cache_budget"} for key in comparisons}
-    if unknown or unclosed or parent_status in ("in_progress", "incomplete", "failed", "cancelled") or group_status in ("in_progress", "incomplete", "failed", "cancelled"):
+    if unknown or unclosed or parent_status in ("in_progress", "incomplete", "failed", "cancelled", "invalid") or group_status in ("in_progress", "incomplete", "failed", "cancelled", "invalid"):
         # Full-run provenance matters: a fully matched subset of an
         # interrupted run is still not a complete comparative experiment.
         comparisons = {key: {"status": "unknown_incomplete_or_unclassified_source"}
@@ -607,11 +612,21 @@ def analyze(report):
     if not isinstance(report, dict):
         raise ValueError("Expected a JSON report object.")
     source_kind, groups, count, discarded = raw_groups(report)
-    source_status = declared_status(report.get("status"))
+    source_status = declared_status(report)
     transitions=transition_summary(report)
     if count+transitions["rows"]>MAX_ROWS:raise ValueError("Too many raw measurements.")
     evidence = [analyze_group(clock, rows, pairs, i, status, source_status, pressure, roster, budget, strategy)
                 for i, (clock, rows, pairs, status, pressure, roster,budget,strategy) in enumerate(groups, 1)]
+    # A discarded raw row or block may be a failed or omitted trial.
+    # Do not advertise favorable paired percentages from the surviving
+    # subset even when its declared pair counts happen to match.
+    if discarded or transitions["invalid"]:
+        for group in evidence:
+            group["comparisons"] = {
+                key: value if value["status"] == "diagnostic_pilot_only"
+                else {"status": "unknown_incomplete_or_unclassified_source"}
+                for key, value in group["comparisons"].items()
+            }
     valid_timing = any(phase["elapsed_ms"]["samples"] for group in evidence
                        for phase in group["phases"].values())
     if not evidence:
@@ -620,9 +635,9 @@ def analyze(report):
         evidence_status = "unknown_no_valid_timings"
     elif source_status=="pilot":
         evidence_status="diagnostic_pilot_only"
-    elif source_status in ("in_progress", "incomplete", "failed", "cancelled") or discarded or transitions["invalid"] or any(
+    elif source_status in ("in_progress", "incomplete", "failed", "cancelled", "invalid") or discarded or transitions["invalid"] or any(
             group["unknown_or_conflicting_arm_rows"] or group["arm_roster_status"] == "missing_or_invalid" or group["source_status"] in
-            ("in_progress", "incomplete", "failed", "cancelled") or
+            ("in_progress", "incomplete", "failed", "cancelled", "invalid") or
             any(phase["elapsed_ms"]["missing_or_invalid"] for phase in group["phases"].values()) or
             any(value["status"] != "descriptive_only" for value in group["comparisons"].values())
             for group in evidence):
