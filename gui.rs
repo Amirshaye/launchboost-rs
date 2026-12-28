@@ -1782,6 +1782,37 @@ mod win {
                 }
                 if standby.probe_owned_window(||false).map_err(|e|e.to_string())?!=WindowProbe::NotOwned{return Err("detached probe had a target".into());}
                 if !standby.tracked_list().map_err(|e|e.to_string())?.is_empty(){return Err("detached standby list not empty".into());}
+                // Simulate another normal launch after memory admission.
+                // The second exact snapshot must reuse this existing PID,
+                // never start a second fixture. All test-owned apps exit naturally.
+                let race=exe.with_file_name("standby-race.exe");
+                let race_marker=race.with_extension("done");
+                let mut external=None;
+                let mut calls=0;
+                let outcome=standby.start_cancellable(&race,policy,||{
+                    calls+=1;
+                    if calls==2 {
+                        match std::process::Command::new(&race).current_dir(root).spawn(){
+                            Ok(child)=>external=Some(child),
+                            Err(_)=>return true,
+                        }
+                    }
+                    false
+                });
+                match external{
+                    Some(mut child)=>{
+                        let existing_matches=matches!(outcome,Ok(StandbyStatus::AlreadyRunning{pid}) if pid==child.id());
+                        standby.detach_all();
+                        let exited=child.wait().map_err(|e|e.to_string())?.success();
+                        if !existing_matches||!exited||std::fs::read_to_string(&race_marker).map_err(|e|e.to_string())?.trim()!="done"{
+                            return Err("second exact preflight failed to reuse racing existing process".into());
+                        }
+                    },
+                    None if matches!(outcome,Err(StandbyError::Admission(_)))=>{
+                        std::fs::write(&race_marker,b"admission_skip").map_err(|e|e.to_string())?;
+                    },
+                    None=>return Err(format!("race fixture did not start: {outcome:?}")),
+                }
                 Ok(())
             })();
             unsafe{PostQuitMessage(if passed.is_ok(){0}else{1});}

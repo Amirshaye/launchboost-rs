@@ -149,7 +149,10 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
     secondary_fixture=fixture.with_name("standby-secondary.exe")
     secondary_marker=secondary_fixture.with_suffix(".done")
     shutil.copyfile(fixture,secondary_fixture)
-    subprocess.run([str(gui),"--self-test-standby-cache",str(standby_fixture)],check=True,timeout=40)
+    race_fixture=fixture.with_name("standby-race.exe")
+    race_marker=race_fixture.with_suffix(".done")
+    shutil.copyfile(fixture,race_fixture)
+    subprocess.run([str(gui),"--self-test-standby-cache",str(standby_fixture)],check=True,timeout=50)
     assert standby_marker.read_text().strip() in {"done","admission_skip"}
     print("Native standby/cache probe:",standby_marker.read_text().strip(),flush=True)
     if standby_marker.read_text().strip()=="done":
@@ -160,12 +163,16 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
         activation_marker.unlink()
         assert secondary_marker.read_text().strip() in {"done","admission_skip"}
         print("Native additional standby probe:",secondary_marker.read_text().strip(),flush=True)
+        assert race_marker.read_text().strip() in {"done","admission_skip"}
+        print("Native duplicate-start race:",race_marker.read_text().strip(),flush=True)
+        race_marker.unlink()
         secondary_marker.unlink()
     else:
-        assert not secondary_marker.exists(),"secondary launched despite initial admission skip"
+        assert not secondary_marker.exists() and not race_marker.exists(),"additional fixture launched despite initial admission skip"
     standby_marker.unlink()
     standby_fixture.unlink()
     secondary_fixture.unlink()
+    race_fixture.unlink()
     isolated_local=pathlib.Path(temp)/"isolated local appdata"
     isolated_local.mkdir()
     learning_env=os.environ.copy()

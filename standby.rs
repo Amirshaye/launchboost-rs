@@ -676,6 +676,16 @@ mod native {
         // Ordinary launch; no shell, injection, arguments, or hide/minimize
         // flags. Application starts visibly according to its own behavior.
         if cancelled(){return Err(StandbyError::Cancelled);}
+        // A normal user launch can race the first snapshot while memory
+        // admission is evaluated. Recheck exact path/session immediately
+        // before spawn. This narrows (but cannot eliminate) the OS race.
+        if let Some(existing) = find_existing(&exe,current_session).map_err(StandbyError::Probe)? {
+            let mut t=Tracked{executable:exe,process:Process::Existing(existing),estimate:0};
+            let state=t.status().map_err(StandbyError::Probe)?;
+            *tracked=Some(t);
+            return Ok(state);
+        }
+        if cancelled(){return Err(StandbyError::Cancelled);}
         let child = Command::new(&exe)
             .current_dir(exe.parent().expect("validated executable parent"))
             .spawn().map_err(StandbyError::Spawn)?;
