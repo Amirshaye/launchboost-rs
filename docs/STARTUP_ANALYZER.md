@@ -302,7 +302,11 @@ pressure, exact binary identity, readiness, ordinary close, and incomplete
 trials are retained. The idle and bounded synthetic-CPU-load conditions are
 separate. No user system install or app settings are touched, and no
 third-party binaries or traces are uploaded as artifacts. The workflow
-uploads only its own raw JSON timing report. The initial result is pending.
+uploads only its own raw JSON timing report. The first hosted attempt stopped
+on a publisher-checksum mismatch before extraction or execution. A
+publisher-listed mirror was downloaded independently and verified against
+the same checksum and exact 227,787,916-byte size; the second attempt
+retains these strict checks and tries only listed HTTPS mirrors.
 
 Official [Krita download](https://krita.org/en/download/) and
 [publisher checksum](https://download.kde.org/stable/krita/5.3.4.1/krita-x64-5.3.4.1.zip.sha256).

@@ -37,9 +37,29 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          curl.exe -fsSL --retry 2 --max-time 240 'https://download.kde.org/stable/krita/5.3.4.1/krita-x64-5.3.4.1.zip' -o krita.zip
-          if ($LASTEXITCODE -ne 0) { throw 'Krita download failed' }
-          if ((Get-FileHash krita.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'eda810059a120171d30d4661c7684c73a8feb72b01ad5709531cbeb6e6b84d032') { throw 'Official portable archive mismatch' }
+          # KDE's redirect delivered a mismatched archive in the first
+          # hosted run. These are publisher-listed mirrors; identical
+          # pre-verified publisher hash and exact length remain mandatory.
+          $urls = @(
+            'https://ftp.icm.edu.pl/pub/unix/kde/stable/krita/5.3.4.1/krita-x64-5.3.4.1.zip',
+            'https://ftp.gwdg.de/pub/linux/kde/stable/krita/5.3.4.1/krita-x64-5.3.4.1.zip'
+          )
+          $verified = $false
+          foreach ($url in $urls) {
+            $PSNativeCommandUseErrorActionPreference = $false
+            curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 1 --max-time 150 $url -o krita.zip
+            if ($LASTEXITCODE -eq 0 -and (Test-Path krita.zip)) {
+              $length = (Get-Item krita.zip).Length
+              $hash = (Get-FileHash krita.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+              Write-Host "Krita archive bytes=$length sha256=$hash"
+              if ($length -eq 227787916 -and $hash -eq 'eda810059a120171d30d4661c7684c73a8feb72b01ad5709531cbeb6e6b84d032') {
+                $verified = $true
+                break
+              }
+            }
+            if (Test-Path krita.zip) { Remove-Item -LiteralPath krita.zip }
+          }
+          if (-not $verified) { throw 'No publisher-identical Krita archive; no extraction or run' }
           Expand-Archive -Path krita.zip -DestinationPath krita
       - name: Synthetic PNG readiness in the real open-source editor
         shell: pwsh
