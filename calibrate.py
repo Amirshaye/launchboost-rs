@@ -51,6 +51,55 @@ def validate_preparation(data, warming):
             or (size > 0) != warming or (files > 0) != warming):
         raise CalibrationFailed("Incomplete or unexpected preparation. Check files and repeat calibration.")
 
+MAX_PRELAUNCH_SPREAD_PP = 15.0
+
+def cpu_percentage(before, after):
+    if before is None or after is None:
+        return None
+    idle, total = after[0]-before[0], after[1]-before[1]
+    if total <= 0 or idle < 0 or idle > total:
+        return None
+    return 100.0*(total-idle)/total
+
+def observed_cpu(read, sleep=time.sleep, clock=time.monotonic):
+    started=clock()
+    before=read()
+    if before is None:
+        return None
+    sleep(.75)
+    after=read()
+    elapsed=clock()-started
+    if not .75 <= elapsed <= 1.5:
+        return None
+    return cpu_percentage(before,after)
+
+def windows_prelaunch_cpu():
+    # Windows GetSystemTimes contains kernel idle time. Refuse a partial
+    # processor-group view rather than compare unrelated load estimates.
+    import ctypes as C
+    from ctypes import wintypes as W
+    try:
+        kernel=C.WinDLL("kernel32",use_last_error=True)
+        groups=kernel.GetActiveProcessorGroupCount
+        groups.argtypes=[]; groups.restype=W.WORD
+        if groups()!=1:
+            return None
+        times=kernel.GetSystemTimes
+        times.argtypes=[C.POINTER(W.FILETIME)]*3
+        times.restype=W.BOOL
+        def read():
+            idle,kernel_time,user=W.FILETIME(),W.FILETIME(),W.FILETIME()
+            if not times(C.byref(idle),C.byref(kernel_time),C.byref(user)):
+                return None
+            value=lambda t:(t.dwHighDateTime<<32)|t.dwLowDateTime
+            return value(idle),value(kernel_time)+value(user)
+        return observed_cpu(read)
+    except (AttributeError,OSError):
+        return None
+
+def requires_prelaunch_gate(mode):
+    return os.name=="nt" and mode!="manual"
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tool",required=True,type=pathlib.Path)
@@ -95,6 +144,8 @@ def main():
     orders=[False,True]*(a.pairs//2)+([False] if a.pairs%2 else [])
     rng.shuffle(orders)
     pairs=[]
+    load_gate=requires_prelaunch_gate(a.mode)
+    loads=[]
     state="failed"
     reason=None
     decision=None
@@ -108,6 +159,14 @@ def main():
                     if a.mode!="exit":
                         if read_confirmation("Confirm target is fully closed (Enter, or q to stop): ").lower()=="q":
                             raise CalibrationStopped()
+                    if load_gate:
+                        load=windows_prelaunch_cpu()
+                        prior=loads[-1]["cpu_pct"] if warming!=order else None
+                        loads.append(dict(pair=idx,arm="warm" if warming else "baseline",cpu_pct=load))
+                        if type(load) not in (int,float) or not math.isfinite(load) or not 0<=load<=100:
+                            raise CalibrationFailed("Pre-launch CPU sample unavailable; no further trial started.")
+                        if prior is not None and abs(prior-load)>MAX_PRELAUNCH_SPREAD_PP:
+                            raise CalibrationFailed("Pre-launch CPU spread exceeded 15 percentage points; incomplete pair discarded before starting its second arm.")
                     if a.mode=="manual":
                         prep=0
                         if warming:
@@ -158,6 +217,9 @@ def main():
     # Missing report or incomplete status means the CSV is not a complete run.
     summary={"status":state,"mode":a.mode,"pairs_requested":a.pairs,"pairs_completed":len(pairs),
              "timeout_ms":a.timeout_ms,"budget_mib":a.budget_mib,"warm_ms":a.warm_ms,
+             "prelaunch_cpu_gate":"observed_750ms" if load_gate else "not_observed",
+             "prelaunch_cpu_limit_pp":MAX_PRELAUNCH_SPREAD_PP if load_gate else None,
+             "prelaunch_cpu_observations":loads,
              "seed":26411,"policy_generated":state=="complete" and a.mode!="manual",
              "decision":decision if state=="complete" else None,"reason":reason}
     with (a.output/"calibration.json").open("x",encoding="utf-8") as f:

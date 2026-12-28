@@ -103,6 +103,15 @@ python .\calibrate.py --tool .\launchboost.exe --exe 'C:\Path\App.exe' --output 
 .\launchboost.exe --auto benchmarks/app/launch.policy --mode window --neighbors -- 'C:\Path\App.exe'
 ```
 
+On Windows, automatic calibration (window, responsive or exit) samples
+750 ms of whole-system CPU activity independently before each timed arm.
+An unavailable sample or more than 15 percentage points of pre-launch
+spread aborts the run before the next start. Completed pairs and the
+numeric load observations remain in the private output, but an incomplete
+run creates no policy. This does not establish equal load throughout
+startup. Manual timing and non-Windows calibration have no such gate.
+
+
 Only run the second command if calibration created `launch.policy`. A disabled policy is a valid outcome. If working from a source checkout, replace `.\launchboost.exe` with `.\target\release\launchboost.exe`. When customizing `--timeout-ms`, use the same value in both commands.
 
 For real games, use `--mode manual` and specify a consistent ready event. Human reaction and focus-switch delays are included; manual results never produce an automatic policy. For unattended calibration use `--mode exit` only with repeatable, side-effect-free commands. Close GUI applications between trials. Profiles bind executable and asset metadata, arguments, working directory, platform, timeout, resource settings and tool version; environment and hardware changes may still invalidate the result. Policies from earlier tool versions must be recalibrated. A negative result is valid. No prediction or guaranteed improvement is claimed.

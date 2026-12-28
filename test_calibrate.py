@@ -47,13 +47,74 @@ class CalibrationTests(unittest.TestCase):
             with self.assertRaises(calibrate.CalibrationStopped):
                 calibrate.read_confirmation("prompt")
 
+    def test_prelaunch_cpu_counter_math_and_delayed_samples(self):
+        for before,after,expected in (
+            ((10,20),(60,120),50.0),
+            ((10,20),(110,120),0.0),
+            ((10,20),(10,120),100.0),
+            ((10,20),(9,120),None),
+            ((10,20),(111,120),None),
+            ((10,20),(10,20),None),
+        ):
+            self.assertEqual(calibrate.cpu_percentage(before,after),expected)
+        for end,expected in ((.75,50.0),(1.6,None),(.2,None)):
+            read=iter([(0,0),(50,100)])
+            clock=iter([0,end])
+            self.assertEqual(calibrate.observed_cpu(lambda:next(read),lambda _:None,lambda:next(clock)),expected)
+
+    def test_unbalanced_windows_cli_pair_does_not_generate_policy(self):
+        for loads,expected_pairs,expected_launches in (([None],0,0),([30.0,45.0,10.0,80.0],1,3)):
+            with self.subTest(loads=loads),tempfile.TemporaryDirectory() as tmp:
+                output=pathlib.Path(tmp)/"cal"
+                argv=["calibrate.py","--tool",sys.executable,"--exe",sys.executable,"--output",str(output),"--mode","exit"]
+                def launch(command,timeout):
+                    self.assertNotIn("--train",command)
+                    warm="--warm" in command
+                    return dict(status="exited_ok",launch_ms=81 if warm else 100,total_ms=91 if warm else 100,
+                        warm_enabled=warm,warm_applied=warm,adaptive=False,warm_bytes=12 if warm else 0,
+                        budget_bytes=16 if warm else 0,warm_errors=0,warm_files=1 if warm else 0)
+                with patch.object(sys,"argv",argv),patch("builtins.input",return_value="RUN"),patch.object(calibrate,"requires_prelaunch_gate",return_value=True),patch.object(calibrate,"windows_prelaunch_cpu",side_effect=loads),patch.object(calibrate,"run_tool",side_effect=launch) as run,contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(calibrate.main(),1)
+                self.assertEqual(run.call_count,expected_launches)
+                report=json.loads((output/"calibration.json").read_text())
+                self.assertEqual(report["status"],"failed")
+                self.assertEqual(report["pairs_completed"],expected_pairs)
+                self.assertEqual(report["prelaunch_cpu_gate"],"observed_750ms")
+                self.assertEqual(len(report["prelaunch_cpu_observations"]),len(loads))
+                self.assertFalse(report["policy_generated"])
+                self.assertFalse((output/"launch.policy").exists())
+
+    def test_balanced_windows_cli_allows_only_complete_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output=pathlib.Path(tmp)/"cal"
+            argv=["calibrate.py","--tool",sys.executable,"--exe",sys.executable,"--output",str(output),"--mode","exit"]
+            def launch(command,timeout):
+                if "--train" in command:
+                    path=pathlib.Path(command[command.index("--policy")+1])
+                    path.write_text("test-only policy fixture")
+                    return dict(enabled=False)
+                warm="--warm" in command
+                return dict(status="exited_ok",launch_ms=81 if warm else 100,total_ms=91 if warm else 100,
+                    warm_enabled=warm,warm_applied=warm,adaptive=False,warm_bytes=12 if warm else 0,
+                    budget_bytes=16 if warm else 0,warm_errors=0,warm_files=1 if warm else 0)
+            with patch.object(sys,"argv",argv),patch("builtins.input",return_value="RUN"),patch.object(calibrate,"requires_prelaunch_gate",return_value=True),patch.object(calibrate,"windows_prelaunch_cpu",side_effect=[25.0,40.0]*8),patch.object(calibrate,"run_tool",side_effect=launch) as run,contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(calibrate.main(),0)
+            self.assertEqual(run.call_count,17)
+            report=json.loads((output/"calibration.json").read_text())
+            self.assertEqual(report["status"],"complete")
+            self.assertEqual(report["pairs_completed"],8)
+            self.assertEqual(len(report["prelaunch_cpu_observations"]),16)
+            self.assertTrue(report["policy_generated"])
+            self.assertFalse(report["decision"]["enabled"])
+            self.assertTrue((output/"launch.policy").exists())
+
     def test_failed_and_cancelled_runs_have_no_policy(self):
         for stop,expected,code in ((False,"failed",1),(True,"cancelled",0)):
             with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
                 output=pathlib.Path(tmp)/"cal"
                 argv=["calibrate.py","--tool",sys.executable,"--exe",sys.executable,
                       "--output",str(output),"--mode","manual" if stop else "exit"]
-                with patch.object(sys,"argv",argv), patch("builtins.input",side_effect=["RUN","q"] if stop else ["RUN"]), patch.object(calibrate,"run_tool",side_effect=calibrate.CalibrationFailed("trial failed")), contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                with patch.object(sys,"argv",argv), patch("builtins.input",side_effect=["RUN","q"] if stop else ["RUN"]), patch.object(calibrate,"requires_prelaunch_gate",return_value=False), patch.object(calibrate,"run_tool",side_effect=calibrate.CalibrationFailed("trial failed")), contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(calibrate.main(),code)
                 data=json.loads((output/"calibration.json").read_text())
                 self.assertEqual(data["status"],expected)

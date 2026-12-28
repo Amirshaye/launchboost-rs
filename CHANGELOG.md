@@ -52,6 +52,9 @@ No stable release is claimed.
 - Guided desktop calibration observes 750ms of pre-launch CPU activity outside
   timing; missing samples refuse the start and unmatched pair load (>15 percentage
   points) discards both unfinished arms, preserving prior complete pairs.
+  Windows automatic CLI calibration also observes both arms independently,
+  aborts before an unbalanced second arm, preserves completed diagnostic
+  rows and creates no policy from that incomplete run.
 - Benchmark quality: exact-target closed preflight, symmetric Adobe
   pressure setup, exact-process sparse counters, closed matched triples,
   and an explicit observed pre-launch CPU comparability gate (15 percentage
