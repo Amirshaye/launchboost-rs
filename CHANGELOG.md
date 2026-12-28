@@ -7,6 +7,8 @@ No stable release is claimed.
 
 - Adaptive policies: publish only after a fully synced staging write; refuse
   existing destinations and malformed decision flags.
+- Portable validation: retain sanitized calibration failure reason and CPU
+  observations in CI rather than hiding them behind subprocess failure.
 - Benchmarks: bound whole-system pre-intervention CPU observations, and stop
   unequal-load Adobe Boost/Smart Cache comparisons before the next intervention.
 - Smart Cache learning: retain and recheck the original tracking handle,

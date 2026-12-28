@@ -35,6 +35,53 @@ def validate_archive(z):
             assert local in names, f"unresolved portable documentation link: {name}"
     assert z.testzip() is None, "corrupt archive member"
 
+# Only the fixed synthetic calibration's bounded diagnostic counters
+# are disclosed in CI. Do not dump arbitrary subprocess output, arguments,
+# paths or exception messages from a portable package.
+CALIBRATION_REASONS={
+    "Pre-launch CPU sample unavailable; no further trial started.":"cpu_sample_unavailable",
+    "Pre-launch CPU spread exceeded 15 percentage points; incomplete pair discarded before starting its second arm.":"cpu_spread_exceeded",
+    "Application or launcher configuration changed; calibration stopped. No policy generated.":"configuration_changed",
+    "Launcher cannot verify the current configuration; use a matching portable package.":"fingerprint_unavailable",
+    "Launcher returned an invalid policy decision":"invalid_policy_decision",
+    "Launcher returned an invalid policy file":"invalid_policy_file",
+    "Policy identity or decision does not match the calibration; no policy generated.":"policy_mismatch",
+    "Could not verify or write calibration data; check the package, available space and permissions.":"write_or_verification_failed",
+    "Invalid preparation counters":"invalid_preparation_counters",
+    "Incomplete or unexpected preparation. Check files and repeat calibration.":"invalid_preparation",
+    "Launcher returned invalid readiness measurements":"invalid_measurement",
+    "Launcher did not report a result before its deadline":"launcher_timeout",
+    "Launcher returned no usable JSON result":"launcher_json_invalid",
+}
+def calibration_failure(root):
+    folder=root/"calibration smoke"
+    result={"reason":"missing_or_invalid_report","policy_present":(folder/"launch.policy").exists(),
+            "pending_present":(folder/"launch.policy.pending").exists()}
+    try:
+        with (folder/"calibration.json").open("rb") as f:raw=f.read(16385)
+        if len(raw)>16384:return result
+        data=json.loads(raw)
+        if not isinstance(data,dict):return result
+        from math import isfinite
+        reason=data.get("reason")
+        result["reason"]=CALIBRATION_REASONS.get(reason,"unclassified") if isinstance(reason,str) else "unclassified"
+        count=data.get("pairs_completed")
+        if type(count) is int and 0<=count<=8:result["pairs_completed"]=count
+        status=data.get("status")
+        if status in ("complete","failed","cancelled"):result["status"]=status
+        rows=data.get("prelaunch_cpu_observations")
+        if isinstance(rows,list) and len(rows)<=16:
+            result["prelaunch_cpu_observations"]=[]
+            for row in rows:
+                if not isinstance(row,dict):continue
+                pair,arm,value=row.get("pair"),row.get("arm"),row.get("cpu_pct")
+                if type(pair) is int and 0<=pair<8 and arm in ("baseline","warm"):
+                    result["prelaunch_cpu_observations"].append(dict(pair=pair,arm=arm,
+                        cpu_pct=round(value,3) if type(value) in (int,float) and isfinite(value) and 0<=value<=100 else None))
+    except (OSError,ValueError,TypeError):
+        pass
+    return result
+
 def main():
     archive = pathlib.Path(sys.argv[1]).resolve()
     expected = (archive.parent / "SHA256SUMS.txt").read_text(encoding="ascii").split()[0]
@@ -87,9 +134,13 @@ def main():
         historical=json.loads(run([sys.executable,"startup_analyzer.py","live-v028.json"]))
         assert historical["raw_rows"]==96 and len(historical["groups"])==6
         # Exercise the actual calibration utility with a safe, repeatable process.
-        run([sys.executable, "calibrate.py", "--tool", "launchboost.exe", "--exe", sys.executable,
-             "--output", "calibration smoke", "--mode", "exit", "--pairs", "8", "--", "-c", "pass"],
-            timeout=180, input_text="RUN\n")
+        try:
+            run([sys.executable, "calibrate.py", "--tool", "launchboost.exe", "--exe", sys.executable,
+                 "--output", "calibration smoke", "--mode", "exit", "--pairs", "8", "--", "-c", "pass"],
+                timeout=180, input_text="RUN\n")
+        except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
+            print("Portable calibration failure: "+json.dumps(calibration_failure(root),allow_nan=False),flush=True)
+            raise AssertionError("Fresh portable calibration did not complete") from None
         result = json.loads((root / "calibration smoke" / "calibration.json").read_text(encoding="utf-8"))
         assert result["status"] == "complete" and result["pairs_completed"] == 8
         assert result["configuration_gate"]=="verified_before_after" and result["policy_generated"]

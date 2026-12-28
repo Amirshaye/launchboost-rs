@@ -1,6 +1,6 @@
 import pathlib, tempfile, unittest, zipfile, struct, hashlib, json
 from package_release import package, validate_pe_x64
-from verify_portable import validate_archive
+from verify_portable import validate_archive,calibration_failure
 
 class PackagingTest(unittest.TestCase):
     def fixture(self,subsystem=3):
@@ -90,6 +90,27 @@ class PackagingTest(unittest.TestCase):
             with zipfile.ZipFile(edited) as z:
                 with self.assertRaisesRegex(AssertionError,"unresolved portable documentation link"):
                     validate_archive(z)
+
+    def test_portable_calibration_failure_diagnostics_are_bounded_and_sanitized(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=pathlib.Path(folder);child=root/"calibration smoke";child.mkdir()
+            self.assertEqual(calibration_failure(root)["reason"],"missing_or_invalid_report")
+            raw=dict(status="failed",pairs_completed=3,reason="Pre-launch CPU spread exceeded 15 percentage points; incomplete pair discarded before starting its second arm.",
+                    private_path="secret",prelaunch_cpu_observations=[dict(pair=3,arm="baseline",cpu_pct=31,private_path="secret"),dict(pair=3,arm="warm",cpu_pct=52)])
+            target=child/"calibration.json";target.write_text(json.dumps(raw))
+            result=calibration_failure(root)
+            self.assertEqual(result["reason"],"cpu_spread_exceeded")
+            self.assertEqual(result["pairs_completed"],3)
+            self.assertEqual(result["prelaunch_cpu_observations"][1]["cpu_pct"],52)
+            self.assertFalse(result["policy_present"])
+            self.assertNotIn("secret",json.dumps(result))
+            raw["reason"]="secret arbitrary error detail"
+            raw["prelaunch_cpu_observations"][1]["cpu_pct"]=float("nan")
+            target.write_text(json.dumps(raw))
+            self.assertEqual(calibration_failure(root)["reason"],"unclassified")
+            self.assertIsNone(calibration_failure(root)["prelaunch_cpu_observations"][1]["cpu_pct"])
+            target.write_bytes(b"x"*16385)
+            self.assertEqual(calibration_failure(root)["reason"],"missing_or_invalid_report")
 
     def test_reject_invalid(self):
         with self.assertRaises(ValueError): validate_pe_x64(b'not an executable')
