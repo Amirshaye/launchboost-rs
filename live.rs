@@ -129,7 +129,7 @@ fn logon(h: Handle) -> Option<(u64,u32,u32)> {
 }
 
 #[derive(Clone,Copy)]
-struct ProcessEntry { pid: u32, parent: u32, render_hint: bool }
+struct ProcessEntry { pid: u32, parent: u32, render_hint: render_policy::RenderKind }
 fn processes_into(out:&mut Vec<ProcessEntry>,classify_render:bool) -> bool {
     out.clear();
     let raw = unsafe { CreateToolhelp32Snapshot(2,0) }; // TH32CS_SNAPPROCESS
@@ -140,7 +140,7 @@ fn processes_into(out:&mut Vec<ProcessEntry>,classify_render:bool) -> bool {
     e.size = size_of::<Entry>() as u32;
     if unsafe { Process32FirstW(snapshot.0,&mut e) } == 0 { return false; }
     loop {
-        out.push(ProcessEntry{pid:e.pid,parent:e.parent,render_hint:classify_render&&render_policy::render_hint(&e.name)});
+        out.push(ProcessEntry{pid:e.pid,parent:e.parent,render_hint:if classify_render{render_policy::render_kind(&e.name)}else{render_policy::RenderKind::None}});
         if unsafe { Process32NextW(snapshot.0,&mut e) } == 0 {
             if std::io::Error::last_os_error().raw_os_error()!=Some(18){out.clear();return false;}
             break;
@@ -153,7 +153,8 @@ fn processes() -> Option<Vec<ProcessEntry>> {
     processes_into(&mut out,false).then_some(out)
 }
 
-/// Samples only exact-image-name, established, same-logon render candidates.
+/// Samples exact-image-name, same-logon render candidates; dedicated workers
+/// receive early probation while GUI editors must be established.
 /// Existing user applications remain untouched; guarding only pauses our
 /// own optional priority boosts and releases outstanding leases.
 struct RenderProbe { root: Root, cpu: u64, sampled: Instant }
@@ -175,12 +176,12 @@ impl RenderGuard {
         self.last_sample=Some(now);
         // Keep only live candidate handles. Bound the guard's handle and CPU
         // cost even on machines that have many renderer processes.
-        self.probes.retain(|pid,p|p.root.process.alive() && list.iter().any(|e|e.pid==*pid && e.render_hint));
+        self.probes.retain(|pid,p|p.root.process.alive() && list.iter().any(|e|e.pid==*pid && e.render_hint.candidate()));
         let mut working=false;
         // Beyond the bounded sample limit we cannot establish that the
         // unsampled render candidates are idle. Prefer protection.
-        let mut probation=list.iter().filter(|e|e.render_hint).count()>16;
-        for e in list.iter().filter(|e|e.render_hint).take(16) {
+        let mut probation=list.iter().filter(|e|e.render_hint.candidate()).count()>16;
+        for e in list.iter().filter(|e|e.render_hint.candidate()).take(16) {
             if let Some(probe)=self.probes.get_mut(&e.pid) {
                 let elapsed=now.saturating_duration_since(probe.sampled);
                 match cpu_time(probe.root.process.0) {
@@ -196,7 +197,9 @@ impl RenderGuard {
                     None=> { probation=true; }
                 }
             } else if let Some(root)=Root::capture(e.pid,account,now) {
-                if !current.checked_sub(root.created).is_some_and(|age|age>=render_policy::ESTABLISHED_TICKS) {continue;}
+                let age=current.checked_sub(root.created);
+                if age.is_none(){probation=true;continue;}
+                if !e.render_hint.eligible_age(age) {continue;}
                 if let Some(cpu)=cpu_time(root.process.0) {
                     self.probes.insert(e.pid,RenderProbe{root,cpu,sampled:now});
                     // Wait for one sample, rather than take CPU time from a
@@ -654,8 +657,18 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let now=Instant::now();
         let mut guard=RenderGuard::default();
-        let list=[ProcessEntry{pid:child.id(),parent:std::process::id(),render_hint:true}];
-        let clock_after_age=clock()+render_policy::ESTABLISHED_TICKS;
+        let list=[ProcessEntry{pid:child.id(),parent:std::process::id(),render_hint:render_policy::RenderKind::Editor}];
+        let current=clock();
+        guard.observe(&list,account,now,current);
+        assert!(!guard.active(now)); // fresh GUI editor is not treated as an established render
+        assert!(guard.probes.is_empty());
+        guard.clear();
+        let worker=[ProcessEntry{render_hint:render_policy::RenderKind::Worker,..list[0]}];
+        guard.observe(&worker,account,now,current);
+        assert!(guard.active(now));
+        assert!(guard.probes.contains_key(&child.id()));
+        guard.clear();
+        let clock_after_age=current+render_policy::ESTABLISHED_TICKS;
         guard.observe(&list,account,now,clock_after_age);
         assert!(guard.active(now));
         std::thread::sleep(render_policy::SAMPLE);

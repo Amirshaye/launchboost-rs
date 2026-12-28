@@ -20,7 +20,8 @@ No stable release is claimed.
   counters, preserve reserve during bounded reads, and reject
   resource-stopped calibration evidence.
 - Live monitor: direct verified fresh-foreground fallback, broader
-  established-renderer hints, reused scan buffers and 500 ms renderer
+  established-renderer hints and early probation for dedicated render/encode
+  workers, reused scan buffers and 500 ms renderer
   classification without intervening repeated name checks. Retain the
   50 ms contention scan cadence. Reject missing/reset or over-delayed
   individual process CPU samples even inside two-second probation.
