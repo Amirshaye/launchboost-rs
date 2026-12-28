@@ -9,21 +9,22 @@ use std::thread;
 pub const HELP: &str = concat!("LaunchBoost ", env!("CARGO_PKG_VERSION"), "
 Usage: launchboost [--warm] [--prepare-only] [--neighbors] [--asset PATH]...
   [--budget-mib 1..512] [--warm-ms 1..10000] [--timeout-ms 1..600000]
-  [--mode window|responsive|exit] [--cwd ABSOLUTE_DIR] [--auto POLICY | --train PAIRS --policy POLICY] -- ABSOLUTE_EXE [ARGS...]
+  [--mode window|responsive|exit] [--require-closed] [--cwd ABSOLUTE_DIR] [--auto POLICY | --train PAIRS --policy POLICY] -- ABSOLUTE_EXE [ARGS...]
 Windows window mode measures first visible top-level window of the launched PID.
 Responsive mode requires a visible, titled, ownerless responsive window stable for 200ms; still only a readiness proxy.
 Exit mode measures successful process completion (not GUI readiness).
 --prepare-only warms the cache without starting the application.
+--require-closed refuses window measurements if an exact local .exe is open or cannot be verified closed (Windows).
 --auto uses a recent matching profile; otherwise starts normally.
 --train evaluates paired CSV evidence and writes a NEW policy without launching.
 Output: one JSON object. No cache clearing, no injection, no process killing.");
 
 #[derive(Debug)]
 pub struct Config { warming: bool, prepare: bool, neighbors: bool, assets: Vec<PathBuf>,
-    budget: u64, warm_ms: u64, timeout_ms: u64, window: bool, responsive:bool, cwd: Option<PathBuf>, exe: PathBuf, args: Vec<OsString>, auto: Option<PathBuf>, train: Option<PathBuf>, policy: Option<PathBuf> }
+    budget: u64, warm_ms: u64, timeout_ms: u64, window: bool, responsive:bool, require_closed:bool, cwd: Option<PathBuf>, exe: PathBuf, args: Vec<OsString>, auto: Option<PathBuf>, train: Option<PathBuf>, policy: Option<PathBuf> }
 pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
     let mut c = Config { warming:false, prepare:false, neighbors:false, assets:vec![],
-        budget:64*MIB, warm_ms:1500, timeout_ms:60000, window:cfg!(windows), responsive:false,cwd:None, exe:PathBuf::new(), args:vec![], auto:None, train:None, policy:None };
+        budget:64*MIB, warm_ms:1500, timeout_ms:60000, window:cfg!(windows), responsive:false,require_closed:false,cwd:None, exe:PathBuf::new(), args:vec![], auto:None, train:None, policy:None };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.to_str() {
@@ -32,6 +33,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
                 c.args = it.collect(); break;
             }
             Some("--warm") => c.warming = true,
+            Some("--require-closed")=>c.require_closed=true,
             Some("--prepare-only") => { c.prepare = true; c.warming = true; }
             Some("--neighbors") => c.neighbors = true,
             Some("--cwd") => c.cwd = Some(it.next().ok_or("missing working directory")?.into()),
@@ -73,9 +75,15 @@ pub fn parse(args: Vec<OsString>) -> Result<Config,String> {
     if c.train.is_some() != c.policy.is_some() || (c.auto.is_some() && (c.warming || c.train.is_some())) || (c.train.is_some() && c.warming) {
         return Err("choose --warm, --auto POLICY, or --train PAIRS --policy POLICY; do not combine".into());
     }
+    if c.require_closed&&(!cfg!(windows)||!c.window||c.prepare||c.train.is_some()){
+        return Err("--require-closed is only for Windows window/responsive launch measurements.".into());
+    }
     Ok(c)
 }
-impl Config { pub fn is_training(&self) -> bool { self.train.is_some() } }
+impl Config {
+    pub fn is_training(&self) -> bool { self.train.is_some() }
+    pub fn with_closed_preflight(mut self)->Self{self.require_closed=true;self}
+}
 fn settings(c:&Config, files:Vec<PathBuf>) -> Result<Settings,String>{
     Ok(Settings{exe:c.exe.clone(),args:c.args.clone(),cwd:effective_cwd(c)?,
         files,budget:c.budget,warm_ms:c.warm_ms,timeout_ms:c.timeout_ms,window:c.window,responsive:c.responsive,neighbors:c.neighbors})
@@ -176,9 +184,19 @@ pub fn train(c: Config) -> Result<String,String> {
     }
     Err("training requires evidence and output policy".into())
 }
+fn ensure_closed(c:&Config)->Result<(),String>{
+    if !c.require_closed{return Ok(());}
+    if !cfg!(windows)||!c.window||c.prepare{return Err("Closed preflight requires a Windows window measurement.".into());}
+    match crate::standby::verify_closed(&c.exe){
+        Ok(true)=>Ok(()),
+        Ok(false)=>Err("Launch measurement refused: target already running. Close it normally and retry.".into()),
+        Err(_)=>Err("Launch measurement refused: could not verify the exact target is closed. No process was started.".into())
+    }
+}
 pub fn execute(c: Config) -> Result<LaunchReport,String> {
     if c.train.is_some() { return Err("training is not a launch operation".into()); }
     let all = Instant::now();
+    ensure_closed(&c)?;
     // Read a single policy snapshot. A disabled profile needs no file discovery.
     let expected = c.auto.as_deref().and_then(adaptive::enabled_fingerprint);
     let paths = if c.warming || expected.is_some() { candidates(&c.exe,&c.assets,c.neighbors) } else { vec![] };
@@ -204,6 +222,9 @@ pub fn execute(c: Config) -> Result<LaunchReport,String> {
         let mut command = Command::new(&c.exe);
         command.args(&c.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         if c.cwd.is_some() {command.current_dir(effective_cwd(&c)?);}
+        // An app may have started while optional preparation was running.
+        // Confirm again before the requested launch, without closing anything.
+        ensure_closed(&c)?;
         let started = Instant::now();
         let mut child = command.spawn().map_err(|e| format!("launch failed: {e}"))?;
         let pid = child.id();

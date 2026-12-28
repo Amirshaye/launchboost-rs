@@ -191,3 +191,13 @@ The JSON `warm_resource_stop` boolean and dashboard message distinguish
 this from file-read errors; a resource-stopped trial cannot train an adaptive
 policy. The memory limits are conservative admission checks, not guarantees
 about future application allocation. No memory cache is flushed.
+
+
+On Windows, automatic window and responsive-window calibration uses
+`--require-closed` (the guided dashboard always sets the same preflight).
+It checks the exact local fixed-drive executable using read-only process
+enumeration before preparation and immediately before spawning. A matching
+existing process in any session or unverifiable matching name refuses the
+trial; no process is closed. It does not guarantee cold OS cache or prevent
+an external race after the final check. Exit-mode command workloads and
+ordinary unrestricted launches preserve their existing behavior.

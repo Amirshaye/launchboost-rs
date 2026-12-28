@@ -924,6 +924,7 @@ mod win {
             }
         }
         let config=match request(c,path,actual_action,window_mode,profile).and_then(Request::config){Ok(v)=>v,Err(e)=>{text(c.result,&e);return;}};
+        let config=if guided&&window_mode{config.with_closed_preflight()}else{config};
         if guided {
             let current=current_calibration_identity();
             let verified=STATE.with(|s|s.borrow_mut().as_mut().unwrap().calibration.as_mut().unwrap().verify_identity(current));
@@ -1012,6 +1013,9 @@ mod win {
                 let cal=st.calibration.as_ref()?;
                 let count=std::fs::read_to_string(marker).ok()?.lines().filter(|x|*x=="done").count();
                 if count!=cal.trial_count(){return None;}
+                // Fixture writes its marker just before returning; do not
+                // race the actual process exit during closed preflight.
+                if !cal.decision().is_some()&&st.selected.as_ref().is_some_and(|p|!launchboost::standby::verify_closed(p).unwrap_or(false)){return None;}
                 Some((st.controls,cal.decision().is_some()))
             });
             if let Some((c,done))=advance{

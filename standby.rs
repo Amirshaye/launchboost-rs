@@ -172,6 +172,14 @@ impl fmt::Display for StandbyError {
 
 impl std::error::Error for StandbyError {}
 
+/// Independent benchmark preflight. Checks an exact local executable without
+/// tracking, launching, closing or modifying any process. Unknown is an error,
+/// never evidence of a closed target.
+pub fn verify_closed(executable:&Path)->Result<bool,StandbyError>{
+    #[cfg(windows)] {native::verify_closed(executable)}
+    #[cfg(not(windows))] {let _=executable;Err(StandbyError::UnsupportedPlatform)}
+}
+
 /// A per-launcher opt-in controller. Constructing it, observing it, and
 /// dropping it have no launch side effects. Keep one controller per GUI.
 #[derive(Default)]
@@ -554,6 +562,12 @@ mod native {
         Ok(None)
     }
 
+    pub(super) fn verify_closed(executable:&Path)->Result<bool,StandbyError>{
+        let exe=selected_exe(executable)?;
+        let current=session(std::process::id()).map_err(StandbyError::Probe)?;
+        find_existing(&exe,current).map(|p|p.is_none()).map_err(StandbyError::Probe)
+    }
+
     enum Process {
         Existing(Existing),
         Started(Child),
@@ -691,6 +705,7 @@ mod native {
             let existing = find_existing(&exe, current_session).unwrap().unwrap();
             assert!(!existing.other_session);
             assert!(existing.process.alive().unwrap());
+            assert!(!verify_closed(&exe).unwrap());
         }
         #[test]
         fn memory_snapshot_is_sane_without_launch() {

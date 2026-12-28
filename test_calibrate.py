@@ -24,6 +24,12 @@ class CalibrationTests(unittest.TestCase):
         with self.assertRaises(calibrate.CalibrationFailed):
             calibrate.validate_preparation(valid, False)
 
+    def test_existing_target_refusal_is_specific_without_echo(self):
+        result=subprocess.CompletedProcess(["secret"],2,"","Launch measurement refused: target already running. private")
+        with patch.object(calibrate.subprocess,"run",return_value=result):
+            with self.assertRaisesRegex(calibrate.CalibrationFailed,"^Target already running. Close it normally and retry.$"):
+                calibrate.run_tool(["secret"],1)
+
     def test_failure_does_not_echo_sensitive_arguments(self):
         result=subprocess.CompletedProcess(["secret"],1,'{"status":"timeout"}',"secret")
         with patch.object(calibrate.subprocess,"run",return_value=result):

@@ -115,10 +115,17 @@ with tempfile.TemporaryDirectory(prefix="LaunchBoost GUI test ") as temp:
     proxy=Probe()
     p=subprocess.Popen([str(fixture),"adobe-proxy",str(marker)])
     hwnd=proxy.ready_proxy(p,"after effects",time.monotonic()+10)
+    # Only the test target is open. The guarded launcher must refuse it
+    # rather than spawn another instance or close the first one.
+    duplicate_marker=pathlib.Path(temp)/"duplicate.done"
+    tool=gui.with_name("launchboost.exe")
+    blocked=subprocess.run([str(tool),"--require-closed","--mode","responsive","--",str(fixture),"adobe-proxy",str(duplicate_marker)],capture_output=True,text=True,timeout=10)
+    assert blocked.returncode==2 and blocked.stderr.startswith("Launch measurement refused: target already running."),blocked.stderr
+    assert p.poll() is None and not duplicate_marker.exists(),"guard altered or duplicated the existing target"
     close_start=time.monotonic()
     proxy.close_proxy(p,hwnd,"after effects")
     assert time.monotonic()-close_start<5,"proxy fixture should close through ordinary WM_CLOSE"
-    assert p.returncode==0 and marker.read_text()=="done"
+    assert p.returncode==0 and marker.read_text()=="done" and not duplicate_marker.exists()
     marker.unlink()
     print("Native application-window proxy fixture completed.",flush=True)
     asset=pathlib.Path(temp)/"selected cache file.bin"

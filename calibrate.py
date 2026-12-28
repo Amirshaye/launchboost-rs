@@ -25,6 +25,10 @@ def run_tool(command, timeout):
         raise CalibrationFailed("Launcher did not report a result before its deadline") from None
     except OSError:
         raise CalibrationFailed("Could not run launcher; check the executable and permissions") from None
+    if r.returncode and (r.stderr or "").startswith("Launch measurement refused: target already running."):
+        raise CalibrationFailed("Target already running. Close it normally and retry.")
+    if r.returncode and (r.stderr or "").startswith("Launch measurement refused: could not verify the exact target is closed."):
+        raise CalibrationFailed("Cannot verify target is closed; no launch attempted.")
     try:
         data=json.loads(r.stdout)
         if not isinstance(data,dict): raise ValueError()
@@ -123,6 +127,7 @@ def main():
                         results[warming]=(launch,launch+prep)
                     else:
                         flags=["--warm",*settings] if warming else []
+                        if os.name=="nt" and a.mode in ("window","responsive"):flags.append("--require-closed")
                         d=run_tool([str(tool),*base,*flags,*cmd],(a.timeout_ms+a.warm_ms)/1000+30)
                         expected="responsive_window" if a.mode=="responsive" else "first_visible_window" if a.mode=="window" else "exited_ok"
                         launch,total=d.get("launch_ms"),d.get("total_ms")

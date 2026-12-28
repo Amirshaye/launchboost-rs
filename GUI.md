@@ -49,7 +49,10 @@ window-mode readiness, a 60-second measurement deadline, and the selected execut
 The first visible window is not necessarily full application readiness. Close
 the target yourself between independent trials; the tool never kills your app.
 Compare total time, not only the launch segment. Cache preparation may be slower.
-**Start 8 pairs** starts a guided benchmark, which performs eight alternating pairs only after each explicit Next click. Close the target fully before the next trial; the tool reports the median **total** improvement and recommends normal launch when benefit is not established. Cancel never creates a profile. On completion, **Save CSV + policy** writes fresh evidence and an app-bound policy to the chosen location. Choose that policy and click **Launch profile** for the measured decision. Missing, disabled, expired or configuration-mismatched policies always fall back to normal launch. If the target or configuration changes during calibration, start over.
+**Start 8 pairs** starts a guided benchmark, which performs eight alternating pairs only after each explicit Next click. Close the target fully before the next trial. Window-mode guided trials now
+verify that the exact executable is closed before preparation and again
+before starting; an existing or unverifiable target refuses the trial
+without closing any process. The tool reports the median **total** improvement and recommends normal launch when benefit is not established. Cancel never creates a profile. On completion, **Save CSV + policy** writes fresh evidence and an app-bound policy to the chosen location. Choose that policy and click **Launch profile** for the measured decision. Missing, disabled, expired or configuration-mismatched policies always fall back to normal launch. If the target or configuration changes during calibration, start over.
 
 The chart keeps its original readiness event and marks settings changed when the current request differs. The dashed/open prepared trace and solid/filled normal trace distinguish overlapping values without relying only on color. Copy and Clear affect only the visible measurement log. The CLI remains available for advanced configuration. The glass-like surface is drawn locally without taking desktop screenshots or changing system settings.
 
