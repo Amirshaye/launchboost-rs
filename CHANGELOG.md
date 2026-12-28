@@ -2,6 +2,8 @@
 
 ## 0.3.1-rc.1 (development candidate)
 
+- Experimental adaptive scan cadence: after one second of busy-system launch inactivity and no active lease, lengthen scan interval 50→100 ms; immediately return to 50 ms on a new observed process/lease. Preserve stale-sample checks and hard lease bounds. Compare against exact predecessor before adopting.
+
 - Replace duplicate header focus shortcuts with direct Standby and Smart Cache menus. Disable them during active calibration/measurement; preserve the existing advanced Cache options menu.
 
 - Avoid renderer-name classification on the intervening 50 ms launch scans; keep classification only on the existing 500 ms guard cadence and expose the count. Skip new candidate collection when admissions are disallowed, while preserving the launch scan frequency and fail-closed behavior.

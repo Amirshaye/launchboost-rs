@@ -246,3 +246,13 @@ competing CPU load per condition. Report the exact dashboard CPU milliseconds
 per wall-second and observed memory, not application speedup. They are useful
 for detecting unnecessary monitoring work while retaining the same launch
 discovery policy.
+
+
+The experimental adaptive-cadence comparison builds the exact previous
+candidate and the changed candidate on one runner, with an additional
+1.5-second settling interval before all launch trials so the quiet cadence
+can actually be exercised. It retains a separate 10-second resident
+observation for each mode and order. The predecessor is pinned to source
+commit 67f1cdce386a6fcf48d2e470701f9b3a346b081f. Consider this an experiment;
+a scan interval increase trades detection latency for reduced monitoring
+cost. Reject it if paired launch latency regresses meaningfully.

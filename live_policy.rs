@@ -58,6 +58,17 @@ impl PressureGate {
     }
 }
 
+/// During sustained contention without a new launch or active lease,
+/// tolerate at most 100 ms between scans instead of 50 ms. Return to the
+/// faster cadence immediately on evidence of a launch, and leave the
+/// idle-system cadence unchanged. This is a bounded experimental tradeoff,
+/// not an assertion that any application will launch faster.
+pub(crate) fn scan_interval_ms(busy:bool,active:usize,quiet_for:Duration)->u64{
+    if !busy{160}
+    else if active!=0||quiet_for<Duration::from_secs(1){50}
+    else{100}
+}
+
 /// A direct foreground observation may cover a brokered app whose parent
 /// is not a recent shell root. Still require an exact new process in a
 /// complete snapshot; the Windows layer verifies birth/logon/handle again.
@@ -79,6 +90,15 @@ pub(crate) fn visit_launch_tree(mut candidates: Vec<(u32,u32)>, mut visit: impl 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scan_cadence_keeps_active_and_recent_launches_fast(){
+        let ms=Duration::from_millis;
+        assert_eq!(scan_interval_ms(false,0,ms(99999)),160);
+        assert_eq!(scan_interval_ms(true,0,ms(999)),50);
+        assert_eq!(scan_interval_ms(true,0,ms(1000)),100);
+        assert_eq!(scan_interval_ms(true,4,ms(99999)),50);
+        assert_eq!(scan_interval_ms(true,0,ms(0)),50);
+    }
     #[test]
     fn short_probation_and_early_release() {
         assert!(retain(Duration::from_secs(1), true, SAMPLE, Some(0)));

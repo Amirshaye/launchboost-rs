@@ -95,6 +95,8 @@ def main():
     parser.add_argument("--output",required=True,type=Path)
     parser.add_argument("--blocks",type=int,choices=(1,2),default=1)
     parser.add_argument("--allow-cpu-load",action="store_true")
+    parser.add_argument("--settle-before-trial-ms",type=int,choices=(0,1500),default=0,
+                        help="additional equal observation delay before every trial, to exercise a settled monitor")
     parser.add_argument("--overhead-seconds",type=int,choices=(0,5,10),default=0,
                         help="separate counterbalanced resident observation without launches")
     args=parser.parse_args()
@@ -111,7 +113,7 @@ def main():
     report=dict(method="fixed external zlib CPU workload to successful exit, not window or Adobe readiness",
                 gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=len(orders),status="in_progress",
                 pressure_state="preconditioned by separate first-loaded transition",transition_probes=[],rows=[],
-                resident_overhead=[])
+                resident_overhead=[],extra_settle_before_trial_ms=args.settle_before_trial_ms)
     probe=Probe();probe.normalize_controller()
     try:
         start=time.perf_counter()
@@ -131,6 +133,7 @@ def main():
                     for mode in order:
                         if running(paths["original"]):raise RuntimeError("Unexpected dashboard process")
                         with (nullcontext(None) if mode=="off" else dashboard(probe,paths[mode])) as gui:
+                            if args.settle_before_trial_ms:time.sleep(args.settle_before_trial_ms/1000)
                             row=trial(probe,loops,gui,workers)
                         row.update(pair=pair,mode=mode,workers=count)
                         report["rows"].append(row)

@@ -262,14 +262,14 @@ pub struct Stats {
     pub busy: bool, pub running: bool, pub render_guard: bool,
     pub foreground_boosted:u64, pub ticks: u64, pub busy_ticks: u64, pub guarded_ticks: u64,
     pub delayed_samples: u64, pub max_sample_gap_ms: u64, pub max_scan_ms: u64,
-    pub render_samples:u64,
+    pub render_samples:u64, pub quiet_scan_ticks:u64,
     pub uptime_ms: u64,
 }
 impl Stats {
     pub fn session_summary(self)->String{
-        format!("Live monitor: {} | {:.1}s observed | {} active / {} total leases ({} foreground) | {} scans | {} errors\r\n{} CPU samples, {} busy, {} render-guarded; {} renderer checks; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms — not a measured launch speedup.",
+        format!("Live monitor: {} | {:.1}s observed | {} active / {} total leases ({} foreground) | {} scans | {} errors\r\n{} CPU samples, {} busy, {} render-guarded; {} renderer checks; {} quiet cadence; {} late (>500 ms) samples\r\nMaximum sample gap {} ms | Maximum scan time {} ms — not a measured launch speedup.",
             if self.running{"running"}else{"stopped"},self.uptime_ms as f64/1000.,
-            self.active,self.boosted,self.foreground_boosted,self.scans,self.errors,self.ticks,self.busy_ticks,self.guarded_ticks,self.render_samples,
+            self.active,self.boosted,self.foreground_boosted,self.scans,self.errors,self.ticks,self.busy_ticks,self.guarded_ticks,self.render_samples,self.quiet_scan_ticks,
             self.delayed_samples,self.max_sample_gap_ms,self.max_scan_ms)
     }
 }
@@ -287,6 +287,7 @@ struct Watch {
     render_guard: RenderGuard,
     usage_history:UsageHistory,
     usage_changed:bool,
+    last_launch_activity:Instant,
     stats: Stats,
 }
 impl Watch {
@@ -301,7 +302,7 @@ impl Watch {
         let max_active=live_policy::lease_slots(thread::available_parallelism().map_or(1,|n|n.get()));
         Ok(Self { account,start:clock(),me,parent,known,next_known:HashSet::with_capacity(list_capacity),
             scan_buffer:Vec::with_capacity(list_capacity),roots:HashMap::new(),
-            leases:Vec::with_capacity(max_active),max_active,render_guard:RenderGuard::default(),usage_history:UsageHistory::default(),usage_changed:false,stats:Stats{running:true,..Stats::default()} })
+            leases:Vec::with_capacity(max_active),max_active,render_guard:RenderGuard::default(),usage_history:UsageHistory::default(),usage_changed:false,last_launch_activity:Instant::now(),stats:Stats{running:true,..Stats::default()} })
     }
     fn insert_root(&mut self, pid: u32, root: Root) {
         if self.roots.len() >= MAX_ROOTS && !self.roots.contains_key(&pid) {
@@ -369,14 +370,15 @@ impl Watch {
     }
     fn tick(&mut self, loaded:bool, learning:bool) {
         let now = Instant::now();
+        if loaded&&!self.stats.busy{self.last_launch_activity=now;}
         self.stats.busy=loaded;
         if loaded{self.stats.busy_ticks=self.stats.busy_ticks.saturating_add(1);}
         // Reuse two buffers rather than allocate a new process vector and
-        // hash table on every 50ms contention scan.
+        // hash table on each contention scan.
         let mut buffer=std::mem::take(&mut self.scan_buffer);
-        // The guard samples at 500 ms, while launch discovery must still
-        // scan every 50 ms during contention. Do not compare every image
-        // name against renderer hints on the nine intervening scans.
+        // The guard samples at 500 ms independently of launch discovery.
+        // Do not compare every image name against renderer hints on
+        // intervening scans.
         let render_due=loaded&&self.render_guard.due(now);
         let snapshot=if loaded {
             let start=Instant::now();
@@ -423,7 +425,12 @@ impl Watch {
             let _=self.remember(unsafe{GetShellWindow()},now);
             if let Some(list)=snapshot {
                 self.next_known.clear();
-                self.next_known.extend(list.iter().map(|e|e.pid));
+                let mut new_process=false;
+                for e in list{
+                    self.next_known.insert(e.pid);
+                    if !new_process&&e.parent!=0&&e.parent!=self.me&&!self.known.contains(&e.pid){new_process=true;}
+                }
+                if new_process{self.last_launch_activity=now;}
                 // Prioritize an actual newly visible foreground process, even
                 // if OS brokers rather than shell-parent ancestry launched
                 // it. Recheck foreground and birth before touching priority.
@@ -489,13 +496,14 @@ impl Monitor {
             gate.update(Duration::ZERO,Some(initial));
             let mut last_sample=Duration::ZERO;
             loop {
-                let wait=if watch.stats.busy {50} else {160};
+                let wait=live_policy::scan_interval_ms(watch.stats.busy,watch.leases.len(),watch.last_launch_activity.elapsed());
                 if !matches!(rx.recv_timeout(Duration::from_millis(wait)),Err(mpsc::RecvTimeoutError::Timeout)) {break;}
                 let sample=usage();
                 let now=start.elapsed();
                 let gap=now.saturating_sub(last_sample);
                 last_sample=now;
                 watch.stats.ticks=watch.stats.ticks.saturating_add(1);
+                if wait==100{watch.stats.quiet_scan_ticks=watch.stats.quiet_scan_ticks.saturating_add(1);}
                 watch.stats.uptime_ms=now.as_millis().min(u128::from(u64::MAX)) as u64;
                 watch.stats.max_sample_gap_ms=watch.stats.max_sample_gap_ms.max(gap.as_millis().min(u128::from(u64::MAX)) as u64);
                 if gap>Duration::from_millis(500){watch.stats.delayed_samples=watch.stats.delayed_samples.saturating_add(1);}
