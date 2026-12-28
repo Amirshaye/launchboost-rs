@@ -92,12 +92,36 @@ fn fingerprint_for_build(settings: &Settings, build_id: &str) -> io::Result<u64>
     }
     Ok(h.finish())
 }
+// Do not expose a potentially valid-looking policy before its contents are
+// fully written and synced. Publishing by a same-directory hard link is
+// atomic and cannot replace an existing destination (including a symlink).
+// Filesystems without hard links fail closed.
+fn publish_policy(path:&Path,write:impl FnOnce(&mut fs::File)->io::Result<()>)->io::Result<()>{
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new("."));
+    let stamp=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"clock unavailable"))?.as_nanos();
+    // create_new is the ownership boundary: never delete a pre-existing
+    // pending file. The temporary filename is deliberately not a policy.
+    let (temp,mut f)=(0..16).find_map(|_|{
+        let n=NEXT.fetch_add(1,Ordering::Relaxed);
+        let temp=parent.join(format!(".lb-policy-pending-{}-{stamp:x}-{n:x}",std::process::id()));
+        match fs::OpenOptions::new().create_new(true).write(true).open(&temp){
+            Ok(f)=>Some(Ok((temp,f))),
+            Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>None,
+            Err(e)=>Some(Err(e)),
+        }
+    }).unwrap_or_else(||Err(io::Error::new(io::ErrorKind::AlreadyExists,"cannot reserve policy staging file")))?;
+    let result=write(&mut f).and_then(|_|f.sync_all());
+    // Close the writing handle before linking, notably on Windows.
+    drop(f);
+    let result=result.and_then(|_|fs::hard_link(&temp,path));
+    let _=fs::remove_file(&temp);
+    result
+}
 pub fn save_policy(path:&Path, fingerprint:u64, decision:&Decision)->io::Result<()> {
     let t=now().ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"clock unavailable"))?;
-    // Never overwrite an existing user file.
-    let mut f=fs::OpenOptions::new().create_new(true).write(true).open(path)?;
-    writeln!(f,"launchboost-policy-v1\n{fingerprint:016x}\n{t}\n{}",u8::from(decision.enable))?;
-    f.sync_all()
+    publish_policy(path,|f|writeln!(f,"launchboost-policy-v1\n{fingerprint:016x}\n{t}\n{}",u8::from(decision.enable)))
 }
 fn read_policy(path:&Path)->Option<(u64,bool)> {
     let read=||->Option<(u64,bool)>{
@@ -108,7 +132,7 @@ fn read_policy(path:&Path)->Option<(u64,bool)> {
         let id=u64::from_str_radix(lines.next()?,16).ok()?;
         let t=lines.next()?.parse::<u64>().ok()?;let age=now()?.checked_sub(t)?;
         if age>MAX_AGE_SECS{return None;}
-        let enable=lines.next()?=="1";
+        let enable=match lines.next()?{"0"=>false,"1"=>true,_=>return None};
         if lines.next().is_some(){return None;}
         Some((id,enable))
     };
@@ -166,6 +190,34 @@ mod tests{
         let first=fingerprint_for_build(&settings,"build-a").unwrap();
         assert_ne!(first,fingerprint_for_build(&settings,"build-b").unwrap());
         assert_eq!(fingerprint(&settings).unwrap(),fingerprint_for_build(&settings,env!("LB_POLICY_BUILD_ID")).unwrap());
+    }
+    #[test] fn policy_publication_is_staged_and_never_replaces(){
+        let root=std::env::temp_dir().join(format!("lb-policy-staged-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let path=root.join("launch.policy");
+        let body=format!("launchboost-policy-v1\n{:016x}\n{}\n1\n",123,now().unwrap());
+        // Even a full syntactically valid enabled record must be invisible
+        // while the writer has not yet been acknowledged as successful.
+        let failure=publish_policy(&path,|f|{
+            f.write_all(body.as_bytes())?;
+            assert!(!path.exists());
+            assert!(!policy_allows(&path,123));
+            Err(io::Error::new(io::ErrorKind::Other,"simulated write failure"))
+        });
+        assert!(failure.is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(),0);
+        publish_policy(&path,|f|{
+            f.write_all(body.as_bytes())?;
+            assert!(!path.exists());
+            Ok(())
+        }).unwrap();
+        assert!(policy_allows(&path,123));
+        assert!(publish_policy(&path,|f|f.write_all(b"replacement")).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(),body);
+        assert_eq!(fs::read_dir(&root).unwrap().count(),1);
+        fs::write(&path,body.replace("\n1\n","\nunknown\n")).unwrap();
+        assert_eq!(policy_identity(&path),None);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test] fn policy_roundtrip(){let path=std::env::temp_dir().join(format!("lb-policy-{}-{}",std::process::id(),now().unwrap()));
         let d=decide(&[p(500.0,400.0);8]);save_policy(&path,123,&d).unwrap();assert!(policy_allows(&path,123));assert!(!policy_allows(&path,124));assert!(save_policy(&path,123,&d).is_err());fs::remove_file(path).unwrap();}
