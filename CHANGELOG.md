@@ -67,7 +67,9 @@ No stable release is claimed.
   trials and resident-overhead measurements against existing creative work.
 - Diagnostic tooling: private opt-in named memory-mode WPR helper with
   mocked lifecycle tests; same-budget Photoshop cache-strategy comparison;
-  separate real open-source graphics editor hosted test. No traced timing or
+  controlled Photoshop cache comparisons reject reduced effective budgets
+  and inconsistent budget-stop observations; pilots remain diagnostic.
+  Separate real open-source graphics editor hosted test. No traced timing or
   generic synthetic performance is substituted for actual Adobe readiness.
 
 ## 0.3.0 — feature preview

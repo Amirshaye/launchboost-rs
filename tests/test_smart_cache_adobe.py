@@ -7,7 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from benchmark_smart_cache_adobe import preparation,bounded_profile_hash,strategy_orders,strategy_summary,PE_STRATEGY_ARMS
 class PreparationTest(unittest.TestCase):
     def test_explicit_success_and_sanitized_counters(self):
-        row=dict(stop="Budget",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="sequential",private_path="secret")
+        row=dict(stop="Complete",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="sequential",private_path="secret")
         self.assertNotIn("private_path",preparation(row))
     def test_invalid_or_unapplied_warming_cannot_be_a_trial(self):
         row=dict(stop="Complete",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="sequential")
@@ -27,7 +27,7 @@ class PreparationTest(unittest.TestCase):
             with self.assertRaises(ValueError):bounded_profile_hash(p)
 
     def test_budget_and_matched_strategy_order(self):
-        row=dict(stop="Budget",files=3,bytes_read=512,effective_budget_bytes=32*1024*1024,elapsed_ms=2,strategy="sequential")
+        row=dict(stop="Complete",files=3,bytes_read=512,effective_budget_bytes=32*1024*1024,elapsed_ms=2,strategy="sequential")
         with self.assertRaises(ValueError):preparation(row,"sequential",16)
         self.assertEqual(preparation(row,"sequential",32)["bytes_read"],512)
         orders=strategy_orders()
@@ -44,7 +44,7 @@ class PreparationTest(unittest.TestCase):
         with self.assertRaises(ValueError):strategy_summary([*rows[:-1],{**rows[-1],"closed_normally":False}])
 
     def test_image_sections_requires_actual_section_read_evidence(self):
-        row=dict(stop="Budget",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="image-sections",section_modules=1,section_bytes=128)
+        row=dict(stop="Complete",files=3,bytes_read=512,effective_budget_bytes=1024,elapsed_ms=2,strategy="image-sections",section_modules=1,section_bytes=128)
         self.assertEqual(preparation(row,"image-sections")["section_bytes"],128)
         for changed in (dict(section_bytes=0),dict(section_modules=0),dict(section_bytes=513),dict(section_modules=4)):
             with self.assertRaises(ValueError):preparation(dict(row,**changed),"image-sections")
@@ -61,3 +61,13 @@ class PreparationTest(unittest.TestCase):
         self.assertEqual(summary[4]["baseline"],"coverage")
         with self.assertRaises(ValueError):strategy_summary(rows)
         with self.assertRaises(ValueError):strategy_summary(rows[:-1],PE_STRATEGY_ARMS)
+
+    def test_controlled_budget_refuses_reduced_admission_and_inconsistent_stop(self):
+        full=32*1024*1024
+        row=dict(stop="Deadline",files=3,bytes_read=512,effective_budget_bytes=full,elapsed_ms=2,strategy="sequential")
+        self.assertEqual(preparation(row,"sequential",32,require_full_budget=True)["bytes_read"],512)
+        reduced=dict(row,effective_budget_bytes=full//2)
+        self.assertEqual(preparation(reduced,"sequential",32)["effective_budget_bytes"],full//2)
+        with self.assertRaises(ValueError):preparation(reduced,"sequential",32,require_full_budget=True)
+        with self.assertRaises(ValueError):preparation(dict(row,stop="Budget"),"sequential",32,require_full_budget=True)
+        self.assertEqual(preparation(dict(row,stop="Budget",bytes_read=full),"sequential",32,require_full_budget=True)["bytes_read"],full)
