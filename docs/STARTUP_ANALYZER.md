@@ -292,7 +292,7 @@ remain. This is measured rejection, not an Adobe benchmark.
 
 The separate read-only `compare-krita.yml` workflow uses the official portable
 64-bit Krita 5.3.4.1 ZIP, verifies the publisher's SHA-256
-`eda810059a120171d30d4661c7684c73a8feb72b01ad5709531cbebe6e6b84d032`,
+`eda810059a120171d30d4661c7684c73a8feb72b01ad5709531cbebe6b84d032`,
 and extracts it only into the disposable Windows runner. This is a real
 graphics-editor startup, with a unique synthetic PNG title and a responsive
 window confirmed for 200 ms. It is not Photoshop, Premiere, After Effects,
@@ -302,11 +302,12 @@ pressure, exact binary identity, readiness, ordinary close, and incomplete
 trials are retained. The idle and bounded synthetic-CPU-load conditions are
 separate. No user system install or app settings are touched, and no
 third-party binaries or traces are uploaded as artifacts. The workflow
-uploads only its own raw JSON timing report. The first hosted attempt stopped
-on a publisher-checksum mismatch before extraction or execution. A
-publisher-listed mirror was downloaded independently and verified against
-the same checksum and exact 227,787,916-byte size; the second attempt
-retains these strict checks and tries only listed HTTPS mirrors.
+uploads only its own raw JSON timing report. The first two hosted attempts stopped before extraction or execution
+because the expected checksum in the workflow was mistyped. The second
+attempt's logged digest and length matched the publisher. The expected
+64-character digest was corrected by directly comparing the official
+checksum file and an independently downloaded archive; the exact size
+and publisher digest remain mandatory. Only listed HTTPS mirrors are used.
 
 Official [Krita download](https://krita.org/en/download/) and
 [publisher checksum](https://download.kde.org/stable/krita/5.3.4.1/krita-x64-5.3.4.1.zip.sha256).
