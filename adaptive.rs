@@ -76,7 +76,11 @@ pub struct Settings { pub exe: PathBuf, pub args: Vec<OsString>, pub cwd: PathBu
 /// A non-cryptographic local configuration identifier, not an authentication mechanism.
 /// Refuses to authorize warming when file identity or metadata is unavailable.
 pub fn fingerprint(settings: &Settings) -> io::Result<u64> {
+    fingerprint_for_build(settings, env!("LB_POLICY_BUILD_ID"))
+}
+fn fingerprint_for_build(settings: &Settings, build_id: &str) -> io::Result<u64> {
     let mut h=DefaultHasher::new();
+    build_id.hash(&mut h);
     env!("CARGO_PKG_VERSION").hash(&mut h);
     std::env::consts::OS.hash(&mut h);
     std::env::consts::ARCH.hash(&mut h);
@@ -155,6 +159,13 @@ mod tests{
         let result=rx.recv_timeout(std::time::Duration::from_secs(2));
         fs::remove_file(path).unwrap();
         assert_eq!(result,Ok(true));worker.join().unwrap();
+    }
+    #[test] fn policy_is_not_reused_by_same_version_different_build(){
+        let exe=std::env::current_exe().unwrap();
+        let settings=Settings{exe:exe.clone(),args:vec![],cwd:exe.parent().unwrap().into(),files:vec![exe],budget:4096,warm_ms:100,timeout_ms:5000,window:false,responsive:false,neighbors:false};
+        let first=fingerprint_for_build(&settings,"build-a").unwrap();
+        assert_ne!(first,fingerprint_for_build(&settings,"build-b").unwrap());
+        assert_eq!(fingerprint(&settings).unwrap(),fingerprint_for_build(&settings,env!("LB_POLICY_BUILD_ID")).unwrap());
     }
     #[test] fn policy_roundtrip(){let path=std::env::temp_dir().join(format!("lb-policy-{}-{}",std::process::id(),now().unwrap()));
         let d=decide(&[p(500.0,400.0);8]);save_policy(&path,123,&d).unwrap();assert!(policy_allows(&path,123));assert!(!policy_allows(&path,124));assert!(save_policy(&path,123,&d).is_err());fs::remove_file(path).unwrap();}

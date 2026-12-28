@@ -1,6 +1,6 @@
 //! Embeds standard Windows VERSIONINFO metadata into the MSVC executable.
 //! No external build dependency: uses the standard Microsoft .res file format.
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, path::PathBuf, hash::{Hash, Hasher}, collections::hash_map::DefaultHasher};
 
 fn word(out: &mut Vec<u8>, n: u16) { out.extend(n.to_le_bytes()); }
 fn dword(out: &mut Vec<u8>, n: u32) { out.extend(n.to_le_bytes()); }
@@ -116,9 +116,35 @@ fn desktop_resources(version:[u16;4])->Vec<u8>{
     add_resource(&mut out,14,1,&group);
     out
 }
+// Include the implementation revision, not just its advertised version.
+// Two release candidates with the same semver must not share learned
+// permission to warm when the implementation or build configuration differs.
+fn policy_build_id() -> u64 {
+    let mut paths = vec![PathBuf::from("Cargo.toml"), PathBuf::from("Cargo.lock")];
+    for dir in [".", "tools"] {
+        for entry in fs::read_dir(dir).expect("read source directory") {
+            let path=entry.expect("read source entry").path();
+            if path.extension().and_then(|s|s.to_str())==Some("rs") {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    let mut h=DefaultHasher::new();
+    for path in paths {
+        // Use relative paths; identical sources in two checkout directories
+        // get the same identity. This is a local hint, not a signature.
+        path.hash(&mut h);
+        fs::read(&path).expect("read policy source").hash(&mut h);
+        println!("cargo:rerun-if-changed={}",path.display());
+    }
+    for key in ["TARGET", "PROFILE", "OPT_LEVEL", "CARGO_ENCODED_RUSTFLAGS"] {
+        env::var_os(key).hash(&mut h);
+    }
+    h.finish()
+}
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rustc-env=LB_POLICY_BUILD_ID={:016x}",policy_build_id());
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") { return; }
     let v = [

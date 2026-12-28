@@ -18,7 +18,8 @@ No stable release is claimed.
   and opened module stamp, including partial-file budget exhaustion.
 - Inline adaptive/manual preparation: fail closed on missing RAM/commit
   counters, preserve reserve during bounded reads, and reject
-  resource-stopped calibration evidence.
+  resource-stopped calibration evidence. Invalidate learned profiles when the
+  source/build revision changes, even if the release-candidate version is unchanged.
 - Live monitor: direct verified fresh-foreground fallback, broader
   established-renderer hints and early probation for dedicated render/encode
   workers, reused scan buffers and 500 ms renderer
