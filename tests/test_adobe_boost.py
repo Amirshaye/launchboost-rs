@@ -81,3 +81,24 @@ class ComparisonTest(unittest.TestCase):
         finally:
             target.wait(timeout=10)
         self.assertEqual(target.returncode,0)
+
+    def test_failed_readiness_diagnostic_has_no_private_titles(self):
+        class Probe(bench.Probe):
+            def __init__(self):pass
+            def windows(self,pid):
+                self.pid=pid
+                return [(i,"Photoshop","LB_TEST.png - private path") for i in range(10)]
+            def window_shape(self,hwnd):
+                return dict(enabled=True,minimized=False,owned=False,tool=True,width=960,height=480)
+            def responsive(self,hwnd):return False
+        class Target:
+            pid=42
+            def poll(self):return None
+        probe=Probe()
+        result=probe.failure_snapshot(Target(),"lb_test",True)
+        self.assertEqual(probe.pid,42)
+        self.assertEqual(len(result["visible_windows"]),8)
+        self.assertTrue(result["visible_windows"][0]["matches_expected"])
+        self.assertTrue(result["visible_windows"][0]["tool"])
+        self.assertNotIn("private",str(result))
+        self.assertNotIn("Photoshop",str(result))

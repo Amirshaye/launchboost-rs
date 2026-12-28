@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from benchmark_adobe import Windows, png, running, sha256_file, readiness_sample
+from benchmark_adobe import Windows, png, running, sha256_file, readiness_sample, eligible_window_shape
 
 MODES=("off","original","candidate")
 NORMAL=0x20
@@ -135,18 +135,8 @@ class Probe(Windows):
         self.u.GetDlgItem.argtypes=[W.HWND,C.c_int]
         self.u.GetDlgItem.restype=W.HWND
         self.u.ShowWindow.argtypes=[W.HWND,C.c_int]
-        self.u.IsIconic.argtypes=[W.HWND]
-        self.u.IsIconic.restype=W.BOOL
         self.u.IsWindow.argtypes=[W.HWND]
         self.u.IsWindow.restype=W.BOOL
-        self.u.IsWindowEnabled.argtypes=[W.HWND]
-        self.u.IsWindowEnabled.restype=W.BOOL
-        self.u.GetWindow.argtypes=[W.HWND,W.UINT]
-        self.u.GetWindow.restype=W.HWND
-        self.u.GetWindowLongW.argtypes=[W.HWND,C.c_int]
-        self.u.GetWindowLongW.restype=C.c_long
-        self.u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)]
-        self.u.GetWindowRect.restype=W.BOOL
 
     def normalize_controller(self):
         # CI may start Below Normal. Normalize this dedicated benchmark
@@ -177,12 +167,21 @@ class Probe(Windows):
         result=[]
         for hwnd,cls,title in self.windows(p.pid):
             if not proxy_window_title(title,cls,expected):continue
-            if (self.u.IsIconic(hwnd) or self.u.GetWindow(hwnd,4)
-                or self.u.GetWindowLongW(hwnd,-20)&0x80
-                or not self.u.IsWindowEnabled(hwnd)):continue
-            r=W.RECT()
-            if not self.u.GetWindowRect(hwnd,C.byref(r)) or r.right-r.left<320 or r.bottom-r.top<200:continue
+            if not eligible_window_shape(self.window_shape(hwnd)):continue
             if self.responsive(hwnd):result.append(hwnd)
+        return result
+
+    def failure_snapshot(self,p,expected,document):
+        # Capture only after a failed readiness measurement, not in successful
+        # timing samples. Never retain captions, classes, filenames or handles.
+        result=dict(exit_code=p.poll(),visible_windows=[])
+        if result["exit_code"] is not None:return result
+        for hwnd,cls,title in self.windows(p.pid)[:8]:
+            shape=self.window_shape(hwnd)
+            shape.update(matches_expected=(cls=="Photoshop" and expected.casefold() in title.casefold()
+                                          if document else proxy_window_title(title,cls,expected)),
+                         responsive=self.responsive(hwnd))
+            result["visible_windows"].append(shape)
         return result
 
     def ready_proxy(self,p,expected,deadline,observe=None):
@@ -348,8 +347,13 @@ def main():
                         p=subprocess.Popen([str(exe),str(image.resolve())] if document else [str(exe)],
                                            cwd=exe.parent,creationflags=NORMAL)
                         row["spawn_return_ms"]=(time.perf_counter()-start)*1000
-                        if document:hwnd=probe.ready(p,image.stem,time.monotonic()+120,observe)
-                        else:hwnd=probe.ready_proxy(p,expected,time.monotonic()+120,observe)
+                        try:
+                            if document:hwnd=probe.ready(p,image.stem,time.monotonic()+120,observe)
+                            else:hwnd=probe.ready_proxy(p,expected,time.monotonic()+120,observe)
+                        except (TimeoutError,RuntimeError):
+                            try:row["readiness_failure"]=probe.failure_snapshot(p,image.stem if document else expected,document)
+                            except (OSError,RuntimeError):row["readiness_failure"]=None
+                            raise
                         ready=(time.perf_counter()-start)*1000
                         row["ready_ms"]=ready
                         system_after=probe.system()

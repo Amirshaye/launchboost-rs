@@ -45,3 +45,17 @@ class AdobeBenchmark(unittest.TestCase):
             p=Path(d)/"test.png"
             adobe.png(p,(1,2,3))
             self.assertTrue(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_document_gate_refuses_noninteractive_match(self):
+        class Probe(adobe.Windows):
+            def __init__(self):self.shape=dict(enabled=True,minimized=False,owned=False,tool=False,width=1000,height=800)
+            def windows(self,_):return [(7,"Photoshop","LB_TEST.png")]
+            def window_shape(self,_):return self.shape
+            def responsive(self,_):return True
+        class Target:pid=42
+        probe=Probe()
+        self.assertEqual(probe.document_ready_window(Target(),"lb_test"),7)
+        for key,value in [("enabled",False),("minimized",True),("owned",True),("tool",True),("width",319),("height",None)]:
+            old=probe.shape[key];probe.shape[key]=value
+            self.assertIsNone(probe.document_ready_window(Target(),"lb_test"))
+            probe.shape[key]=old

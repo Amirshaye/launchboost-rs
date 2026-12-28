@@ -66,6 +66,11 @@ def unique_document_window(rows,marker):
     matches=[h for h,c,t in rows if c=="Photoshop" and marker.casefold() in t.casefold()]
     return matches[0] if len(matches)==1 else None
 
+def eligible_window_shape(shape):
+    return (shape["enabled"] and not any(shape[key] for key in ("minimized","owned","tool"))
+            and shape["width"] is not None and shape["height"] is not None
+            and shape["width"]>=320 and shape["height"]>=200)
+
 class Windows:
     def __init__(self):
         if os.name!="nt":
@@ -76,6 +81,16 @@ class Windows:
         self.proc_callback=C.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
         self.u.EnumWindows.argtypes=[self.proc_callback,W.LPARAM]
         self.u.IsWindowVisible.argtypes=[W.HWND]
+        self.u.IsIconic.argtypes=[W.HWND]
+        self.u.IsIconic.restype=W.BOOL
+        self.u.IsWindowEnabled.argtypes=[W.HWND]
+        self.u.IsWindowEnabled.restype=W.BOOL
+        self.u.GetWindow.argtypes=[W.HWND,W.UINT]
+        self.u.GetWindow.restype=W.HWND
+        self.u.GetWindowLongW.argtypes=[W.HWND,C.c_int]
+        self.u.GetWindowLongW.restype=C.c_long
+        self.u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)]
+        self.u.GetWindowRect.restype=W.BOOL
         self.u.GetWindowThreadProcessId.argtypes=[W.HWND,C.POINTER(W.DWORD)]
         self.u.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,C.c_int]
         self.u.GetWindowTextW.argtypes=[W.HWND,W.LPWSTR,C.c_int]
@@ -119,14 +134,30 @@ class Windows:
         out=C.c_size_t(0)
         return bool(self.u.SendMessageTimeoutW(hwnd,0,0,0,2,100,C.byref(out)))
 
+    def window_shape(self,hwnd):
+        """Reject tool, disabled, minimized and owned windows, even if titled."""
+        rect=W.RECT()
+        valid=bool(self.u.GetWindowRect(hwnd,C.byref(rect)))
+        return dict(enabled=bool(self.u.IsWindowEnabled(hwnd)),
+                    minimized=bool(self.u.IsIconic(hwnd)),
+                    owned=bool(self.u.GetWindow(hwnd,4)),
+                    tool=bool(self.u.GetWindowLongW(hwnd,-20)&0x80),
+                    width=rect.right-rect.left if valid else None,
+                    height=rect.bottom-rect.top if valid else None)
+
+    def document_ready_window(self,p,marker):
+        hwnd=unique_document_window(self.windows(p.pid),marker)
+        if not hwnd or not eligible_window_shape(self.window_shape(hwnd)):
+            return None
+        return hwnd if self.responsive(hwnd) else None
+
     def ready(self,p,marker,deadline,observe=None):
         stable=None
         while time.monotonic()<deadline:
             if p.poll() is not None:
                 raise RuntimeError("Original Photoshop process exited before readiness.")
             if observe is not None: observe(p)
-            found=unique_document_window(self.windows(p.pid),marker)
-            if found and not self.responsive(found):found=None
+            found=self.document_ready_window(p,marker)
             now=time.monotonic()
             stable,confirmed=readiness_sample(stable,found,now)
             if confirmed:return found
@@ -146,8 +177,8 @@ class Windows:
     def close_owned(self,p,marker):
         if p.poll() is not None:
             return
-        hwnd=unique_document_window(self.windows(p.pid),marker)
-        if not hwnd or not self.responsive(hwnd):
+        hwnd=self.document_ready_window(p,marker)
+        if not hwnd:
             raise RuntimeError("No unique responsive synthetic test document; leaving Photoshop open for inspection.")
         owner=W.DWORD()
         if p.poll() is not None:return
