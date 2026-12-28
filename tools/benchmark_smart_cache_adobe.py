@@ -122,7 +122,7 @@ def main():
     orders=strategy_orders(compare_arms) if compare_arms else [(first,"warm" if first=="baseline" else "baseline") for first in order]
     report=dict(method="Photoshop synthetic document-ready, independent closed process, mixed OS cache; no cache flush",
                 status="in_progress",strategy="matched strategies" if compare_arms else args.strategy,
-                comparison_arms=compare_arms,
+                comparison_arms=compare_arms or ("baseline","warm"),
                 requested_budget_mib=args.budget_mib,pairs=len(orders),rows=[],**hashes)
     try:
         if args.learn_profile:

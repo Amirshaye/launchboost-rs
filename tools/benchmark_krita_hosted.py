@@ -46,7 +46,7 @@ def main():
     probe=Probe();probe.normalize_controller()
     report=dict(method="real Krita synthetic PNG named-window responsive for >=200ms; not Adobe or cold cache",
                 application="Krita",exe_sha256=sha256_file(exe),gui_sha256=hashes,
-                workers=args.workers,status="in_progress",preflight=None,rows=[],pairs=0 if args.preflight_only else 6)
+                workers=args.workers,status="in_progress",preflight=None,rows=[],comparison_arms=("off","original","candidate"),pairs=0 if args.preflight_only else 6)
     report_file=output/"krita-three-arm.json"
     # Separate private runner-only configuration directory. Keep it common
     # across trials, rather than compare unrelated first-run setup states.

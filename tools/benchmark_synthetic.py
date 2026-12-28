@@ -158,7 +158,7 @@ def main():
                 gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=8,seed=args.seed,first_loaded_arm=args.first_loaded_arm,
                 comparison="resident dashboard (monitor on vs off)" if args.resident else "fresh dashboard vs no dashboard",
                 pressure_state="preconditioned by separate first-loaded probe" if args.settled else "includes first loaded trial",
-                status="in_progress",transition_probes=[],rows=[])
+                status="in_progress",transition_probes=[],rows=[],comparison_arms=("off","on"))
     try:
         # Calibrate once on this runner, then freeze the CPU workload for all
         # compared arms. The calibration is not part of the performance result.

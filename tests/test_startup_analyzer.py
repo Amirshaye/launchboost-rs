@@ -64,6 +64,51 @@ class StartupAnalyzer(unittest.TestCase):
         self.assertTrue(all(v == {"status": "unknown_incomplete_or_invalid_pairs"}
                             for v in comparisons.values()))
 
+    def test_entire_required_arm_omitted_or_mislabeled(self):
+        rows = [sample(pair, arm, ready)
+                for pair in range(2)
+                for arm, ready in (("off", 100), ("candidate", 50))]
+        for declaration in (
+            dict(comparison_arms=["off", "original", "candidate"]),
+            dict(gui_sha256={"original": "private-original", "candidate": "private-candidate"}),
+            dict(comparison_arms=["off", "candidate", "client-secret"]),
+            dict(comparison_arms=["off", "on"], gui_sha256={"original":"old","candidate":"new"}),
+        ):
+            result = analyzer.analyze(dict(status="complete",pairs=2,rows=rows,**declaration))
+            self.assertEqual(result["evidence_status"], "partial_or_invalid_measurements")
+            group = result["groups"][0]
+            self.assertEqual(group["arm_roster_status"],"missing_or_invalid")
+            self.assertEqual(group["comparisons"]["off_vs_candidate"],
+                             {"status":"unknown_incomplete_or_invalid_pairs"})
+            self.assertNotIn("client-secret",json.dumps(result))
+            self.assertNotIn("private-original",json.dumps(result))
+        complete = rows + [sample(pair,"original",80) for pair in range(2)]
+        result=analyzer.analyze(dict(status="complete",pairs=2,rows=complete,
+            comparison_arms=["off","original","candidate"]))
+        self.assertEqual(result["groups"][0]["arm_roster_status"],"complete")
+        self.assertEqual(result["groups"][0]["comparisons"]["off_vs_candidate"]["median_paired_saving_pct"],50)
+        # Exact declared index range, not just the same number of records.
+        shifted = [{**r,"pair":r["pair"]+1} for r in complete]
+        result=analyzer.analyze(dict(status="complete",pairs=2,rows=shifted,
+            comparison_arms=["off","original","candidate"]))
+        self.assertEqual(result["groups"][0]["arm_roster_status"],"missing_or_invalid")
+
+    def test_cache_required_roster_and_nested_conflict(self):
+        rows=[dict(pair=0,variant=k,ready_ms=r,total_ms=t,warm_ms=t-r)
+              for k,r,t in (("baseline",100,100),("coverage",80,120))]
+        result=analyzer.analyze(dict(status="complete",pairs=1,rows=rows,
+            comparison_arms=["baseline","coverage","image-sections"]))
+        self.assertEqual(result["groups"][0]["arm_roster_status"],"missing_or_invalid")
+        self.assertNotIn("median_paired_saving_pct",result["groups"][0]["comparisons"]["baseline_vs_coverage"])
+        rows=[sample(0,"off"),sample(0,"on")]
+        result=analyzer.analyze(dict(status="complete",comparison_arms=["off","original","candidate"],
+            results=[dict(pairs=1,comparison_arms=["off","on"],rows=rows)]))
+        self.assertEqual(result["groups"][0]["arm_roster_status"],"missing_or_invalid")
+        legacy=analyzer.analyze(dict(status="complete",pairs=1,comparison_arms=None,strategy="coverage",
+            rows=[dict(pair=0,variant="baseline",ready_ms=100,total_ms=100),
+                  dict(pair=0,variant="warm",ready_ms=90,total_ms=110,warm_ms=20)]))
+        self.assertEqual(legacy["groups"][0]["arm_roster_status"],"complete")
+
     def test_partial_run_never_claims_performance_from_valid_subset(self):
         rows = [sample(0, "off"), sample(0, "on", 100)]
         for report in (dict(status="incomplete", rows=rows),

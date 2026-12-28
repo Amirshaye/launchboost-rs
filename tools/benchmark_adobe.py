@@ -268,7 +268,7 @@ def main():
     win=Windows()
     order=["standby","normal"]*(args.pairs//2); random.Random(9246).shuffle(order)
     report=dict(method="stable responsive main document window; mixed OS cache; no added load",
-                exe_sha256=sha256_file(exe),pairs=args.pairs,
+                exe_sha256=sha256_file(exe),pairs=args.pairs,comparison_arms=("normal","standby"),
                 rows=[],status="in_progress")
     report_file=args.output/"adobe-standby-report.json"
     try:

@@ -48,7 +48,9 @@ No stable release is claimed.
   resident monitor overhead. Photoshop document readiness and After
   Effects/Premiere responsive-window proxies remain distinct.
 - Startup Analyzer: reject impossible all-in totals, including preparation,
-  and suppress paired savings if a declared comparison arm is incomplete.
+  and suppress paired savings if a declared comparison arm is incomplete. All six benchmark
+  producers declare fixed expected arm rosters; missing entire arms or invalid
+  pair indices now suppress surviving comparisons as well.
   Summarize bounded sparse original-process CPU/I/O/memory observations
   with coverage and missed intervals, without inferring the cause of waits.
 - Local Adobe test safety: single-snapshot creative-app and render-worker checks immediately

@@ -334,7 +334,7 @@ def main():
                         ", closed process before each trial, mixed OS cache; no cache flush",
                 readiness=args.readiness,application=expected,
                 exe_sha256=sha256_file(exe),gui_sha256=hashes,workers=args.workers,pairs=len(orders),
-                status="in_progress",pilot=args.pilot,rows=[],
+                status="in_progress",pilot=args.pilot,rows=[],comparison_arms=MODES,
                 pressure_protocol="dashboard settled before pressure begins in every arm; fresh workers each trial; 750 ms observed pre-launch load",
                 timeline_scope="sparse counters on exact original process; not whole-app CPU or physical SSD traffic")
     try:

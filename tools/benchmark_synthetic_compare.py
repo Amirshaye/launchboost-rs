@@ -121,7 +121,7 @@ def main():
     args.output.mkdir(parents=True,exist_ok=False)
     report_file=args.output/"synthetic-three-arm.json";orders=trial_order(args.blocks)
     report=dict(method="fixed external zlib CPU workload to successful exit, not window or Adobe readiness",
-                gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=len(orders),status="in_progress",
+                gui_sha256=hashes,logical_cpus=os.cpu_count(),pairs=len(orders),status="in_progress",comparison_arms=ARMS,
                 pressure_state="preconditioned by separate first-loaded transition",transition_probes=[],rows=[],
                 resident_overhead=[],extra_settle_before_trial_ms=args.settle_before_trial_ms,
                 worker_lifetime_seconds=pressure_worker_lifetime(args.blocks))

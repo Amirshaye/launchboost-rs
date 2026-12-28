@@ -47,6 +47,13 @@ and Windows performance traces should remain local.
   `warm_ms`.
 
 The analyzer does not treat an input's precomputed summary as raw evidence.
+New benchmark reports declare the expected comparison arms. The analyzer
+checks the entire known roster and exact zero-based pair indices in each
+group, so a report missing an entire arm cannot advertise the remaining
+matched subset as complete. Older three-arm reports containing both GUI
+identities are checked the same way; other legacy reports explicitly show
+that a roster was not declared. No identities or arbitrary arm labels are
+exported.
 It separates different timing fields, explicit workload/pressure groups and
 source blocks. Pressure can be declared on individual rows or at block/report
 level through `pressure`, `pressure_level`, `load_level`, `condition`,

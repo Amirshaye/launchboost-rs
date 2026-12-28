@@ -25,6 +25,11 @@ ARMS = {
     "warm": "warm", "sequential":"sequential", "coverage":"coverage", "image-sections":"image-sections", "off": "off", "on": "on", "candidate": "candidate",
     "original": "original", "v029": "original", "v0.2.9": "original",
 }
+ROSTERS = (
+    ("normal", "standby"), ("off", "on"), ("off", "original", "candidate"),
+    ("baseline", "warm"), ("baseline", "sequential", "coverage"),
+    ("baseline", "coverage", "image-sections"),
+)
 CONTEXT_KEYS = ("readiness_event", "case", "app", "workload", "workers", "condition", "load", "pressure", "pressure_level", "load_level", "pressure_workers")
 CLOCK_KEYS = ("ready_ms", "wall_ms", "launch_ms", "elapsed_ms")
 DISCLAIMER = [
@@ -152,6 +157,35 @@ def declared_status(value):
     return value if value in ("complete", "pilot", "in_progress", "incomplete", "failed", "cancelled") else "not_declared"
 
 
+def declared_roster(source):
+    """Fixed known arm rosters only; never export untrusted names.
+
+    None means an undisclosed legacy roster, () an invalid declaration.
+    Older three-arm tools recorded both dashboard identities, and older
+    two-arm Smart Cache reports explicitly recorded a null strategy roster.
+    """
+    identities = source.get("gui_sha256")
+    inferred = ROSTERS[2] if isinstance(identities, dict) and {"original", "candidate"} <= identities.keys() else None
+    if "comparison_arms" not in source:
+        return inferred
+    raw = source["comparison_arms"]
+    if raw is None and source.get("strategy") in ("sequential", "coverage", "image-sections"):
+        return ROSTERS[3] if inferred is None else ()
+    if (not isinstance(raw, (list, tuple)) or not 2 <= len(raw) <= 3
+            or any(type(value) is not str for value in raw)
+            or len(set(raw)) != len(raw)):
+        return ()
+    matched = next((roster for roster in ROSTERS if set(roster) == set(raw)), ())
+    return matched if inferred is None or matched == inferred else ()
+
+
+def group_roster(block, report):
+    parent, local = declared_roster(report), declared_roster(block)
+    if parent is not None and local is not None and parent != local:
+        return ()
+    return local if local is not None else parent
+
+
 def raw_groups(report):
     source_kind, blocks = containers(report)
     groups = []
@@ -185,7 +219,7 @@ def raw_groups(report):
         for (clock, _), partition in partitions.items():
             declared_pairs = pair_id(block.get("pairs"))
             groups.append((clock, partition, declared_pairs, declared_status(block.get("status")),
-                           pressure_label(partition[0], block, report)))
+                           pressure_label(partition[0], block, report), group_roster(block, report)))
     return source_kind, groups, count, discarded
 
 
@@ -423,7 +457,7 @@ def observed_prelaunch_balance(rows):
             "max_spread_pp": round(spread, 6), "limit_pp": MAX_PRELAUNCH_SPREAD_PP}
 
 
-def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_status, pressure):
+def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_status, pressure, roster):
     arms = {}
     phases = {}
     unknown = 0
@@ -463,6 +497,15 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
             for ids in arm_pairs
         )
     )
+    # Observed rows alone cannot reveal an omitted entire arm. New reports
+    # declare their fixed roster; a missing/extra arm or invalid declaration
+    # invalidates all surviving comparisons, even if those pairs match.
+    roster_status = "not_declared" if roster is None else (
+        "complete" if roster and set(arms) == set(roster) and declared_pairs is not None
+        and all(set(ids) == set(range(declared_pairs)) for ids in arm_pairs)
+        else "missing_or_invalid")
+    if roster_status == "missing_or_invalid":
+        complete_arms = False
     if comparisons and not complete_arms:
         comparisons = {key: {"status": "unknown_incomplete_or_invalid_pairs"}
                        for key in comparisons}
@@ -489,6 +532,8 @@ def analyze_group(clock, rows, declared_pairs, ordinal, group_status, parent_sta
         "rows": len(rows),
         "unknown_or_conflicting_arm_rows": unknown,
         "declared_pairs": declared_pairs,
+        "arm_roster_status": roster_status,
+        "expected_arms": list(roster) if roster else None,
         "phases": stats,
         "observations_by_arm": summarize_observations(arms),
         "sparse_timeline_by_arm": summarize_timelines(arms, clock),
@@ -518,8 +563,8 @@ def analyze(report):
     source_status = declared_status(report.get("status"))
     transitions=transition_summary(report)
     if count+transitions["rows"]>MAX_ROWS:raise ValueError("Too many raw measurements.")
-    evidence = [analyze_group(clock, rows, pairs, i, status, source_status, pressure)
-                for i, (clock, rows, pairs, status, pressure) in enumerate(groups, 1)]
+    evidence = [analyze_group(clock, rows, pairs, i, status, source_status, pressure, roster)
+                for i, (clock, rows, pairs, status, pressure, roster) in enumerate(groups, 1)]
     valid_timing = any(phase["elapsed_ms"]["samples"] for group in evidence
                        for phase in group["phases"].values())
     if not evidence:
@@ -529,7 +574,7 @@ def analyze(report):
     elif source_status=="pilot":
         evidence_status="diagnostic_pilot_only"
     elif source_status in ("in_progress", "incomplete", "failed", "cancelled") or discarded or transitions["invalid"] or any(
-            group["unknown_or_conflicting_arm_rows"] or group["source_status"] in
+            group["unknown_or_conflicting_arm_rows"] or group["arm_roster_status"] == "missing_or_invalid" or group["source_status"] in
             ("in_progress", "incomplete", "failed", "cancelled") or
             any(phase["elapsed_ms"]["missing_or_invalid"] for phase in group["phases"].values()) or
             any(value["status"] != "descriptive_only" for value in group["comparisons"].values())
