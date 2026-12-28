@@ -196,14 +196,21 @@ pub fn learn(approved_root:&Path, executable:&Path, observed:&[PathBuf])->io::Re
     Ok(profile)
 }
 fn validate_profile(profile:&Profile, approved_root:&Path)->io::Result<()> {
+    validate_profile_guarded(profile,approved_root,||None).map(|_|())
+}
+/// Allow idle/deadline cancellation while walking the bounded metadata list.
+/// All metadata still has to verify before the first module byte is read.
+fn validate_profile_guarded(profile:&Profile,approved_root:&Path,mut stop:impl FnMut()->Option<Stop>)->io::Result<Option<Stop>>{
+    if let Some(reason)=stop(){return Ok(Some(reason));}
     validate_age(profile.learned,now_secs()?)?;
     if profile.root!=authorized_root(approved_root)? {return Err(invalid("approved root changed"));}
     if profile.modules.is_empty() || profile.modules.len()>MAX_MODULES || !has_extension(profile.executable(),"exe") {return Err(invalid("invalid profile"));}
     for m in &profile.modules {
+        if let Some(reason)=stop(){return Ok(Some(reason));}
         let p=module_at(&profile.root,&m.relative)?;
         if Stamp::from_metadata(&fs::symlink_metadata(&p)?)?!=m.stamp {return Err(invalid("stale module metadata; relearn"));}
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Reuse a profile only for its originally observed executable, after
@@ -326,6 +333,7 @@ pub fn prepare_with_strategy(profile:&Profile,approved_root:&Path,requested:u64,
         // No filesystem warming or stat traversal if host isn't safe to warm.
         let Some(mut gate)=platform::Gate::acquire() else {report.stop=Stop::Busy;report.elapsed=start.elapsed();return Ok(report);};
         let budget=requested.min(MAX_BUDGET).min(gate.budget());
+        gate.require_budget(budget);
         let mut r=prepare_inner_strategy(profile,approved_root,budget,limit,start,strategy,||!cancelled()&&gate.ok())?;
         if cancelled(){r.stop=Stop::Cancelled;} Ok(r)
     }
@@ -342,8 +350,9 @@ fn prepare_inner(profile:&Profile, approved_root:&Path, budget:u64, limit:Durati
 fn prepare_inner_strategy(profile:&Profile, approved_root:&Path, budget:u64, limit:Duration, start:Instant, strategy:Strategy,mut gate:impl FnMut()->bool)->io::Result<Report> {
     let mut r=Report::new();r.budget=budget.min(MAX_BUDGET);r.strategy=strategy;
     if r.budget==0 {r.stop=Stop::NoBudget;return Ok(r);}
-    if !gate() {r.stop=Stop::Busy;r.elapsed=start.elapsed();return Ok(r);}
-    validate_profile(profile,approved_root)?;
+    if let Some(reason)=validate_profile_guarded(profile,approved_root,||{
+        if !gate(){Some(Stop::Busy)}else if start.elapsed()>=limit{Some(Stop::Deadline)}else{None}
+    })? {r.stop=reason;r.elapsed=start.elapsed();return Ok(r);}
     let mut buf=vec![0u8;READ_CHUNK]; let read_start=Instant::now();
     let sizes:Vec<u64>=profile.modules.iter().map(|m|m.stamp.len).collect();
     let total_eligible=sizes.iter().map(|&n|n.min(MAX_FILE_BYTES)).sum::<u64>();
@@ -541,7 +550,7 @@ mod platform {
         let (Some(idle),Some(total))=(current.0.checked_sub(previous.0),current.1.checked_sub(previous.1))else{return false;};
         total>0 && idle<=total && (u128::from(idle)*100>=u128::from(total)*80)
     }
-    pub(super) struct Gate { previous:(u64,u64), last:Instant, cap:u64 }
+    pub(super) struct Gate { previous:(u64,u64), last:Instant, cap:u64, required:u64 }
     impl Gate {
         pub(super) fn acquire()->Option<Self> {
             if !idle_ok(){return None;}
@@ -550,16 +559,20 @@ mod platform {
             while start.elapsed()<CPU_SAMPLE {std::thread::sleep(Duration::from_millis(25));if !idle_ok(){return None;}}
             let current=cpu()?;let cap=before.min(memory()?);
             if start.elapsed()>CPU_SAMPLE*2 || !cpu_ok(first,current){return None;}
-            Some(Self{previous:current,last:Instant::now(),cap})
+            Some(Self{previous:current,last:Instant::now(),cap,required:cap.min(MAX_BUDGET)})
         }
         pub(super) fn budget(&self)->u64 {self.cap}
+        // Retain full actual operation budget, not the unrelated maximum
+        // initial system capacity. In particular a 16 MiB request should not
+        // stop solely because spare capacity fell from 48 to 47 MiB.
+        pub(super) fn require_budget(&mut self,bytes:u64){self.required=bytes.min(self.cap).min(MAX_BUDGET);}
         pub(super) fn ok(&mut self)->bool {
             if !idle_ok(){return false;}
             let elapsed=self.last.elapsed();
             if elapsed<CPU_SAMPLE{return true;}
             if elapsed>CPU_SAMPLE*2{return false;}
             let Some(current)=cpu()else{return false;};
-            if memory().map_or(true,|cap|cap<self.cap.min(MAX_BUDGET)) || !cpu_ok(self.previous,current){return false;}
+            if memory().map_or(true,|cap|cap<self.required) || !cpu_ok(self.previous,current){return false;}
             self.previous=current;self.last=Instant::now();true
         }
     }
@@ -650,6 +663,13 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test] fn guard_requires_actual_admitted_budget(){
+            let mut gate=Gate{previous:(0,0),last:Instant::now(),cap:48*MIB,required:48*MIB};
+            gate.require_budget(16*MIB);
+            assert_eq!(gate.required,16*MIB);
+            gate.require_budget(64*MIB);
+            assert_eq!(gate.required,48*MIB);
+        }
         #[test] fn cpu_checks_are_fail_closed(){assert!(cpu_ok((0,0),(80,100)));assert!(!cpu_ok((0,0),(79,100)));assert!(!cpu_ok((5,10),(0,100)));assert!(!cpu_ok((0,0),(101,100)));assert!(!cpu_ok((0,0),(0,0)));}
         #[test] fn lexical_path_guards(){let root=Path::new(r"\\?\C:\Program Files\Adobe\Photoshop");assert_eq!(relative_to_canonical(root,Path::new(r"c:\PROGRAM FILES\Adobe\PhotoShop\Plug-ins\x.aex")).unwrap(),PathBuf::from(r"Plug-ins\x.aex"));assert!(relative_to_canonical(root,Path::new(r"C:\Program Files\Adobe\Photoshop2\x.dll")).is_err());assert!(relative_to_canonical(root,Path::new(r"C:\Program Files\Adobe\Photoshop\..\x.dll")).is_err());assert!(disk_parts(Path::new(r"\\server\share\app\x.dll")).is_err());assert!(require_specific_installation(Path::new(r"C:\Users\me\Documents\app")).is_err());assert!(require_specific_installation(Path::new(r"C:\Users\me\AppData\Local\Programs\Editor")).is_ok());}
     }
@@ -753,13 +773,21 @@ mod tests {
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);let p=learn(&root,&exe,&[]).unwrap();let r=prepare_inner(&p,&root,256,MAX_DURATION,Instant::now(),||false).unwrap();
         assert_eq!((r.bytes,r.files,r.stop),(0,0,Stop::Busy));
     }
+    #[test] fn metadata_validation_cancels_before_reading_any_modules(){
+        let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);
+        let dll=t.file("app/y.dll",512);let profile=learn(&root,&exe,&[dll]).unwrap();
+        let mut polls=0;
+        let r=prepare_inner(&profile,&root,1024,MAX_DURATION,Instant::now(),||{polls+=1;polls<3}).unwrap();
+        assert_eq!((r.bytes,r.files,r.stop),(0,0,Stop::Busy));
+        assert_eq!(polls,3);
+    }
     #[test] fn budget_precise_and_files_unchanged(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",512);let dll=t.file("app/y.dll",512);let p=learn(&root,&exe,&[dll.clone()]).unwrap();let r=prepare_inner(&p,&root,600,MAX_DURATION,Instant::now(),||true).unwrap();
         assert_eq!((r.bytes,r.files,r.stop),(600,2,Stop::Budget));assert_eq!(fs::read(&exe).unwrap(),vec![42;512]);assert_eq!(fs::read(&dll).unwrap(),vec![42;512]);
     }
     #[test] fn input_activity_cancels_between_reads(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",3*READ_CHUNK);let p=learn(&root,&exe,&[]).unwrap();let mut polls=0;
-        let r=prepare_inner(&p,&root,3*READ_CHUNK as u64,MAX_DURATION,Instant::now(),||{polls+=1;polls<=3}).unwrap();assert_eq!((r.bytes,r.files,r.stop),(READ_CHUNK as u64,1,Stop::Busy));
+        let r=prepare_inner(&p,&root,3*READ_CHUNK as u64,MAX_DURATION,Instant::now(),||{polls+=1;polls<=4}).unwrap();assert_eq!((r.bytes,r.files,r.stop),(READ_CHUNK as u64,1,Stop::Busy));
     }
     #[test] fn zero_and_deadline(){
         let t=Temp::new();let root=t.dir("app");let exe=t.file("app/x.exe",1000);let p=learn(&root,&exe,&[]).unwrap();

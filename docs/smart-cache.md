@@ -49,7 +49,10 @@ read pattern with the Windows random-access caching hint instead of encouraging
 sequential read-ahead/evict-behind. This is a conservative I/O choice, not a
 guarantee that data will remain cached or that executable memory mappings
 benefit. The actual Windows cache-manager heuristics vary by release.
-Background preparation remains bounded, cancellable, and opt-in.
+Background preparation remains bounded, cancellable, and opt-in. The idle
+and deadline conditions are checked between metadata validations, before
+any file-content read. Memory checks maintain the full admitted operation
+budget instead of stopping just because a larger unused capacity decreased.
 
 Microsoft's [file caching hint explanation](https://devblogs.microsoft.com/oldnewthing/20120120-00/?p=8493%2F)
 describes the Windows 7 heuristics explicitly as non-contractual; it is the
