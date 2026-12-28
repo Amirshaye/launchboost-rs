@@ -2,6 +2,8 @@
 
 ## 0.3.1-rc.1 (development candidate)
 
+- Equalize pressure setup in the Adobe comparator; sample exact process CPU, I/O and memory during launch. Preserve failed-close readiness records, require closed matched triples for summary and fingerprint all binaries after the comparison. No pilot savings claim.
+
 - Prevent manual measurements or calibration from racing a cancelled background cache read; require acknowledgement. Promote remaining standby tracking when the active app exits or detaches. Check joint standby growth and cache headroom before and during preparation; no automatic app closure.
 
 - Add explicit After Effects/Premiere responsive application-window pilots; retain Photoshop synthetic-document readiness. Native fixture verifies ordinary owned close, not Adobe readiness.

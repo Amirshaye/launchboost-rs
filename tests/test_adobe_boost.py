@@ -1,5 +1,8 @@
 from collections import Counter
 import importlib.util
+import os
+import subprocess
+import time
 from pathlib import Path
 import sys
 import unittest
@@ -33,3 +36,48 @@ class ComparisonTest(unittest.TestCase):
         self.assertFalse(bench.proxy_window_title("Adobe After Effects Splash","AE_CApplication","after effects"))
         self.assertFalse(bench.proxy_window_title("Adobe After Effects","SplashScreen","after effects"))
         self.assertFalse(bench.proxy_window_title("Adobe After Effects 2025","#32770","after effects"))
+
+    def test_summary_requires_all_closed_exact_context_triples(self):
+        rows=[dict(pair=i,mode=mode,workers=4,readiness_event="photoshop-document",
+                   ready_ms=ms,closed_normally=True)
+              for i in range(2) for mode,ms in zip(bench.MODES,(1000,900,800))]
+        report=bench.comparison_summary(rows,2)
+        self.assertEqual(report[1]["median_paired_saving_pct"],20)
+        self.assertEqual(report[1]["wins"],2)
+        self.assertEqual(report[1]["net_saving_ms"],400)
+        for replacement in [dict(closed_normally=False),dict(workers=0),
+                            dict(ready_ms=float("nan")),dict(mode="off"),
+                            dict(readiness_event="application-window")]:
+            altered=[*rows[:-1],{**rows[-1],**replacement}]
+            with self.assertRaises(ValueError):bench.comparison_summary(altered,2)
+        with self.assertRaises(ValueError):bench.comparison_summary(rows[:-1],2)
+        with self.assertRaises(ValueError):bench.comparison_summary(rows[:3],1)
+
+    def test_sparse_timeline_keeps_missing_and_bounded_samples(self):
+        class Probe:
+            def counters(self,_):return {"cpu_ms":10,"read_mib":2}
+            def priority(self,_):return 32
+            def memory(self,_):raise OSError("unavailable")
+        timeline=bench.Timeline(10,interval=.25,limit=2)
+        for stamp in (10,10.1,10.25,10.5,11):
+            timeline.record(stamp,Probe(),None)
+        self.assertEqual([r["ms"] for r in timeline.rows],[0,250])
+        self.assertIsNone(timeline.rows[0]["private_mib"])
+        self.assertEqual(timeline.rows[1]["priority"],32)
+
+    @unittest.skipUnless(os.name=="nt","native Windows process observation")
+    def test_native_timeline_exact_owned_process(self):
+        target=subprocess.Popen([sys.executable,"-c","import time; time.sleep(2.0)"])
+        time.sleep(.15)
+        try:
+            now=time.perf_counter()
+            timeline=bench.Timeline(now)
+            timeline.record(time.perf_counter(),bench.Probe(),target)
+            row=timeline.rows[0]
+            self.assertIsNotNone(row["process_counters"])
+            self.assertGreaterEqual(row["process_counters"]["cpu_ms"],0)
+            self.assertIsNotNone(row["priority"])
+            self.assertGreater(row["working_set_mib"],0)
+        finally:
+            target.wait(timeout=10)
+        self.assertEqual(target.returncode,0)

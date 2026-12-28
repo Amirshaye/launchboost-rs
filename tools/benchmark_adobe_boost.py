@@ -9,6 +9,8 @@ import ctypes as C
 from ctypes import wintypes as W
 from contextlib import contextmanager, nullcontext
 import itertools
+import math
+import statistics
 import json
 import os
 from pathlib import Path
@@ -61,6 +63,57 @@ def system_cpu_pct(start,end):
     idle,total=end[0]-start[0],end[1]-start[1]
     if total<=0 or idle<0 or idle>total: return None
     return 100*(1-idle/total)
+
+class Timeline:
+    """Sparse observational samples; no paths or document titles."""
+    def __init__(self,started,interval=.25,limit=480):
+        self.started=started;self.interval=interval;self.limit=limit
+        self.last=None;self.rows=[]
+    def record(self,now,probe,target):
+        if len(self.rows)>=self.limit or (self.last is not None and now-self.last<self.interval):return
+        self.last=now
+        row=dict(ms=round((now-self.started)*1000,3))
+        # Unavailable metrics must not turn into zero or abort readiness.
+        for key,source in (("process_counters",lambda:probe.counters(target)),
+                           ("priority",lambda:probe.priority(target)),
+                           ("memory",lambda:probe.memory(target))):
+            try:
+                value=source()
+            except OSError:
+                value=None
+            if key=="memory":
+                row["private_mib"],row["working_set_mib"]=value if value is not None else (None,None)
+            else:row[key]=value
+        self.rows.append(row)
+
+def comparison_summary(rows,expected_pairs):
+    """Only complete, gracefully closed, matched triples are comparable."""
+    if type(expected_pairs) is not int or expected_pairs<2:
+        raise ValueError("A balanced comparison requires at least two triples")
+    grouped={}
+    context=None
+    for row in rows:
+        mode=row.get("mode");pair=row.get("pair");ms=row.get("ready_ms")
+        key=(row.get("workers"),row.get("readiness_event"))
+        if context is None:context=key
+        if key!=context or type(pair) is not int or not 0<=pair<expected_pairs or mode not in MODES             or type(ms) not in (int,float) or not math.isfinite(ms) or ms<=0 or row.get("closed_normally") is not True:
+            raise ValueError("Invalid or unclosed trial")
+        trial=grouped.setdefault(pair,{})
+        if mode in trial:raise ValueError("Duplicate arm")
+        trial[mode]=ms
+    if set(grouped)!=set(range(expected_pairs)) or any(set(trial)!=set(MODES) for trial in grouped.values()):
+        raise ValueError("Incomplete matched triples")
+    out=[]
+    for base,test in (("off","original"),("off","candidate"),("original","candidate")):
+        a=[grouped[i][base] for i in range(expected_pairs)]
+        b=[grouped[i][test] for i in range(expected_pairs)]
+        pct=[(x-y)/x*100 for x,y in zip(a,b)]
+        out.append(dict(baseline=base,test=test,pairs=expected_pairs,
+                        baseline_median_ms=statistics.median(a),test_median_ms=statistics.median(b),
+                        median_paired_saving_pct=statistics.median(pct),wins=sum(x>0 for x in pct),
+                        net_saving_ms=sum(a)-sum(b),worst_paired_saving_pct=min(pct),
+                        baseline_max_ms=max(a),test_max_ms=max(b)))
+    return out
 
 def wait_for(predicate, seconds=10):
     until=time.monotonic()+seconds
@@ -258,7 +311,9 @@ def main():
                         ", closed process before each trial, mixed OS cache; no cache flush",
                 readiness=args.readiness,application=expected,
                 exe_sha256=sha256_file(exe),gui_sha256=hashes,workers=args.workers,pairs=len(orders),
-                status="in_progress",pilot=args.pilot,rows=[])
+                status="in_progress",pilot=args.pilot,rows=[],
+                pressure_protocol="dashboard settled before pressure begins in every arm; fresh workers each trial; 250 ms observed pre-launch load",
+                timeline_scope="sparse counters on exact original process; not whole-app CPU or physical SSD traffic")
     try:
         for pair,order in enumerate(orders):
             for mode in order:
@@ -267,42 +322,68 @@ def main():
                 root=args.output/f"trial-{pair}-{mode}";root.mkdir()
                 image=root/f"LB_Photoshop_{pair}_{mode}.png"
                 if document:png(image,(20,40,60))
-                with pressure(args.workers,root) as workers, (nullcontext(None) if mode=="off" else dashboard(probe,paths[mode])) as gui:
+                # Establish each controller first, THEN create competing
+                # workers. The old order gave ON arms more pressure settling
+                # time than OFF and could bias comparisons.
+                with (nullcontext(None) if mode=="off" else dashboard(probe,paths[mode])) as gui, pressure(args.workers,root) as workers:
+                    load_start=probe.system()
+                    time.sleep(.25)
+                    system_before=probe.system()
+                    prelaunch_cpu=system_cpu_pct(load_start,system_before)
                     if any(w.poll() is not None for w in workers):
                         raise RuntimeError("Pressure ended before launch.")
                     before_bg=sum(probe.counters(w)["cpu_ms"] for w in workers)
                     before_gui=probe.counters(gui)["cpu_ms"] if gui else None
-                    system_before=probe.system()
+                    row=dict(pair=pair,mode=mode,workers=args.workers,readiness_event=args.readiness,
+                             prelaunch_system_cpu_pct=prelaunch_cpu,closed_normally=False)
+                    report["rows"].append(row)
                     start=time.perf_counter()
-                    p=subprocess.Popen([str(exe),str(image.resolve())] if document else [str(exe)],
-                                       cwd=exe.parent,creationflags=NORMAL)
-                    priority=[]
-                    observe=lambda target:priority.append(probe.priority(target))
-                    if document:hwnd=probe.ready(p,image.stem,time.monotonic()+120,observe)
-                    else:hwnd=probe.ready_proxy(p,expected,time.monotonic()+120,observe)
-                    ready=(time.perf_counter()-start)*1000
-                    system_after=probe.system()
-                    if any(w.poll() is not None for w in workers):
-                        raise RuntimeError("Pressure ended before readiness.")
-                    after_bg=sum(probe.counters(w)["cpu_ms"] for w in workers)
-                    after_gui=probe.counters(gui)["cpu_ms"] if gui else None
-                    cpu=probe.counters(p)
-                    private,working=probe.memory(p)
-                    row=dict(pair=pair,mode=mode,workers=args.workers,ready_ms=ready,readiness_event=args.readiness,
-                             process_counters=cpu,private_mib=private,working_set_mib=working,
-                             system_cpu_pct=system_cpu_pct(system_before,system_after),
-                             priority_samples=sum(v is not None for v in priority),
-                             target_above_normal_samples=priority.count(ABOVE),
-                             gui_cpu_ms=(after_gui-before_gui) if gui else None,
-                             background_cpu_ms_per_wall_ms=(after_bg-before_bg)/ready if workers else None)
-                    if document:probe.close_owned(p,image.stem)
-                    else:probe.close_proxy(p,hwnd,expected)
-                report["rows"].append(row)
-                report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
-                print(json.dumps(row),flush=True)
+                    timeline=Timeline(start);priority=[]
+                    row["startup_timeline"]=timeline.rows
+                    def observe(target):
+                        now=time.perf_counter()
+                        priority.append(probe.priority(target))
+                        timeline.record(now,probe,target)
+                    try:
+                        p=subprocess.Popen([str(exe),str(image.resolve())] if document else [str(exe)],
+                                           cwd=exe.parent,creationflags=NORMAL)
+                        row["spawn_return_ms"]=(time.perf_counter()-start)*1000
+                        if document:hwnd=probe.ready(p,image.stem,time.monotonic()+120,observe)
+                        else:hwnd=probe.ready_proxy(p,expected,time.monotonic()+120,observe)
+                        ready=(time.perf_counter()-start)*1000
+                        row["ready_ms"]=ready
+                        system_after=probe.system()
+                        if any(w.poll() is not None for w in workers):
+                            raise RuntimeError("Pressure ended before readiness.")
+                        after_bg=sum(probe.counters(w)["cpu_ms"] for w in workers)
+                        after_gui=probe.counters(gui)["cpu_ms"] if gui else None
+                        try:cpu=probe.counters(p)
+                        except OSError:cpu=None
+                        try:private,working=probe.memory(p)
+                        except OSError:private,working=None,None
+                        row.update(process_counters=cpu,private_mib=private,working_set_mib=working,
+                                   system_cpu_pct=system_cpu_pct(system_before,system_after),
+                                   priority_samples=sum(v is not None for v in priority),
+                                   target_above_normal_samples=priority.count(ABOVE),
+                                   gui_cpu_ms=(after_gui-before_gui) if gui else None,
+                                   background_cpu_ms_per_wall_ms=(after_bg-before_bg)/ready if workers else None)
+                        # Capture the observed result before requesting a close.
+                        # If close fails, preserve this row without promoting a
+                        # failed trial to a complete comparison.
+                        report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+                        if p.poll() is not None:raise RuntimeError("Adobe exited before ordinary close; trial not complete.")
+                        if document:probe.close_owned(p,image.stem)
+                        else:probe.close_proxy(p,hwnd,expected)
+                        if p.poll() is None:raise RuntimeError("Owned Adobe application remains open.")
+                        row["closed_normally"]=True
+                    finally:
+                        report_file.write_text(json.dumps(report,indent=2),encoding="utf-8")
+                print(json.dumps({k:v for k,v in row.items() if k!="startup_timeline"}),flush=True)
                 time.sleep(1)
-        if any(sha256_file(paths[k])!=hashes[k] for k in paths):
-            raise RuntimeError("Dashboard binary changed during measurement")
+        if any(sha256_file(paths[k])!=hashes[k] for k in paths) or sha256_file(exe)!=report["exe_sha256"]:
+            raise RuntimeError("An executable changed during measurement")
+        if not args.pilot:
+            report["summary"]=comparison_summary(report["rows"],len(orders))
         report["status"]="pilot" if args.pilot else "complete"
     except BaseException as e:
         report["status"]="incomplete";report["error"]=str(e);raise

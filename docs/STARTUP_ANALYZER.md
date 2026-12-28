@@ -219,3 +219,21 @@ only, not Adobe readiness or a cold-start claim. A dedicated read-only CI
 workflow pins the maintainer's own v0.2.9 published ZIP and executable hashes;
 it builds the candidate from its tested branch, never publishes or changes
 a release, and uploads raw comparison results, including incomplete runs.
+
+
+### Symmetric Adobe launch comparison (development)
+
+The three-arm local comparison starts the dashboard before starting the bounded
+synthetic CPU workers, then samples a common 250 ms pre-launch load window in
+every arm. This avoids giving the dashboard arms extra worker settling time.
+Fresh workers are used per trial, and actual pre-launch and during-launch CPU
+observations are retained. The test records bounded sparse 250 ms samples of
+the exact process's CPU, I/O transfer counters, priority, private memory and
+working set. No paths or titles appear in the sample timeline. This is
+observational, not a physical disk or process-tree critical-path trace.
+Every observed readiness time survives an ordinary-close failure in the raw
+report; an incomplete or unclosed trial cannot produce a complete paired
+comparison. Pilots never produce a savings summary. Full comparisons retain
+all matched triples, worst paired savings, maximum times and signed net
+savings, as well as median and wins. The target and both dashboard binaries
+are fingerprinted again at the end.
