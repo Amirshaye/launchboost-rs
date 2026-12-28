@@ -150,7 +150,7 @@ their stronger requested-document marker.
 
 Click Telemetry without selecting an application to inspect the active
 monitor's local-only session counters: total/active leases, actual process
-snapshot count, errors, busy and Render Guard ticks, actual renderer-classification checks, quiet-cadence ticks, late sample count, and
+snapshot count, errors, busy and Render Guard ticks, actual renderer-classification checks, late sample count, and
 maximum sample gap and scan duration in milliseconds. These are counts and
 wall-clock intervals, not startup savings. Selecting an application also
 shows matching local paired calibration history. Closing/restarting the

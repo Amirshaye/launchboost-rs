@@ -6,7 +6,7 @@
 
 - Require exact-target closed preflight for automatic window calibration, before preparation and again before spawn. Refuse existing/unverifiable processes without closing them; expose opt-in CLI guard. Native fixture confirms refusal does not duplicate/close the owned target.
 
-- Experimental adaptive scan cadence: after one second of busy-system launch inactivity and no active lease, lengthen scan interval 50→75 ms; immediately return to 50 ms on a new observed process/lease. Preserve stale-sample checks and hard lease bounds. Compare against exact predecessor before adopting. The initial 100 ms experiment reduced resident monitor CPU under load but regressed paired synthetic launch latency by 2.60% median; do not adopt that setting.
+- Retain 50 ms contention scan cadence. Same-host experiments with 75/100 ms quiet intervals reduced resident monitor CPU under load but regressed paired synthetic launch latency (−1.57%/−2.60% median); both were rejected for the speed-first default. Preserve all raw CI evidence and the independent resident-overhead diagnostic.
 
 - Replace duplicate header focus shortcuts with direct Standby and Smart Cache menus. Disable them during active calibration/measurement; preserve the existing advanced Cache options menu.
 

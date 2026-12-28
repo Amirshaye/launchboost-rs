@@ -5,8 +5,7 @@ on:
       - experiment/v031-adobe-proxy-telemetry
     paths:
       - .github/workflows/compare-monitor-cadence.yml
-      - live_policy.rs
-      - live.rs
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

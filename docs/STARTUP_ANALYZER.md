@@ -278,3 +278,12 @@ Adoption requires no meaningful paired slowdown (no more than 1% median or aggre
 no paired tail worse than 5%) and at least 10% lower loaded resident CPU
 per wall-second; repeat a passing observation before adoption;
 otherwise retain 50 ms. None of these trials measured Adobe readiness.
+
+
+The 75 ms candidate (859120585b476ce1648f3e57184ccf01033ab856) also
+failed the predeclared speed-first threshold: same-host loaded median
+paired slowdown 1.57%, 2/6 wins, net loss 63.53 ms; resident CPU decreased
+from 32.79 to 27.32 ms/wall-second (16.7%). Both slower cadences were
+rejected and the original 50 ms contention interval was restored. The
+500 ms renderer classification cadence and other independent reductions
+remain. This is measured rejection, not an Adobe benchmark.
